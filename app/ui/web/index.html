@@ -467,6 +467,16 @@
         <label class="check"><input type="checkbox" name="integrity_redownload"><span data-i18n="s_integrity_re"></span></label>
       </fieldset>
 
+      <fieldset id="claudeMcpBox">
+        <legend data-i18n="s_claude"></legend>
+        <p class="hint">Kami Beat, Studio ve Picture'ı Claude masaüstü uygulamasına bağlar: Claude'la konuşarak miks / düzenleme yaparsın. “Bağla”ya basınca Claude'un yapılandırma dosyası yedeklenir, yalnız Kami sunucuları eklenir (diğer ayarlara dokunulmaz).</p>
+        <div id="claudeMcpList" class="claude-mcp-list"></div>
+        <div class="row"><span class="hint" id="claudeMcpCfg"></span>
+          <span style="display:flex;gap:8px"><button type="button" class="btn" id="claudeMcpConnect">Bağla</button>
+          <button type="button" class="btn ghost" id="claudeMcpRemove">Kaldır</button></span></div>
+        <p class="hint" id="claudeMcpNote" hidden></p>
+      </fieldset>
+
       <fieldset>
         <legend data-i18n="s_plugins"></legend>
         <p class="hint" data-i18n="pl_hint"></p>
@@ -658,6 +668,7 @@
   <script src="viewer.js"></script>
   <script src="accent.js"></script>
   <script src="room-settings.js"></script>
+  <script src="claude-connect.js"></script>
   <script src="studio-entry.js"></script>
   <script src="ecosystem.js"></script>
   <script src="sunak-sfx.js"></script>

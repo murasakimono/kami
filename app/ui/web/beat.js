@@ -139,8 +139,10 @@
     renderMics(dr?.devices || []);
 
     const list = lr?.projects || [];
+    const cur = await api()?.beat_current?.().catch(() => null);   // B1: Claude/MCP ya da son oturumun acik projesi
+    const first = cur?.pid && list.some((p) => p.id === cur.pid) ? cur.pid : list[0]?.id;
     if (list.length) {
-      await loadProj(list[0].id);
+      await loadProj(first);
     } else if (api()?.beat_create_project) {
       const cr = await api().beat_create_project("İlk Parça").catch(() => null);
       if (cr?.ok) PROJ = cr.project;
@@ -194,6 +196,8 @@
     if (!r?.ok) { setStatus("Proje açılamadı: " + (r?.error || "?")); return false; }
     TL?.stop();
     PROJ = r.project;
+    fixMcpSigs();
+    api()?.beat_set_current?.(PROJ.id)?.catch?.(() => null);   // B1: MCP "acik proje" = bu
     if (!opts.keepHistory) { UNDO.length = 0; REDO.length = 0; TL?.clearSel(); }
     renderProject();
     syncReference();
@@ -313,8 +317,23 @@
       try { await checkBoothUpload(); } finally { SAVE_LOCK--; }
     }
     SAVE_DIRTY = false;
+    const sent = snap(), sentProj = PROJ;
     const r = await api().beat_save_project(PROJ).catch(() => null);
-    if (!r?.ok) { SAVE_DIRTY = true; setStatus("⚠ Otomatik kayıt başarısız: " + (r?.error || "?")); }
+    if (!r?.ok) { SAVE_DIRTY = true; setStatus("⚠ Otomatik kayıt başarısız: " + (r?.error || "?")); return; }
+    if (PROJ !== sentProj) return;                       // bu arada baska proje acildi
+    if (r.merged && r.project) {
+      // B1: arada Claude (MCP) yazmisti; Python reddetmeden birlestirdi. Await sirasinda yeni duzenleme yoksa
+      // birlesik hali benimse (tek geri al adimi), varsa eski rev'le tekrar kaydet: bir sonraki kayit yine birlesir.
+      if (snap() === sent) {
+        PROJ = r.project;
+        fixMcpSigs();
+        if (snap() !== sent) pushUndo(sent);
+        TL?.pruneSelection();
+        renderProject();
+        PREV?.refresh();
+        mcpToast("Claude'un değişikliği seninkilerle birleştirildi");
+      } else scheduleSave();
+    } else if (r.rev) PROJ.rev = r.rev;
   }
   async function saveProj() { scheduleSave(); await flushSave(); }
   /** Python tarafinin projeyi degistirdigi islemler (take ekleme, kayit durdurma, AI miks): once bekleyen kaydi yaz,
@@ -342,6 +361,69 @@
     }
   }
   window.addEventListener("beforeunload", () => { if (SAVE_DIRTY && PROJ) api()?.beat_save_project?.(PROJ); });
+
+  // ================= B1: Claude (MCP) canli senkron =================
+  // MCP sunucusu ayri surecte projeyi degistirir (rev++). Burada ~500 ms'de bir disk rev'i yoklanir; MCP yazarken
+  // (busy) beklenir. Yerelde kaydedilmemis degisiklik varsa ONCE yerel kaydedilir (Python birlestirir), yoksa proje
+  // yeniden yuklenir; her iki durumda tek "Claude: ..." geri al adimi + kisa bildirim.
+  const SYNC = { busy: false, timer: 0 };
+  function mcpToast(text) {
+    let el = document.getElementById("kbMcpToast");
+    if (!el) { el = document.createElement("div"); el.id = "kbMcpToast"; el.className = "kb-mcp-toast"; document.body.appendChild(el); }
+    el.textContent = text;
+    el.classList.add("on");
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove("on"), 3800);
+  }
+  /** MCP onayar uygulayinca fx imzasini Python yazamaz (JSON bicimi farkli): fx_mcp ile karsilastirip burada kurulur. */
+  function fixMcpSigs() {
+    for (const tr of PROJ?.tracks || []) {
+      const st = tr.style;
+      if (!st || st.fx_mcp === undefined) continue;
+      st.fx_sig = fxSig(tr.fx) === fxSig(st.fx_mcp) ? fxSig(tr.fx) : "mcp-ozel";
+      delete st.fx_mcp;
+    }
+  }
+  async function applyExternal(r) {
+    const before = snap();
+    const pid = PROJ.id;
+    if (SAVE_DIRTY) {
+      await flushSave();                                 // birlestirme flushSave icinde benimsenir
+      if (!PROJ || PROJ.id !== pid || SAVE_DIRTY) return;
+    }
+    if ((Number(PROJ.rev) || 0) < r.rev) {
+      const lr = await api()?.beat_load_project?.(pid).catch(() => null);
+      if (!lr?.ok || !PROJ || PROJ.id !== pid || SAVE_DIRTY) return;   // yukleme sirasinda yerel duzenleme: sonraki turda
+      PROJ = lr.project;
+      fixMcpSigs();
+    }
+    if (snap() !== before) pushUndo(before);
+    TL?.pruneSelection();
+    renderProject();
+    syncReference();
+    PREV?.refresh();
+    TL?.restartIfPlaying();
+    const lbl = r.label ? "Claude: " + String(r.label).replace(/^Claude:\s*/, "") : "Proje dışarıda değişti — yeniden yüklendi";
+    mcpToast(lbl);
+    setStatus("↻ " + lbl);
+  }
+  async function syncTick() {
+    try {
+      if (!PROJ || SYNC.busy || !api()?.beat_sync_poll) return;
+      const r = await api().beat_sync_poll(PROJ.id, Number(PROJ.rev) || 0).catch(() => null);
+      if (!r?.ok || !PROJ) return;
+      if (r.switch_to && r.switch_to !== PROJ.id && !RECST) {
+        SYNC.busy = true;
+        try { if (await loadProj(r.switch_to)) { await refreshProjSelect(); mcpToast("Claude projeyi açtı: " + (PROJ?.name || "")); } }
+        finally { SYNC.busy = false; }
+        return;
+      }
+      if (r.busy || !r.changed || SAVE_LOCK || RECST) return;
+      SYNC.busy = true;
+      try { await applyExternal(r); } finally { SYNC.busy = false; }
+    } catch (e) { console.warn("mcp senkron", e); }
+  }
+  SYNC.timer = setInterval(syncTick, 500);
 
   function renderVsts() {
 
