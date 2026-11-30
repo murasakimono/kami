@@ -307,11 +307,12 @@
     clearTimeout(SAVE_TIMER);
     SAVE_TIMER = setTimeout(() => { flushSave(); }, 800);
   }
-  async function flushSave() {
+  /** Bekleyen kaydi yazar. B1: arada Claude yazdiysa Python birlestirir; birlesik hal benimsendiyse true. */
+  async function flushSave(quiet = false) {
     clearTimeout(SAVE_TIMER);
     SAVE_TIMER = 0;
-    if (!SAVE_DIRTY || !PROJ || !api()?.beat_save_project) return;
-    if (SAVE_LOCK) { SAVE_TIMER = setTimeout(flushSave, 400); return; }
+    if (!SAVE_DIRTY || !PROJ || !api()?.beat_save_project) return false;
+    if (SAVE_LOCK) { SAVE_TIMER = setTimeout(flushSave, 400); return false; }
     if (BOOTH_RUNNING) {   // iPhone'dan yeni take geldiyse once birlestir (yoksa eski proje onu ezerdi)
       SAVE_LOCK++;
       try { await checkBoothUpload(); } finally { SAVE_LOCK--; }
@@ -319,8 +320,8 @@
     SAVE_DIRTY = false;
     const sent = snap(), sentProj = PROJ;
     const r = await api().beat_save_project(PROJ).catch(() => null);
-    if (!r?.ok) { SAVE_DIRTY = true; setStatus("⚠ Otomatik kayıt başarısız: " + (r?.error || "?")); return; }
-    if (PROJ !== sentProj) return;                       // bu arada baska proje acildi
+    if (!r?.ok) { SAVE_DIRTY = true; setStatus("⚠ Otomatik kayıt başarısız: " + (r?.error || "?")); return false; }
+    if (PROJ !== sentProj) return false;                 // bu arada baska proje acildi
     if (r.merged && r.project) {
       // B1: arada Claude (MCP) yazmisti; Python reddetmeden birlestirdi. Await sirasinda yeni duzenleme yoksa
       // birlesik hali benimse (tek geri al adimi), varsa eski rev'le tekrar kaydet: bir sonraki kayit yine birlesir.
@@ -331,9 +332,12 @@
         TL?.pruneSelection();
         renderProject();
         PREV?.refresh();
-        mcpToast("Claude'un değişikliği seninkilerle birleştirildi");
-      } else scheduleSave();
+        if (!quiet) mcpToast("Claude'un değişikliği seninkilerle birleştirildi");
+        return true;
+      }
+      scheduleSave();
     } else if (r.rev) PROJ.rev = r.rev;
+    return false;
   }
   async function saveProj() { scheduleSave(); await flushSave(); }
   /** Python tarafinin projeyi degistirdigi islemler (take ekleme, kayit durdurma, AI miks): once bekleyen kaydi yaz,
@@ -385,12 +389,14 @@
     }
   }
   async function applyExternal(r) {
-    const before = snap();
     const pid = PROJ.id;
+    const lbl = r.label ? "Claude: " + String(r.label).replace(/^Claude:\s*/, "") : "Proje dışarıda değişti — yeniden yüklendi";
     if (SAVE_DIRTY) {
-      await flushSave();                                 // birlestirme flushSave icinde benimsenir
+      const merged = await flushSave(true);              // once yerel kayit; birlesik hal (+ geri al adimi) burada
       if (!PROJ || PROJ.id !== pid || SAVE_DIRTY) return;
+      if (merged && (Number(PROJ.rev) || 0) >= r.rev) { mcpToast(lbl + " · seninkilerle birleştirildi"); setStatus("↻ " + lbl); return; }
     }
+    const before = snap();
     if ((Number(PROJ.rev) || 0) < r.rev) {
       const lr = await api()?.beat_load_project?.(pid).catch(() => null);
       if (!lr?.ok || !PROJ || PROJ.id !== pid || SAVE_DIRTY) return;   // yukleme sirasinda yerel duzenleme: sonraki turda
@@ -403,7 +409,6 @@
     syncReference();
     PREV?.refresh();
     TL?.restartIfPlaying();
-    const lbl = r.label ? "Claude: " + String(r.label).replace(/^Claude:\s*/, "") : "Proje dışarıda değişti — yeniden yüklendi";
     mcpToast(lbl);
     setStatus("↻ " + lbl);
   }
