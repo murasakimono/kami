@@ -35,30 +35,137 @@
       <span class="kb-pill" id="metaPill" title="Tempo ve Ton">120 BPM · Am</span>
     </div>
 
+    <div class="kb-listen" aria-label="Dinleme simülatörü">
+      <select id="listenSel" class="kb-sel" title="Başka cihazda nasıl duyulur — yalnız DİNLEMEYİ değiştirir, bounce'a girmez"></select>
+      <span class="kb-listen-badge" id="listenBadge" hidden></span>
+    </div>
+
     <div class="kb-spacer"></div>
 
     <div class="kb-actions">
-      <button type="button" class="btn" id="refPick">Referans</button>
-      <button type="button" class="btn" id="abToggle" disabled>A/B: Miks (A)</button>
-      <button type="button" class="btn ok" id="mixdownBtn">Mixdown (-14 LUFS)</button>
+      <button type="button" class="btn" id="refPick" title="Referans şarkı: seç, seviye eşitle, spektrum karşılaştır">Referans…</button>
+      <button type="button" class="btn kb-ab" id="abToggle" disabled title="Miks ↔ Referans anında geçiş (B) — aynı zaman konumu, seviye eşitlenmiş">A/B: Miks</button>
+      <button type="button" class="btn ok" id="mixdownBtn" title="Klip düzenlemeleri + kanal efektleriyle WAV (-14 LUFS)">Bounce (-14 LUFS)</button>
       <button type="button" class="btn pri" id="toStudioBtn">🎬 Lirik Video</button>
     </div>
   </header>
 
   <main class="kb-body" id="kbBody">
     <section class="kb-main" id="studioPane">
-      <div class="kb-ruler-row">
-        <div class="kb-ruler-lbl">
-          <span>KANAL MİKSERİ</span>
-          <small id="selTrackHint">Ana Vokal seçili</small>
+      <div class="kb-tl-bar" aria-label="Zaman çizelgesi araçları">
+        <div class="kb-tl-grp">
+          <button type="button" class="btn ic" id="tlUndo" title="Geri al (Ctrl+Z)" disabled>↶</button>
+          <button type="button" class="btn ic" id="tlRedo" title="Yinele (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷</button>
         </div>
-        <div class="kb-ruler" id="kbRuler">
-          <div class="kb-ruler-ticks" id="rulerTicks"></div>
-          <div class="kb-master-prog" id="masterProg"></div>
+        <div class="kb-tl-grp">
+          <button type="button" class="btn ic" id="tlSplit" title="Çalma çizgisinde böl (S)">✂</button>
+          <button type="button" class="btn ic" id="tlDup" title="Kopyala, hemen sağına (Ctrl+D)">⧉</button>
+          <button type="button" class="btn ic" id="tlDel" title="Sil (Delete)">✕</button>
         </div>
+        <label class="kb-tl-snap" title="Izgaraya yapış — Otomatik: yakınlaştıkça incelir (1 bar … 1/32). Alt basılıyken geçici serbest. Ok tuşları: ←/→ bir ızgara, Shift 10 ms, Ctrl+Shift 1 ms">
+          <span>Izgara</span>
+          <select id="tlSnap" class="kb-sel">
+            <option value="auto" selected>Otomatik</option>
+            <option value="1">1 bar</option>
+            <option value="2">1/2</option>
+            <option value="4">1/4 vuruş</option>
+            <option value="8">1/8</option>
+            <option value="16">1/16</option>
+            <option value="32">1/32</option>
+            <option value="0">Kapalı (serbest)</option>
+          </select>
+        </label>
+        <div class="kb-tl-grp kb-rec-grp" aria-label="Kayıt akışı">
+          <button type="button" class="btn ic" id="tlLoop" title="Döngü aç/kapa (L) — cetvelde sürükleyerek bölge çiz">⟲</button>
+          <button type="button" class="btn ic" id="tlMetro" title="Metronom aç/kapa (M) — yalnız kulaklığa, kayda girmez">♩</button>
+          <input type="range" class="kb-tl-vol" id="tlMetroVol" min="0" max="100" value="60" title="Metronom ses düzeyi">
+          <select id="tlCount" class="kb-sel" title="Sayarak giriş (C ile aç/kapa)">
+            <option value="0">Sayım yok</option>
+            <option value="1">Sayım 1 bar</option>
+            <option value="2">Sayım 2 bar</option>
+          </select>
+          <button type="button" class="btn" id="tlPunch" title="Punch-in: seçili klipte döngü bölgesini yeniden kaydet (ön-çalma ile)">Punch</button>
+          <label class="kb-tl-pre" title="Punch ön-çalma süresi (sn)"><span>Ön</span><input type="number" id="tlPreroll" min="0" max="10" step="0.5" value="2"><span>sn</span></label>
+          <select id="tlLayer" class="kb-sel" title="Kayıt katmanı — Double/Chant: seçili ana vokal klibinin (veya döngü bölgesinin) üstüne ayrı kanala kaydeder, ana vokal kulaklıkta çalar; sonra otomatik hizalama önerilir">
+            <option value="main">Katman: Ana</option>
+            <option value="double">Katman: Double</option>
+            <option value="adlib">Katman: Adlib</option>
+            <option value="chant">Katman: Chant</option>
+          </select>
+          <button type="button" class="btn" id="tlAddTrack" title="Kanal ekle (vokal / beat / fx; ad ve renk seç). Başlığı sürükle: sırala · ada çift tıkla: yeniden adlandır">+ Kanal</button>
+        </div>
+        <div class="kb-tl-grp">
+          <button type="button" class="btn ic" id="tlZoomOut" title="Uzaklaş (-)">−</button>
+          <span class="kb-num kb-tl-zoom" id="tlZoomLbl">40 px/s</span>
+          <button type="button" class="btn ic" id="tlZoomIn" title="Yakınlaş (+)">+</button>
+          <button type="button" class="btn" id="tlFit" title="Tüm parçayı sığdır">Sığdır</button>
+        </div>
+        <label class="kb-chk kb-tl-follow"><input type="checkbox" id="tlFollow" checked><span>Takip et</span></label>
+        <div class="kb-tl-grp kb-fxprev" aria-label="Efektli önizleme">
+          <button type="button" class="btn" id="fxPreviewToggle" title="Efektli önizleme aç/kapa — açıkken efekt/parametre değişikliği ~1 sn içinde efektli duyulur (bounce ile aynı işleme); kapalıyken hızlı kuru önizleme">FX ▶</button>
+          <select id="fxPreviewScope" class="kb-sel" title="Efektli önizlenecek kanallar: seçili kanal / tüm kanallar">
+            <option value="sel">Seçili</option>
+            <option value="all">Tümü</option>
+          </select>
+          <span class="kb-tl-note" id="fxPreviewNote" title="Efektli önizleme durumu">Önizleme: efektsiz</span>
+        </div>
+        <span class="kb-tl-hint" id="selTrackHint">Ana Vokal seçili</span>
       </div>
 
-      <div class="kb-tracks-scroll" id="tracksWrap"></div>
+      <div class="kb-tl" id="kbTimeline">
+        <div class="kb-tl-corner kb-sec-corner">
+          <span>BÖLÜMLER</span>
+          <button type="button" class="btn" id="secAnalyze" title="Beat'i analiz et: BPM, ton ve bölüm haritası (tahmini)">Analiz et</button>
+        </div>
+        <div class="kb-tl-sec-wrap" aria-label="Bölüm şeridi">
+          <div class="kb-tl-secs" id="tlSections"></div>
+          <div class="kb-sec-prog" id="secProg" hidden><i id="secProgBar"></i><span id="secProgTxt">Analiz ediliyor…</span></div>
+        </div>
+        <div class="kb-tl-corner">KANALLAR</div>
+        <div class="kb-tl-ruler-wrap"><canvas id="tlRuler" class="kb-tl-ruler" title="Tıkla / sürükle: konum"></canvas></div>
+        <div class="kb-tl-heads" id="tlHeads"></div>
+        <div class="kb-tl-scroll" id="tlScroll">
+          <div class="kb-tl-content" id="tlContent"></div>
+        </div>
+        <div class="kb-hud-count kb-num" id="hudCount" hidden></div>
+        <div class="kb-pop kb-addtrack" id="addTrackPop" hidden role="dialog" aria-label="Kanal ekle">
+          <b>Kanal ekle</b>
+          <label><span>Rol</span><select id="atRole" class="kb-sel"><option value="vocal">Vokal</option><option value="beat">Beat / Altyapı</option><option value="fx">FX / Efekt</option></select></label>
+          <label><span>Ad</span><input type="text" id="atName" maxlength="40" placeholder="Örn: Back Vokal"></label>
+          <label><span>Renk</span><input type="color" id="atColor" value="#38BDF8"></label>
+          <div class="kb-pop-btns"><button type="button" class="btn ok" id="atOk">Ekle</button><button type="button" class="btn" id="atCancel">Vazgeç</button></div>
+        </div>
+        <div class="kb-align-bar" id="alignBar" hidden aria-live="polite">
+          <span class="kb-align-txt" id="alignTxt">Hizalama önerisi…</span>
+          <button type="button" class="btn ok" id="alignApply">Uygula</button>
+          <button type="button" class="btn" id="alignDismiss">Vazgeç</button>
+        </div>
+        <div class="kb-prompter" id="prompter" hidden aria-live="polite">
+          <div class="kb-pr-lines" id="prLines"></div>
+          <div class="kb-pr-start" id="prStartHint">İlk satırı sürükle (cetveldeki pembe <b>SÖZ</b> bayrağı) veya N ile o anı sabitle</div>
+          <div class="kb-pr-bar">
+            <span class="kb-pr-tag">TELEPROMPTER</span>
+            <span class="kb-pr-hint" id="prHint">Satıra tıkla, doğru anda "Şimdi"ye bas (N) — o satır çalma konumuna sabitlenir</span>
+            <button type="button" class="btn" id="prNow" title="Seçili (yoksa sıradaki) satırı şu ana sabitle (N)">Şimdi <kbd>N</kbd></button>
+            <button type="button" class="btn ic" id="prClose" title="Teleprompter'ı gizle">✕</button>
+          </div>
+        </div>
+        <div class="kb-rec-hud" id="recHud" hidden aria-live="polite">
+          <div class="kb-hud-row">
+            <span class="kb-hud-dot"></span>
+            <span class="kb-hud-mode" id="hudMode">KAYIT</span>
+            <span class="kb-hud-lap" id="hudLap"></span>
+            <span class="kb-num kb-hud-time" id="hudTime">0:00.0</span>
+          </div>
+          <div class="kb-hud-meter"><i id="hudLvl"></i><b id="hudPeak"></b><span class="kb-hud-ticks"></span></div>
+          <div class="kb-hud-row kb-hud-sub">
+            <span class="kb-num" id="hudDb">−∞ dB</span>
+            <span id="hudTrack"></span>
+          </div>
+          <div class="kb-hud-warn" id="hudWarn" hidden>Ses patlıyor — kazancı düşür / biraz uzaklaş</div>
+          <div class="kb-hud-keys">R / Boşluk: bitir · Esc: iptal (take atılmaz) · N: söz senkronu</div>
+        </div>
+      </div>
 
       <section class="kb-console" aria-label="FX Rack ve AI Miks">
         <div class="kb-ai-bar">
@@ -69,10 +176,52 @@
         <div class="kb-rack">
           <div class="kb-rack-head">
             <span>FX ZİNCİRİ</span>
-            <b id="fxTargetName">Ana Vokal</b>
-            <small>Modüle tıklayarak bypass et, sağdaki VST3 sekmesinden eklenti ekle</small>
+            <div class="kb-fx-levels" id="fxLevelTabs" role="tablist" aria-label="Düzenlenen seviye"></div>
+            <b id="fxTargetName" hidden>Ana Vokal</b>
+            <select id="fxAddSel" class="kb-sel" title="Zincire yerleşik efekt ekle (VST3 için sağdaki VST3 sekmesi)"><option value="">+ Efekt…</option></select>
+            <select id="fxPresetSel" class="kb-sel" title="Bu seviyeye (kanal/klip) vokal şablonu uygula"><option value="">Şablon…</option></select>
+            <small>Modüle tıkla: parametreler · LED: bypass · sürükle: sırala</small>
+          </div>
+          <div class="kb-sty" id="styBar" aria-label="Tarz önayarları">
+            <div class="kb-sty-head">
+              <button type="button" class="kb-sty-fold" id="styFold" title="Tarz önayarlarını göster/gizle">▾ TARZ ÖNAYARLARI</button>
+              <span class="kb-sty-cur" id="styCur"></span>
+              <label class="kb-sty-int" title="Önayar yoğunluğu: wet/mix, kompresyon oranı/eşiği ve saturasyon ölçeklenir (50 = tasarlanan). Sürgü önayarı yeniden uygular.">
+                <span>Yoğunluk</span><input type="range" id="styInt" min="0" max="100" step="1" value="50"><b class="kb-num" id="styIntVal">50</b>
+              </label>
+              <label class="kb-chk" title="Kapalıysa tüm zincir yerleşik efektlerle (birebir ayarlı) kurulur"><input type="checkbox" id="styVst" checked><span>Kurulu eklentileri kullan</span></label>
+              <label class="kb-chk" title="Açıksa önayarın reverb/delay adımları kanal sonuna değil Reverb/Delay bus send'ine çevrilir"><input type="checkbox" id="stySends" checked><span>Send kullan</span></label>
+              <button type="button" class="btn" id="stySave" title="Bu kanalın zincirini kendi önayarın olarak kaydet (listenin başına gelir)">Önayar olarak kaydet</button>
+              <span class="kb-sty-savebox" id="stySaveBox" hidden><input type="text" id="stySaveName" maxlength="60" placeholder="Önayar adı"><button type="button" class="btn ok" id="stySaveOk">Kaydet</button></span>
+            </div>
+            <div class="kb-sty-suggest" id="stySuggest" hidden></div>
+            <div class="kb-sty-grid" id="styGrid"></div>
+            <div class="kb-sty-info kb-mut" id="styInfo"></div>
+          </div>
+          <div class="kb-adlib" id="adlibQuick" hidden aria-label="Adlib hızlı efektleri">
+            <span class="kb-adlib-lbl" title="Seçili adlib klip(ler)ine — seçim yoksa kanaldaki tüm kliplere — klip efekti olarak eklenir (tek geri al)">ADLIB HIZLI</span>
+            <button type="button" class="btn" data-adlib="phone">Telefon</button>
+            <button type="button" class="btn" data-adlib="high" title="+4 yarım ton (formant korumasız)">İnce ses</button>
+            <button type="button" class="btn" data-adlib="low" title="−4 yarım ton (formant korumasız)">Kalın ses</button>
+            <button type="button" class="btn" data-adlib="whisper" title="HPF + doygunluk + hafif reverb">Fısıltı / yakın</button>
+            <button type="button" class="btn" data-adlib="autopan" title="Klipler arasında dönüşümlü sol/sağ pan (±50)">Otomatik pan</button>
+            <button type="button" class="btn" data-adlib="echo_tail" title="Her klibin son vuruşuna BPM'e kilitli delay atar, yankı klip sonrasına taşar">Yankı kuyruğu</button>
+            <select id="adlibNote" class="kb-sel" title="Delay zamanı (proje BPM'ine kilitli)"><option value="1/4">1/4</option><option value="1/8">1/8</option><option value="1/8d" selected>nokta 1/8</option></select>
+          </div>
+          <div class="kb-mixrow" id="mixRow" aria-label="Send, vokale yer açma, temizlik">
+            <span class="kb-mix-lbl" title="Post-fader send: kanal sesi (sürgü + ses otomasyonu) bus'a gider; bus efekti %100 ıslak, master'a eklenir">SEND</span>
+            <span class="kb-sends" id="sendBox"></span>
+            <span class="kb-room" id="roomBox" hidden></span>
+            <button type="button" class="btn" id="cleanOpen" title="Gürültü / nefes / ağız sesi temizliği (öner → onayla; ham kayıt değişmez)">✧ Temizle</button>
+          </div>
+          <div class="kb-clean" id="cleanPanel" hidden aria-label="Temizle"></div>
+          <div class="kb-fx-clipopts" id="fxClipOpts" hidden>
+            <label class="kb-chk" title="Bu klip kanalın efekt zincirinden geçmez (yalnız kendi efektleri)"><input type="checkbox" id="fxSkipTrack"><span>Kanal efektini atla</span></label>
+            <button type="button" class="btn" id="fxStackAll" hidden title="Bu klibin efekt zincirini destedeki tüm take'lere kopyala">Tüm desteye uygula</button>
+            <span class="kb-mut" id="fxClipInfo"></span>
           </div>
           <div class="kb-fx-strip" id="fxRack"></div>
+          <div class="kb-fx-panel" id="fxPanel" hidden></div>
         </div>
       </section>
     </section>
@@ -129,6 +278,8 @@
         <button type="button" class="on" data-side="booth">🎙 Kabin</button>
         <button type="button" data-side="lyrics">📝 Söz &amp; Kafiye</button>
         <button type="button" data-side="vst">🔌 VST3 (<span id="vstCount">0</span>)</button>
+        <button type="button" data-side="shelf">🎚 Beat rafı</button>
+        <button type="button" data-side="ideas">💡 Fikirler</button>
       </nav>
 
       <div class="kb-side-pane" id="pane-booth">
@@ -144,7 +295,82 @@
             <span>Kayıt sonrası AI dip gürültü temizle</span>
           </label>
           <button type="button" class="btn pri full" id="pcRecBtn">🎙 Kayda Başla</button>
-          <small class="kb-mut" id="pcRecSt">Hazır — Ana Vokal kanalına kaydeder.</small>
+          <small class="kb-mut" id="pcRecSt">Hazır — seçili vokal kanalına, çalma çizgisinden itibaren kaydeder.</small>
+        </div>
+
+        <div class="kb-mod" id="monMod">
+          <div class="kb-mod-head">
+            <b>Kulaklıkta efektli dinleme</b>
+            <span class="kb-badge-em kb-num" id="monLat" hidden>— ms</span>
+          </div>
+          <label class="kb-chk" title="Mikrofon sesin hafif oda havasıyla kulaklığına geri verilir. Kayda HAM ses girer.">
+            <input type="checkbox" id="monOn"><span>Açık (kayda ham ses girer)</span>
+          </label>
+          <div class="kb-mon-opts">
+            <label class="kb-chk"><input type="checkbox" id="monRoom" checked><span>Oda havası</span></label>
+            <label class="kb-chk" title="VST3 listende gerçek zamanlı ton düzeltme eklentisi (Graillon, MAutoPitch, Auto-Tune…) varsa kullanılır"><input type="checkbox" id="monTune"><span>Ton düzeltme</span></label>
+            <select id="monBlock" class="kb-sel" title="Blok boyu: küçük = düşük gecikme, büyük = daha kararlı"><option value="128">128</option><option value="256">256</option></select>
+          </div>
+          <small class="kb-mut" id="monSt">Kapalı — kuru dinleme.</small>
+        </div>
+
+        <div class="kb-mod" id="micAssist">
+          <div class="kb-mod-head">
+            <b>Mikrofon Asistanı</b>
+            <span class="kb-badge-em">5 + 5 sn</span>
+          </div>
+          <small class="kb-mut">Önce 5 sn sessiz kal (ortam gürültüsü), sonra 5 sn normal sesinle oku. Seviye kartı ve mikrofon yeri önerisi çıkar.</small>
+          <button type="button" class="btn full" id="micTestBtn">Mikrofonu test et</button>
+          <div class="kb-mic-run" id="micTestRun" hidden>
+            <div class="kb-mic-phase" id="micTestPhase">1/2 · Sessiz kal</div>
+            <div class="kb-mic-read" id="micTestRead" hidden></div>
+            <div class="kb-vu"><i id="micTestVu"></i></div>
+          </div>
+          <div class="kb-mic-card" id="micCard" hidden></div>
+        </div>
+
+        <div class="kb-mod" id="latMod">
+          <div class="kb-mod-head">
+            <b>Kayıt Gecikmesi</b>
+            <span class="kb-badge-em kb-num" id="latCur" title="Yeni kayıtlara uygulanan etkin gecikme">0 ms</span>
+          </div>
+          <div class="kb-lat-set" title="Her yeni kayıt klibi bu kadar sola (erkene) kaydırılır. Ok tuşu gibi: −/+ 1 ms, −−/++ 10 ms">
+            <span>Kayıt gecikmesi (her kayda uygulanır)</span>
+            <button type="button" class="btn ic" id="latMinus10" title="−10 ms">−10</button>
+            <button type="button" class="btn ic" id="latMinus1" title="−1 ms">−1</button>
+            <input type="number" id="latInput" class="kb-num" min="-500" max="500" step="1" value="0" aria-label="Kayıt gecikmesi (ms)">
+            <span class="kb-mut">ms</span>
+            <button type="button" class="btn ic" id="latPlus1" title="+1 ms">+1</button>
+            <button type="button" class="btn ic" id="latPlus10" title="+10 ms">+10</button>
+          </div>
+          <small class="kb-mut" id="latSource">Genel ayar — her kayda uygulanır, uygulama yeniden açılınca da durur.</small>
+          <label class="kb-chk" title="İşaretliyse bu proje genel ayar yerine kendi değerini kullanır (0 = genel ayarı kullan)">
+            <input type="checkbox" id="latProjOnly">
+            <span>Bu projeye özel değer</span>
+          </label>
+          <div class="kb-lat-row">
+            <button type="button" class="btn full" id="latEar" title="Son kaydın beat'le döngüde çalar; vuruşa oturana kadar ±ms kaydır, Kaydet">🎧 Kulakla ayarla</button>
+            <button type="button" class="btn" id="latMeasure" title="Kulaklığı kulağından çıkar, hoparlörünü mikrofona daya: 5 tık çalınır ve mikrofondan geri dinlenir">Tıkla ölç</button>
+            <button type="button" class="btn ok" id="latApply" disabled>Uygula</button>
+          </div>
+          <div class="kb-ear" id="earBar" hidden aria-live="polite">
+            <div class="kb-ear-t">🎧 Son kayıt beat'le döngüde — sesin vuruşa oturana kadar kaydır <kbd>←</kbd><kbd>→</kbd> (Shift: 10 ms)</div>
+            <div class="kb-lat-set">
+              <button type="button" class="btn ic" data-ear="-10">−10</button>
+              <button type="button" class="btn ic" data-ear="-1">−1</button>
+              <b class="kb-num" id="earVal">0 ms</b>
+              <button type="button" class="btn ic" data-ear="1">+1</button>
+              <button type="button" class="btn ic" data-ear="10">+10</button>
+            </div>
+            <small class="kb-mut kb-num" id="earInfo">—</small>
+            <label class="kb-chk"><input type="checkbox" id="earFixAll" checked><span>Bu projedeki mevcut kayıt kliplerini de bu farkla düzelt (dinlediğin dahil, tek geri al)</span></label>
+            <div class="kb-lat-row">
+              <button type="button" class="btn ok full" id="earSave">Kaydet <kbd>Enter</kbd></button>
+              <button type="button" class="btn" id="earCancel">Vazgeç <kbd>Esc</kbd></button>
+            </div>
+          </div>
+          <small class="kb-mut kb-lat-res" id="latRes">—</small>
+          <button type="button" class="btn kb-lat-alt" id="latMeasurePy" hidden title="Tıkı Kami yerine Windows varsayılan çıkışından çalarak dene">Windows varsayılan çıkışıyla dene</button>
         </div>
 
         <div class="kb-mod">
@@ -153,6 +379,12 @@
             <span class="kb-badge-em">LAN</span>
           </div>
           <small class="kb-mut">Aynı Wi-Fi üzerinden kayıpsız 48 kHz WAV kayıt ve canlı Teleprompter akışı.</small>
+          <label class="kb-chk kb-booth-target"><span>Hedef</span>
+            <select id="boothTarget" class="kb-sel" title="iPhone'dan gelen kayıtlar nereye gitsin (telefonda da değiştirilebilir)">
+              <option value="track">Proje kanalı (seçili vokal)</option>
+              <option value="idea">💡 Fikir rafı</option>
+            </select>
+          </label>
           <button type="button" class="btn ok full" id="boothSrvBtn">Kablosuz Booth'u Başlat</button>
           <div class="kb-qr-box" id="boothQrBox" hidden>
             <img id="boothQrImg" alt="iPhone Booth QR Kodu">
@@ -168,7 +400,27 @@
             <b>Söz Defteri (Hece &amp; Kafiye)</b>
             <span class="kb-badge-em" id="lyrStats">0 satır · 0 hece</span>
           </div>
-          <textarea class="kb-lyr-edit" id="lyrInput" placeholder="Satırlarını yaz — heceler ve kafiye grupları otomatik analiz edilir, iPhone Booth teleprompter'a canlı akar…"></textarea>
+          <textarea class="kb-lyr-edit" id="lyrInput" placeholder="Satırlarını yaz ya da BandLab'den yapıştır — [Nakarat], [Verse 2] gibi başlıklar bölümlere bağlanır; heceler ve kafiyeler otomatik analiz edilir…"></textarea>
+          <div class="kb-lyr-tools">
+            <label title="Teleprompter zamanlaması: her satır kaç bar sürer (başlık satırındaki seçim o bölüm için ezer)">
+              <span>Satır</span>
+              <select id="lyrBpl" class="kb-sel">
+                <option value="0.5">½ bar</option>
+                <option value="1" selected>1 bar</option>
+                <option value="2">2 bar</option>
+                <option value="4">4 bar</option>
+              </select>
+            </label>
+            <button type="button" class="btn" id="lyrPrompt" title="Teleprompter'ı aç/kapa (kayıt modunda kendiliğinden açılır)">Teleprompter</button>
+            <button type="button" class="btn" id="lyrResetSync" title="Elle yapılan tüm satır senkronlarını kaldır">Senkronu sıfırla</button>
+          </div>
+          <div class="kb-lyr-start">
+            <span class="kb-lyr-flag">SÖZ</span>
+            <span class="kb-num" id="lyrStartLbl" title="Sözler buradan başlar — cetveldeki pembe bayrağı sürükle (ızgaraya yapışır), çift tık: çalma çizgisine">Başlangıç: en baştan</span>
+            <button type="button" class="btn" id="lyrStartHere" title="Sözlerin başlangıcını çalma çizgisine taşı">Buraya al</button>
+            <button type="button" class="btn" id="lyrFind" title="Vokal kanalındaki ilk sesli anı bul (vokal yoksa beat'in ilk Verse bölümü)">Vokalden bul</button>
+            <button type="button" class="btn ic" id="lyrStartClear" title="Başlangıç işaretini kaldır (bölümlere / en başa dön)">✕</button>
+          </div>
           <div class="kb-lyr-bars" id="lyrBars"></div>
         </div>
       </div>
@@ -183,8 +435,69 @@
           <div class="kb-vst-list" id="vstList"></div>
         </div>
       </div>
+
+      <div class="kb-side-pane" id="pane-shelf" hidden>
+        <div class="kb-mod full-h">
+          <div class="kb-mod-head"><b>Beat rafı</b><span class="kb-badge-em" id="shelfCount">0</span></div>
+          <div class="kb-shelf-add">
+            <input type="text" id="shelfUrl" placeholder="YouTube beat bağlantısı yapıştır…">
+            <button type="button" class="btn ok" id="shelfGet" title="Kami'nin indiricisiyle yalnız sesi indir, lisansı açıklamadan tahmin et">İndir</button>
+            <button type="button" class="btn ic" id="shelfFile" title="Diskteki bir beat dosyasını rafa ekle">📂</button>
+          </div>
+          <div class="kb-sec-prog" id="shelfProg" hidden><i id="shelfProgBar"></i><span id="shelfProgTxt">İndiriliyor…</span></div>
+          <div class="kb-shelf-filter">
+            <input type="search" id="shelfQ" placeholder="Ara: başlık, yapımcı, not…">
+            <input type="number" id="shelfBpmMin" class="kb-num" min="0" max="300" placeholder="BPM ≥" title="En düşük BPM">
+            <input type="number" id="shelfBpmMax" class="kb-num" min="0" max="300" placeholder="≤" title="En yüksek BPM">
+            <input type="text" id="shelfKey" maxlength="4" placeholder="Ton" title="Ton (ör. Am, F#m, C)">
+            <select id="shelfLic" class="kb-sel" title="Lisans süzgeci">
+              <option value="">Tüm lisanslar</option>
+              <option value="free_profit">Ücretsiz · ticari</option>
+              <option value="credit_required">Kredi zorunlu</option>
+              <option value="free_nonprofit">Yalnız kâr amacı gütmeyen</option>
+              <option value="lease_required">Lisans gerekli</option>
+              <option value="unknown">Bilinmiyor</option>
+            </select>
+          </div>
+          <small class="kb-mut">Lisans açıklamadan <b>tahmin</b> edilir — rozetine tıklayıp düzelt. Kartı zaman çizelgesine sürükle ya da “Projeye ekle”.</small>
+          <div class="kb-shelf-list" id="shelfList"></div>
+        </div>
+      </div>
+
+      <div class="kb-side-pane" id="pane-ideas" hidden>
+        <div class="kb-mod full-h">
+          <div class="kb-mod-head"><b>Fikirler</b><span class="kb-badge-em" id="ideaCount">0</span></div>
+          <button type="button" class="btn pri full" id="ideaRec" title="PC mikrofonundan hızlı sesli not (en fazla 30 sn)">🎙 Hızlı fikir kaydet</button>
+          <div class="kb-idea-drop" id="ideaDrop">Ses dosyasını buraya bırak · iPhone Booth'ta hedefi “Fikir rafı” yap</div>
+          <div class="kb-shelf-filter">
+            <input type="search" id="ideaQ" placeholder="Ara: ad, etiket, not…">
+            <select id="ideaTag" class="kb-sel" title="Etiket süzgeci"><option value="">Tüm etiketler</option></select>
+          </div>
+          <div class="kb-idea-list" id="ideaList"></div>
+        </div>
+      </div>
     </aside>
   </main>
+
+  <div class="kb-refbox" id="refBox" hidden role="dialog" aria-labelledby="refTitle">
+    <div class="kb-refbox-head"><b id="refTitle">Referans A/B</b><button type="button" class="btn ic" id="refClose" title="Kapat">✕</button></div>
+    <div class="kb-ref-file"><span id="refName" class="kb-mut">Referans seçilmedi</span>
+      <button type="button" class="btn" id="refChoose">Dosya seç…</button>
+      <button type="button" class="btn" id="refRemove" hidden>Kaldır</button></div>
+    <label class="kb-ref-row" title="Referansın hangi saniyesi zaman çizelgesinin 0'ına denk gelsin"><span>Başlangıç</span><input type="number" id="refStart" min="0" step="0.5" value="0"><span>sn</span></label>
+    <label class="kb-ref-row" title="Seviye eşitleme kazancı (otomatik ölçülür; elle ince ayar)"><span>Kazanç</span><input type="range" id="refGain" min="-24" max="24" step="0.1" value="0"><b class="kb-num" id="refGainVal">0.0 dB</b></label>
+    <div class="kb-ref-match" id="refMatch"></div>
+    <ul class="kb-ref-notes" id="refNotes"></ul>
+    <div class="kb-pop-btns"><button type="button" class="btn" id="refMeasure" title="Güncel miksi kaydedip yeniden ölç">Yeniden ölç</button><span class="kb-mut">Kısayol: <kbd>B</kbd></span></div>
+  </div>
+
+  <div class="kb-release" id="releaseBox" hidden role="alertdialog" aria-labelledby="releaseTitle">
+    <div class="kb-release-card">
+      <b id="releaseTitle">Yayın öncesi lisans kontrolü</b>
+      <div id="releaseList"></div>
+      <div class="kb-pop-btns"><button type="button" class="btn" id="releaseCopy" hidden>“prod. by …” kopyala</button><button type="button" class="btn ok" id="releaseOk">Anladım</button></div>
+    </div>
+  </div>
 
   <footer class="kb-status">
     <span id="stMsg">Kami Beat hazır.</span>
@@ -193,6 +506,16 @@
   </footer>
 
   <audio id="audPreview" preload="metadata"></audio>
+  <script src="beat-clips.js"></script>
+  <script src="beat-transport.js"></script>
+  <script src="beat-lyrics.js"></script>
+  <script src="beat-auto.js"></script>
+  <script src="beat-clean.js"></script>
+  <script src="beat-timeline.js"></script>
+  <script src="beat-fx.js"></script>
+  <script src="beat-sim.js"></script>
+  <script src="beat-style.js"></script>
+  <script src="beat-library.js"></script>
   <script src="beat.js"></script>
 </body>
 </html>

@@ -121,13 +121,15 @@ class Api(StudioMixin, EnhanceMixin):
         "batch_from_page", "batch_add", "phone_test", "ntfy_test", "ntfy_set_topic",
         "music_lrc_polish_ollama", "cleaner_dust", "cleaner_janitor", "games_scan_folder", "scrobbler_recognize_now",
         "scene_search", "item_peek",
+        "beat_shelf_add_url", "beat_shelf_to_project", "beat_layer_align", "beat_idea_to_project",  # Kami Beat 1d/1e
         # Denetim 2.3.5: arayüze bağlanan yavaş araçlar (ffmpeg/ağ) — job_start ile arka planda çalışmalı
         "audio_fx_apply", "audio_to_midi", "tts_speak", "beat_analyze", "beat_grid", "player_detect_scenes",
         "crawler_crawl", "web_archive_save", "library_find_duplicates", "library_scan_health", "library_smart_compress",
         "subtitle_batch", "clip_factory_highlights", "hardsub_extract", "kamipack_export", "kamipack_import",
         "kasa_index_media", "lyrics_word_sync",
         "mpv_install", "mix_autodj", "music_tag_fetch_cover", "music_tag_auto_apply", "player_replaygain",
-        "beat_render_mixdown", "beat_apply_fx", "beat_mashup", "beat_studio_mashup", "beat_export_lyric_video",
+        "beat_render_mixdown", "beat_bounce", "beat_measure_latency", "beat_analyze_sections", "beat_mic_test", "beat_find_lyric_start", "beat_apply_fx", "beat_preview_render", "beat_vst_editor", "beat_vst_params", "beat_reference_analyze", "beat_style_resolve", "beat_mashup", "beat_studio_mashup", "beat_export_lyric_video",
+        "beat_clean_analyze", "beat_clean_apply", "beat_clean_model_install", "beat_buses_default",  # Kami Beat 2b
         "enhance_preview_split", "enhance_batch_start", "pic_tarif_run",
         "games_hltb_real", "games_pcgamingwiki", "games_mod_install", "games_ocr_translate",
         "oracle_relay_ping", "oracle_relay_pull",
@@ -6665,13 +6667,19 @@ class Api(StudioMixin, EnhanceMixin):
         from app.core import beat_studio
         return beat_studio.save_project(proj)
 
-    def beat_add_take(self, pid: str, track_id: str, audio_path: str, label: str = "") -> dict[str, Any]:
+    def beat_add_take(self, pid: str, track_id: str, audio_path: str, label: str = "", start: float = -1.0) -> dict[str, Any]:
+        self._beat_bind_latency()   # R2: genel gecikme ayari yeni kayitlara uygulansin
         from app.core import beat_studio
-        return beat_studio.add_take_to_track(pid, track_id, audio_path, label=label)
+        st = None if start is None or float(start) < 0 else float(start)
+        return beat_studio.add_take_to_track(pid, track_id, audio_path, label=label, start=st)
 
     def beat_waveform(self, audio_path: str, buckets: int = 160) -> dict[str, Any]:
         from app.core import beat_studio
         return beat_studio.waveform_peaks(audio_path, buckets=buckets)
+
+    def beat_waveform_tile(self, audio_path: str, rate: int = 64, index: int = 0, size: int = 2048) -> dict[str, Any]:
+        from app.core import beat_studio
+        return beat_studio.waveform_tile(audio_path, rate=int(rate), index=int(index), size=int(size))
 
     def beat_media_url(self, audio_path: str) -> dict[str, Any]:
         if not self._media:
@@ -6701,9 +6709,204 @@ class Api(StudioMixin, EnhanceMixin):
         from app.core import beat_studio
         return beat_studio.apply_fx_chain(in_path, out_path, fx_list, use_denoise=bool(use_denoise))
 
+    # ---- Revize 4: efekt parametreleri + efektli onizleme + VST penceresi ----
+    def beat_fx_schema(self) -> dict[str, Any]:
+        """Yerlesik efektlerin parametre semasi (surguler) + pedalboard/VST/pencere durumu."""
+        from app.core import beat_fx
+        return {"ok": True, "schema": beat_fx.schema_public(), "available": beat_fx.available(),
+                "vst_top": beat_fx.VST_PARAM_TOP}
+
+    def beat_preview_render(self, pid: str, track_id: str, start: float = 0.0, dur: float = 15.0,
+                            clip_id: str = "", track: dict | None = None, loop: dict | None = None,
+                            ctx: dict | None = None) -> dict[str, Any]:
+        """Efektli onizleme penceresi (bounce ile ayni render yolu). pywebview her cagriyi ayri is parcaciginda
+        calistirdigi icin arayuz beklemez; job_start ile de cagrilabilir. Donen WAV beat_media_url ile acilir.
+        2b: ctx = {tracks, buses, bpm} (send'li kanalda bus katkisi bus_path; beat'te vokale yer acma)."""
+        from app.core import beat_studio
+        return beat_studio.preview_render(str(pid or ""), str(track_id or ""), float(start or 0.0), float(dur or 15.0),
+                                          str(clip_id or ""), track if isinstance(track, dict) else None,
+                                          loop if isinstance(loop, dict) else None,
+                                          ctx=ctx if isinstance(ctx, dict) else None)
+
+    # ---- Asama 2b: otomatik temizlik, bus'lar ----
+    def beat_clean_analyze(self, path: str) -> dict[str, Any]:
+        """Temizlik onerisi (gurultu tabani, nefes bolgeleri, tik sayisi) — arka plan isi."""
+        from app.core import beat_clean
+        return beat_clean.analyze(str(path or ""))
+
+    def beat_clean_apply(self, path: str, settings: dict | None = None) -> dict[str, Any]:
+        """Temizlik dosyasini uretir (_clean/ altinda; ham dosya degismez) — arka plan isi, ilerleme
+        beat_clean_progress ile."""
+        from app.core import beat_clean
+        res = beat_clean.apply(str(path or ""), settings if isinstance(settings, dict) else {})
+        if res.get("ok"):
+            res["clean"] = beat_clean.clip_clean_field(str(path or ""), res.get("settings") or {}, res)
+        return res
+
+    def beat_clean_progress(self) -> dict[str, Any]:
+        from app.core import beat_clean
+        return beat_clean.progress()
+
+    def beat_clean_model_info(self) -> dict[str, Any]:
+        """Gelismis temizlik modeli (resemble-enhance): boyut, kaynak, lisans, kurulu mu."""
+        from app.core import beat_clean
+        return beat_clean.model_info()
+
+    def beat_clean_model_install(self, confirm: bool = False) -> dict[str, Any]:
+        """YALNIZ kullanicinin "Gelismis temizlik modelini indir" dugmesiyle (confirm=True) — arka plan isi."""
+        from app.core import beat_clean
+        return beat_clean.install_model(bool(confirm))
+
+    def beat_buses_default(self, bpm: float = 0.0) -> dict[str, Any]:
+        """Varsayilan Reverb/Delay bus'lari (kurulu Supermassive / MDelay tercih, yoksa yerlesik)."""
+        from app.core import beat_mixbus
+        return {"ok": True, "buses": beat_mixbus.default_buses(self._beat_plugins(), float(bpm or 0.0))}
+
+    def beat_vst_params(self, path: str, query: str = "", limit: int = 24, refresh: bool = False) -> dict[str, Any]:
+        from app.core import beat_fx
+        return beat_fx.vst_params(str(path or ""), str(query or ""), int(limit or 24), bool(refresh))
+
+    def beat_vst_editor(self, path: str, state_b64: str = "", params: dict | None = None) -> dict[str, Any]:
+        """Eklentinin kendi penceresi (ayri surec; kapaninca durum doner). Arka plan isi olarak cagrilir."""
+        from app.core import beat_fx
+        return beat_fx.open_editor(str(path or ""), str(state_b64 or ""), params if isinstance(params, dict) else None)
+
+    # ---- Asama 2a: tarz onayarlari, adlib hizli efektleri, atmalar, referans A/B ----
+    def _beat_plugins(self) -> list[dict[str, Any]]:
+        """scan_vst3 sonucu (120 sn onbellek; kart izgarasi ve cozumleme sik cagirir)."""
+        import time as _t
+        from app.core import beat_studio
+        c = getattr(self, "_beat_vst_cache", None)
+        if c and _t.monotonic() - c[0] < 120:
+            return c[1]
+        plugins = beat_studio.scan_vst3().get("plugins") or []
+        self._beat_vst_cache = (_t.monotonic(), plugins)
+        return plugins
+
+    def beat_style_presets(self) -> dict[str, Any]:
+        from app.core import beat_style
+        return beat_style.list_presets(self._beat_plugins())
+
+    def beat_style_resolve(self, preset_id: str, intensity: float = 50.0, use_vst: bool = True,
+                           bpm: float = 0.0, use_sends: bool = False) -> dict[str, Any]:
+        from app.core import beat_style
+        return beat_style.resolve(str(preset_id or ""), self._beat_plugins(), float(intensity), bool(use_vst),
+                                  float(bpm or 0.0), use_sends=bool(use_sends))
+
+    def beat_style_suggest(self, tracks: list, main_tid: str, preset_id: str) -> dict[str, Any]:
+        from app.core import beat_style
+        return {"ok": True, "suggestions": beat_style.layer_suggestions(tracks if isinstance(tracks, list) else [],
+                                                                        str(main_tid or ""), str(preset_id or ""))}
+
+    def beat_user_preset_save(self, name: str, fx: list, desc: str = "", genre: str = "", denoise: bool = False,
+                              kind: str = "vocal") -> dict[str, Any]:
+        from app.core import beat_style
+        return beat_style.save_user_preset(str(name or ""), fx if isinstance(fx, list) else [], str(desc or ""),
+                                           str(genre or ""), bool(denoise), str(kind or "vocal"))
+
+    def beat_user_preset_delete(self, preset_id: str) -> dict[str, Any]:
+        from app.core import beat_style
+        return beat_style.delete_user_preset(str(preset_id or ""))
+
+    def beat_style_catalog(self) -> dict[str, Any]:
+        from app.core import beat_style
+        return beat_style.catalog()
+
+    def beat_quick_fx(self, kind: str, bpm: float = 0.0, note: str = "1/8d") -> dict[str, Any]:
+        from app.core import beat_style
+        return beat_style.quick_fx(str(kind or ""), float(bpm or 0.0), str(note or "1/8d"))
+
+    def beat_reference_analyze(self, pid: str, path: str, start: float = 0.0) -> dict[str, Any]:
+        """Referans LUFS + guncel miks LUFS -> seviye esleme; bant karsilastirmasi (arka plan isi)."""
+        from app.core import beat_reference
+        return beat_reference.analyze(str(pid or ""), str(path or ""), float(start or 0.0))
+
     def beat_render_mixdown(self, pid: str, out_path: str = "", target_lufs: float = -14.0) -> dict[str, Any]:
         from app.core import beat_studio
         return beat_studio.render_mixdown(pid, out_path=out_path, target_lufs=float(target_lufs))
+
+    def beat_bounce(self, pid: str, out_path: str = "", target_lufs: float = -14.0) -> dict[str, Any]:
+        from app.core import beat_studio
+        return beat_studio.bounce(pid, out_path=out_path, target_lufs=float(target_lufs))
+
+    def beat_measure_latency(self, device_id: int = -1, out_device: int = -1) -> dict[str, Any]:
+        """Yedek yol: tik Python'dan (out_device; -1 = Windows varsayilani) calar ve kaydedilir."""
+        from app.core import beat_studio
+        return beat_studio.measure_latency(int(device_id if device_id is not None else -1),
+                                           out_device=int(out_device if out_device is not None else -1))
+
+    # ---- Revize R2: kalici gecikme + arayuzden calinan tikla olcum ----
+    def _beat_bind_latency(self):
+        from app.core import beat_studio
+        st = getattr(self._manager, "settings", None)
+        if st is not None:
+            beat_studio.set_global_latency_getter(lambda: st.get("beat_latency_ms", 0.0))
+        return beat_studio
+
+    def beat_latency_get(self, pid: str = "") -> dict[str, Any]:
+        """Genel gecikme ayari + (pid verilirse) projenin etkin degeri ve kaynagi."""
+        bs = self._beat_bind_latency()
+        out: dict[str, Any] = {"ok": True, "global_ms": bs.global_latency_ms()}
+        if pid:
+            ld = bs.load_project(pid)
+            if ld.get("ok"):
+                out["project_ms"] = float(ld["project"].get("latency_ms") or 0.0)
+                out.update(effective=bs.effective_latency(ld["project"]))
+        return out
+
+    def beat_latency_set(self, ms: float) -> dict[str, Any]:
+        """Genel (kalici) kayit gecikmesi; -500..500 ms. Uygulama yeniden acilinca da gecerli."""
+        try:
+            self._manager.settings.set("beat_latency_ms", ms)
+        except (ValueError, TypeError):
+            return {"ok": False, "error": "bad_value"}
+        return {"ok": True, "global_ms": self._manager.settings.get("beat_latency_ms")}
+
+    def beat_latency_probe(self) -> dict[str, Any]:
+        """Arayuzun Web Audio ile birebir ayni tik dizisini uretmesi icin parametreler."""
+        from app.core import beat_studio
+        return {"ok": True, "sr": beat_studio.LAT_SR, **beat_studio.LAT_PROBE}
+
+    def beat_latency_listen_start(self, device_id: int = -1) -> dict[str, Any]:
+        from app.core import kami_booth
+        return kami_booth.LATENCY.start(None if device_id is None or int(device_id) < 0 else int(device_id))
+
+    def beat_latency_listen_ready(self) -> dict[str, Any]:
+        from app.core import kami_booth
+        return {"ok": True, "ready": kami_booth.LATENCY.ready()}
+
+    def beat_latency_listen_stop(self, play_wall: float = 0.0) -> dict[str, Any]:
+        """play_wall: tik dizisinin calindigi duvar saati (epoch sn, arayuzun saat capasindan)."""
+        from app.core import kami_booth
+        if not play_wall:
+            return kami_booth.LATENCY.cancel()
+        return kami_booth.LATENCY.stop(float(play_wall))
+
+    def beat_find_lyric_start(self, pid: str) -> dict[str, Any]:
+        """R3 'Vokalden bul': vokal kanalindaki ilk klibin ilk sesli ani, yoksa ilk Verse baslangici."""
+        from app.core import beat_sections, beat_studio
+        ld = beat_studio.load_project(pid)
+        if not ld.get("ok"):
+            return ld
+        return beat_sections.find_lyric_start(ld["project"])
+
+    def beat_analyze_sections(self, pid: str, path: str = "") -> dict[str, Any]:
+        """1c (arka plan isi): BPM + ton + bolum haritasi; projeye yazmaz, arayuz uygular."""
+        from app.core import beat_sections
+        return beat_sections.analyze_project(str(pid or ""), str(path or ""))
+
+    def beat_analysis_progress(self) -> dict[str, Any]:
+        from app.core import beat_sections
+        return beat_sections.get_progress()
+
+    def beat_mic_test(self, device_id: int = -1) -> dict[str, Any]:
+        """1c (arka plan isi): 5 sn sessizlik + 5 sn okuma -> seviye karti + yankililik tahmini + yer onerisi."""
+        from app.core import beat_mic
+        return beat_mic.run_mic_test(int(device_id if device_id is not None else -1))
+
+    def beat_mic_test_status(self) -> dict[str, Any]:
+        from app.core import beat_mic
+        return beat_mic.test_status()
 
     def beat_ai_mix(self, pid: str, instruction: str, track_id: str = "vocal1") -> dict[str, Any]:
         from app.core import beat_mcp
@@ -6736,25 +6939,188 @@ class Api(StudioMixin, EnhanceMixin):
         except Exception as exc:
             return {"ok": False, "error": str(exc)[:120]}
 
+    # ---- Asama 1d: kanal ekle/sil/sirala + Double/Adlib/Chant katmanlari ----
+    def beat_tracks_op(self, tracks: list, op: str, args: dict | None = None) -> dict[str, Any]:
+        """Kanal islemi (add/remove/move/reorder/rename/recolor); projeye yazmaz, arayuz donen listeyi uygular."""
+        from app.core import beat_layers, beat_studio
+        return beat_layers.tracks_op(tracks if isinstance(tracks, list) else [], str(op or ""),
+                                     args if isinstance(args, dict) else {}, beat_studio.VOCAL_PRESETS)
+
+    def beat_layer_prepare(self, tracks: list, kind: str, main_tid: str, t0: float = 0.0, t1: float = 0.0,
+                           seed: str = "") -> dict[str, Any]:
+        """Katman kaydinin hedef kanali (gerekirse olusturur + yerlesim); projeye yazmaz."""
+        from app.core import beat_fx, beat_layers, beat_studio
+        return beat_layers.prepare_layer(tracks if isinstance(tracks, list) else [], str(kind or ""), str(main_tid or "vocal1"),
+                                         float(t0 or 0.0), float(t1 or 0.0), beat_layers.fnv1a(str(seed or "")),
+                                         beat_studio.VOCAL_PRESETS, bool(beat_fx.available().get("pedalboard")))
+
+    def beat_layer_layout(self, tracks: list, main_tid: str, seed: str = "") -> dict[str, Any]:
+        from app.core import beat_fx, beat_layers
+        out = beat_layers.layout_layers(tracks if isinstance(tracks, list) else [], str(main_tid or "vocal1"),
+                                        beat_layers.fnv1a(str(seed or "")), bool(beat_fx.available().get("pedalboard")))
+        return {"ok": True, "tracks": out}
+
+    def beat_layer_align(self, pid: str, layer_tid: str, clip_id: str, main_tid: str = "", bias_ms: float = 0.0,
+                         proj: dict | None = None) -> dict[str, Any]:
+        """Katman klibini ana vokale hizalama onerisi (arka plan isi). proj verilirse diske bakmadan onu kullanir."""
+        from app.core import beat_layers, beat_studio
+        if not isinstance(proj, dict):
+            ld = beat_studio.load_project(str(pid or ""))
+            if not ld.get("ok"):
+                return ld
+            proj = ld["project"]
+        return beat_layers.propose_alignment(proj, str(layer_tid or ""), str(clip_id or ""), str(main_tid or ""),
+                                             float(bias_ms or 0.0))
+
+    # ---- Asama 1d-2: kulaklikta efektli dinleme ----
+    def beat_monitor_start(self, device_id: int = -1, out_device: int = -1, reverb: bool = True, tune: bool = False,
+                           blocksize: int = 128) -> dict[str, Any]:
+        from app.core import beat_monitor, beat_studio
+        vsts = beat_studio.scan_vst3().get("plugins", []) if tune else []
+        return beat_monitor.MONITOR.start(None if device_id is None or int(device_id) < 0 else int(device_id),
+                                          None if out_device is None or int(out_device) < 0 else int(out_device),
+                                          int(blocksize or 128), 48000, bool(reverb), bool(tune), vsts)
+
+    def beat_monitor_stop(self) -> dict[str, Any]:
+        from app.core import beat_monitor
+        return beat_monitor.MONITOR.stop()
+
+    def beat_monitor_status(self) -> dict[str, Any]:
+        from app.core import beat_monitor
+        return beat_monitor.MONITOR.status()
+
+    # ---- Asama 1e-1: beat rafi + lisans ----
+    def beat_shelf_list(self, query: str = "", bpm_min: float = 0.0, bpm_max: float = 0.0, key: str = "",
+                        license_kind: str = "") -> dict[str, Any]:
+        from app.core import beat_shelf
+        return beat_shelf.list_items(str(query or ""), float(bpm_min or 0.0), float(bpm_max or 0.0), str(key or ""),
+                                     str(license_kind or ""))
+
+    def beat_shelf_add_url(self, url: str) -> dict[str, Any]:
+        """Arka plan isi: baglantidan beat indir (mevcut yt-dlp motoru, yalniz ses) -> rafa."""
+        from app.core import beat_shelf
+        return beat_shelf.add_from_url(str(url or ""), engine=self._engine)
+
+    def beat_shelf_progress(self) -> dict[str, Any]:
+        from app.core import beat_shelf
+        return {"ok": True, **beat_shelf.progress()}
+
+    def beat_shelf_add_file(self, path: str) -> dict[str, Any]:
+        from app.core import beat_shelf
+        return beat_shelf.add_local_file(str(path or ""))
+
+    def beat_shelf_update(self, item_id: str, fields: dict | None = None) -> dict[str, Any]:
+        from app.core import beat_shelf
+        return beat_shelf.update_item(str(item_id or ""), fields if isinstance(fields, dict) else {})
+
+    def beat_shelf_remove(self, item_id: str, delete_file: bool = False) -> dict[str, Any]:
+        from app.core import beat_shelf
+        return beat_shelf.remove_item(str(item_id or ""), bool(delete_file))
+
+    def beat_shelf_to_project(self, pid: str, item_id: str, start: float = -1.0) -> dict[str, Any]:
+        from app.core import beat_shelf
+        return beat_shelf.add_to_project(str(pid or ""), str(item_id or ""), float(start if start is not None else -1.0))
+
+    def beat_release_check(self, pid: str) -> dict[str, Any]:
+        """Yayin / disa aktarma oncesi lisans uyarilari."""
+        from app.core import beat_shelf, beat_studio
+        ld = beat_studio.load_project(str(pid or ""))
+        if not ld.get("ok"):
+            return ld
+        return {"ok": True, "warnings": beat_shelf.release_warnings(ld["project"]),
+                "beat_meta": ld["project"].get("beat_meta")}
+
+    # ---- Asama 1e-2: fikir rafi ----
+    def beat_drop_add(self, paths_list: list[str]) -> None:
+        """Kami Beat penceresine birakilan dosyalarin tam yollari (pywebview DOM drop) -> arayuz yoklar."""
+        with self._conv_lock:
+            cur = getattr(self, "_beat_drop_inbox", [])
+            self._beat_drop_inbox = (cur + [str(p) for p in (paths_list or []) if p and os.path.isfile(str(p))])[-20:]
+
+    def beat_drop_inbox(self) -> list[str]:
+        with self._conv_lock:
+            got = list(getattr(self, "_beat_drop_inbox", []))
+            self._beat_drop_inbox = []
+        return got
+
+    def beat_ideas_list(self, query: str = "", tag: str = "", project: str = "") -> dict[str, Any]:
+        from app.core import beat_ideas
+        return beat_ideas.list_ideas(str(query or ""), str(tag or ""), str(project or ""))
+
+    def beat_idea_add_file(self, path: str, name: str = "", tags: Any = None, note: str = "") -> dict[str, Any]:
+        from app.core import beat_ideas
+        return beat_ideas.add_idea(str(path or ""), str(name or ""), tags, str(note or ""), source="file")
+
+    def beat_idea_quick_start(self, device_id: int = -1) -> dict[str, Any]:
+        """PC mikrofonundan hizli fikir kaydi (projesiz; en fazla 30 sn, arayuz durdurur)."""
+        from app.core import kami_booth
+        return kami_booth.RECORDER.start("", "", None if device_id is None or int(device_id) < 0 else int(device_id))
+
+    def beat_idea_quick_stop(self, name: str = "", cancel: bool = False) -> dict[str, Any]:
+        from app.core import beat_ideas, kami_booth
+        if cancel:
+            return kami_booth.RECORDER.cancel()
+        r = kami_booth.RECORDER.stop(ai_clean=False)
+        if not r.get("ok") or not r.get("path"):
+            return r
+        return beat_ideas.add_idea(str(r["path"]), str(name or ""), source="pc", move=True)
+
+    def beat_idea_update(self, idea_id: str, fields: dict | None = None) -> dict[str, Any]:
+        from app.core import beat_ideas
+        return beat_ideas.update_idea(str(idea_id or ""), fields if isinstance(fields, dict) else {})
+
+    def beat_idea_remove(self, idea_id: str) -> dict[str, Any]:
+        from app.core import beat_ideas
+        return beat_ideas.remove_idea(str(idea_id or ""))
+
+    def beat_idea_link(self, idea_id: str, pid: str = "", line: int = -1) -> dict[str, Any]:
+        from app.core import beat_ideas
+        return beat_ideas.link_idea(str(idea_id or ""), str(pid or ""), int(line if line is not None else -1))
+
+    def beat_ideas_for_project(self, pid: str) -> dict[str, Any]:
+        from app.core import beat_ideas
+        return beat_ideas.ideas_for_project(str(pid or ""))
+
+    def beat_idea_to_project(self, pid: str, idea_id: str, track_id: str = "vocal1", start: float = -1.0) -> dict[str, Any]:
+        from app.core import beat_ideas
+        return beat_ideas.add_idea_to_project(str(pid or ""), str(idea_id or ""), str(track_id or "vocal1"),
+                                              float(start if start is not None else -1.0))
+
     def booth_devices(self) -> dict[str, Any]:
         from app.core import kami_booth
         return kami_booth.list_input_devices()
 
-    def booth_rec_start(self, pid: str = "", track_id: str = "vocal1", device_id: int = -1) -> dict[str, Any]:
+    def booth_rec_start(self, pid: str = "", track_id: str = "vocal1", device_id: int = -1, start_sec: float = -1.0) -> dict[str, Any]:
+        self._beat_bind_latency()   # R2: genel gecikme ayari yeni kayitlara uygulansin
         from app.core import kami_booth
-        return kami_booth.RECORDER.start(pid, track_id, None if device_id < 0 else int(device_id))
+        return kami_booth.RECORDER.start(pid, track_id, None if device_id < 0 else int(device_id),
+                                         timeline_start=None if start_sec is None or float(start_sec) < 0 else float(start_sec))
 
-    def booth_rec_stop(self, ai_clean: bool = True) -> dict[str, Any]:
+    def booth_rec_stop(self, ai_clean: bool = True, plan: dict | None = None) -> dict[str, Any]:
+        """plan (1b): {mode: linear|loop|punch, anchor_u, anchor_wall, keep_from, loop_a, loop_b, clip_id, t0, t1, track_id}."""
+        self._beat_bind_latency()   # R2: genel gecikme ayari yeni kayitlara uygulansin
         from app.core import kami_booth
-        return kami_booth.RECORDER.stop(ai_clean=bool(ai_clean))
+        return kami_booth.RECORDER.stop(ai_clean=bool(ai_clean), plan=plan if isinstance(plan, dict) else None)
+
+    def booth_rec_cancel(self) -> dict[str, Any]:
+        """1b: Esc ile iptal - take eklenmez, ham ses '_iptal_' onekiyle saklanir."""
+        from app.core import kami_booth
+        return kami_booth.RECORDER.cancel()
 
     def booth_rec_status(self) -> dict[str, Any]:
         from app.core import kami_booth
         return kami_booth.RECORDER.status()
 
-    def booth_server_start(self, pid: str = "", track_id: str = "vocal1") -> dict[str, Any]:
+    def booth_server_start(self, pid: str = "", track_id: str = "vocal1", target: str = "") -> dict[str, Any]:
+        self._beat_bind_latency()   # R2: genel gecikme ayari yeni kayitlara uygulansin
         from app.core import kami_booth
-        return kami_booth.BOOTH.start(pid, track_id)
+        return kami_booth.BOOTH.start(pid, track_id, str(target or ""))
+
+    def booth_server_target(self, pid: str = "", track_id: str = "vocal1", target: str = "track") -> dict[str, Any]:
+        """1e-2: iPhone Booth kayitlarinin hedefi: 'track' (proje kanali) | 'idea' (fikir rafi)."""
+        from app.core import kami_booth
+        kami_booth.BOOTH.set_target(str(pid or ""), str(track_id or "vocal1"), str(target or "track"))
+        return kami_booth.BOOTH.status()
 
     def booth_server_stop(self) -> dict[str, Any]:
         from app.core import kami_booth

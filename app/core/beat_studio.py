@@ -7,18 +7,21 @@ import math
 import os
 import re
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
 from app import paths
-from app.core import kami_beat
+from app.core import beat_clean, beat_clips, beat_fx, beat_mixbus, beat_transport, kami_beat
 
 log = logging.getLogger(__name__)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+SCHEMA_VERSION = 2
 _TR_VOWELS = set("aeıioöuüAEIİOÖUÜ")
+RHYME_PALETTE_SIZE = 8   # 1c: soz panelindeki sonuk kafiye renkleri (beat.js RHYME_COLORS ile ayni uzunluk)
 
 VOCAL_PRESETS: dict[str, dict[str, Any]] = {
     "clean_rap": {
@@ -76,6 +79,43 @@ VOCAL_PRESETS: dict[str, dict[str, Any]] = {
             {"type": "compressor", "threshold_db": -18.0, "ratio": 3.8, "attack_ms": 10.0, "release_ms": 95.0},
             {"type": "deesser", "freq_hz": 6500.0, "gain_db": -4.0},
             {"type": "limiter", "threshold_db": -1.0},
+        ],
+    },
+    # 1d: katman onayarlari (ana vokalden hafif farkli: double daha ince/kuru, adlib telefonumsu + delay, chant genis)
+    "double_layer": {
+        "name": "Double Katmanı (İnce & Sıkı)",
+        "desc": "HPF 140Hz -> Sıkı Kompresör -> De-Esser -> 11 kHz Lowpass -> Az Reverb",
+        "denoise": False,
+        "fx": [
+            {"type": "highpass", "cutoff_hz": 140.0},
+            {"type": "compressor", "threshold_db": -22.0, "ratio": 6.0, "attack_ms": 4.0, "release_ms": 70.0},
+            {"type": "deesser", "freq_hz": 6800.0, "gain_db": -6.0},
+            {"type": "lowpass", "cutoff_hz": 11000.0},
+            {"type": "reverb", "room_size": 0.2, "wet_level": 0.06, "dry_level": 0.95},
+        ],
+    },
+    "adlib_layer": {
+        "name": "Adlib Katmanı (Bant & Delay)",
+        "desc": "HPF 220Hz -> 8 kHz Lowpass -> Kompresör -> Saturasyon -> Delay -> Reverb",
+        "denoise": False,
+        "fx": [
+            {"type": "highpass", "cutoff_hz": 220.0},
+            {"type": "lowpass", "cutoff_hz": 8000.0},
+            {"type": "compressor", "threshold_db": -20.0, "ratio": 5.0, "attack_ms": 6.0, "release_ms": 80.0},
+            {"type": "distortion", "drive_db": 5.0},
+            {"type": "delay", "delay_seconds": 0.25, "feedback": 0.25, "mix": 0.2},
+            {"type": "reverb", "room_size": 0.45, "wet_level": 0.18, "dry_level": 0.9},
+        ],
+    },
+    "chant_layer": {
+        "name": "Chant Katmanı (Geniş Grup)",
+        "desc": "HPF 160Hz -> Kompresör -> Chorus -> Geniş Reverb",
+        "denoise": False,
+        "fx": [
+            {"type": "highpass", "cutoff_hz": 160.0},
+            {"type": "compressor", "threshold_db": -20.0, "ratio": 4.0, "attack_ms": 8.0, "release_ms": 90.0},
+            {"type": "chorus", "rate_hz": 0.8, "depth": 0.2, "mix": 0.25},
+            {"type": "reverb", "room_size": 0.6, "wet_level": 0.22, "dry_level": 0.85},
         ],
     },
 }
@@ -162,11 +202,13 @@ def _rhyme_key(line: str) -> str:
 
 def analyze_lyrics_bars(text: str, bpm: float = 0.0) -> dict[str, Any]:
     """Soz Defteri: satir bazli hece sayimi, kafiye grubu renk etiketi ve bar tahmini."""
+    from app.core import beat_lyrics
     lines = str(text or "").splitlines()
     rhyme_counts: dict[str, int] = {}
     keys: list[str] = []
-    for ln in lines:
-        rk = _rhyme_key(ln)
+    heads = [beat_lyrics.header_name(ln) if beat_lyrics._HEADER_RE.match(ln) else None for ln in lines]
+    for i, ln in enumerate(lines):
+        rk = "" if heads[i] is not None else _rhyme_key(ln)   # 1c: [Nakarat] gibi basliklar kafiye/heceye girmez
         keys.append(rk)
         if rk:
             rhyme_counts[rk] = rhyme_counts.get(rk, 0) + 1
@@ -175,8 +217,10 @@ def analyze_lyrics_bars(text: str, bpm: float = 0.0) -> dict[str, Any]:
     next_gid = 1
     out: list[dict[str, Any]] = []
     bar_sec = (240.0 / bpm) if bpm and bpm > 0 else 0.0
+    n_sung = 0
     for idx, ln in enumerate(lines):
-        syl = count_syllables_tr(ln)
+        is_head = heads[idx] is not None
+        syl = 0 if is_head else count_syllables_tr(ln)
         rk = keys[idx]
         gid = 0
         if rk and rhyme_counts.get(rk, 0) >= 2:
@@ -191,9 +235,16 @@ def analyze_lyrics_bars(text: str, bpm: float = 0.0) -> dict[str, Any]:
             "rhyme_group": gid,
             "rhyme_key": rk if gid else "",
             "bar_seconds": round(bar_sec, 2) if bar_sec else 0.0,
+            # 1c: renk paleti indeksi (RHYME_PALETTE_SIZE renk, ayni kafiye anahtari = ayni renk), baslik, soz sirasi
+            "color": ((gid - 1) % RHYME_PALETTE_SIZE) if gid else -1,
+            "header": heads[idx] or "",
+            "kind": "header" if is_head else ("line" if ln.strip() else "blank"),
+            "n": (n_sung if (not is_head and ln.strip()) else -1),
         })
+        if not is_head and ln.strip():
+            n_sung += 1
     total_syl = sum(x["syllables"] for x in out)
-    non_empty = sum(1 for x in out if x["text"].strip())
+    non_empty = sum(1 for x in out if x["kind"] == "line")
     return {
         "ok": True,
         "lines": out,
@@ -320,94 +371,130 @@ def measure_lufs(path: str) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)[:120]}
 
 
+PEAK_RATE = 256          # temel tepe cozunurlugu (tepe/sn); 8192 Hz mono cozumde 32 ornek = 1 tepe
+_PEAK_SR = 8192
+_PEAK_CACHE: dict[tuple[str, float, int], tuple[Any, float]] = {}
+_PEAK_CACHE_MAX = 8
+
+
+def _peak_base(path: str):
+    """(tepeler[float32, PEAK_RATE/sn, 0..1 mutlak], sure_sn). Bellekte LRU; 1 saatlik dosya ~3.7 MB.
+    ffmpeg ile akis halinde cozulur (tum dosya bellege alinmaz)."""
+    import numpy as np
+    st = os.stat(path)
+    key = (os.path.abspath(path), st.st_mtime, st.st_size)
+    hit = _PEAK_CACHE.pop(key, None)
+    if hit is not None:
+        _PEAK_CACHE[key] = hit
+        return hit
+    step = _PEAK_SR // PEAK_RATE
+    peaks_parts = []
+    n_samples = 0
+    ff = kami_beat._find_ffmpeg()
+    if ff:
+        proc = subprocess.Popen([ff, "-hide_banner", "-loglevel", "error", "-i", path, "-ac", "1", "-ar", str(_PEAK_SR),
+                                 "-f", "f32le", "pipe:1"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                creationflags=NO_WINDOW)
+        rest = np.zeros(0, dtype="<f4")
+        try:
+            while True:
+                chunk = proc.stdout.read(step * 4 * 8192)
+                if not chunk:
+                    break
+                arr = np.frombuffer(chunk[: len(chunk) // 4 * 4], dtype="<f4")
+                arr = np.concatenate([rest, arr]) if len(rest) else arr
+                full = len(arr) // step * step
+                if full:
+                    peaks_parts.append(np.abs(arr[:full]).reshape(-1, step).max(axis=1))
+                rest = arr[full:].copy()
+                n_samples += full
+            if len(rest):
+                peaks_parts.append(np.array([np.abs(rest).max()], dtype="<f4"))
+                n_samples += len(rest)
+        finally:
+            proc.stdout.close()
+            proc.wait(timeout=30)
+        dur = n_samples / float(_PEAK_SR)
+    else:
+        import soundfile as sf
+        data, sr = sf.read(path, dtype="float32", always_2d=True)
+        mono = np.abs(data).mean(axis=1)
+        bounds = np.unique((np.arange(0, int(len(mono) * PEAK_RATE / sr) + 1) * sr / PEAK_RATE).astype(int))
+        bounds = bounds[bounds < len(mono)]
+        if len(bounds):
+            peaks_parts.append(np.maximum.reduceat(mono, bounds))
+        dur = len(mono) / float(sr)
+    peaks = np.concatenate(peaks_parts).astype("float32") if peaks_parts else np.zeros(0, dtype="float32")
+    res = (peaks, dur)
+    _PEAK_CACHE[key] = res
+    while len(_PEAK_CACHE) > _PEAK_CACHE_MAX:
+        _PEAK_CACHE.pop(next(iter(_PEAK_CACHE)))
+    return res
+
+
 def waveform_peaks(path: str, buckets: int = 160) -> dict[str, Any]:
     """Arayuzde dalga formu cizimi icin normalize tepe degerleri (0..1) uretir."""
     import numpy as np
     if not path or not os.path.isfile(path):
         return {"ok": False, "peaks": []}
     try:
-        data, sr = _read_audio_np(path, 24000)
-        mono = np.abs(data).mean(axis=1)
-        if len(mono) == 0:
+        base, dur = _peak_base(path)
+        if len(base) == 0:
             return {"ok": True, "peaks": [], "duration": 0.0}
-        step = max(1, len(mono) // max(16, buckets))
-        peaks = [round(float(mono[i : i + step].max()), 3) for i in range(0, len(mono), step)][:buckets]
-        mx = max(peaks) if peaks else 1.0
+        buckets = max(16, min(int(buckets or 160), 200000))
+        edges = np.linspace(0, len(base), min(buckets, len(base)) + 1).astype(int)
+        edges = np.unique(edges[:-1])
+        pk = np.maximum.reduceat(base, edges)
+        mx = float(pk.max()) if len(pk) else 0.0
         if mx > 0:
-            peaks = [round(p / mx, 3) for p in peaks]
-        return {"ok": True, "peaks": peaks, "duration": round(len(mono) / sr, 2)}
+            pk = pk / mx
+        return {"ok": True, "peaks": [round(float(x), 3) for x in pk], "duration": round(dur, 3)}
+    except Exception as exc:
+        return {"ok": False, "peaks": [], "error": str(exc)[:120]}
+
+
+def waveform_tile(path: str, rate: int = 64, index: int = 0, size: int = 2048) -> dict[str, Any]:
+    """Zaman cizelgesi icin karo: `rate` tepe/sn cozunurlukte `index`. karo (size tepe).
+    Degerler dosyanin genel tepesine gore normalize (karolar birbiriyle tutarli). Yalniz gorunen karolar istenir."""
+    import numpy as np
+    if not path or not os.path.isfile(path):
+        return {"ok": False, "peaks": [], "error": "file_not_found"}
+    try:
+        rate = int(rate)
+        if rate < 1 or rate > PEAK_RATE or (PEAK_RATE % rate):
+            return {"ok": False, "peaks": [], "error": "bad_rate"}
+        size = max(64, min(int(size or 2048), 8192))
+        base, dur = _peak_base(path)
+        gmax = float(base.max()) if len(base) else 0.0
+        f = PEAK_RATE // rate
+        a = int(index) * size * f
+        seg = base[a: a + size * f]
+        if len(seg) == 0:
+            return {"ok": True, "peaks": [], "duration": round(dur, 3), "rate": rate, "index": int(index)}
+        pad = (-len(seg)) % f
+        if pad:
+            seg = np.concatenate([seg, np.zeros(pad, dtype=seg.dtype)])
+        pk = seg.reshape(-1, f).max(axis=1)
+        if gmax > 0:
+            pk = pk / gmax
+        return {"ok": True, "peaks": [round(float(x), 3) for x in pk], "duration": round(dur, 3),
+                "rate": rate, "index": int(index)}
     except Exception as exc:
         return {"ok": False, "peaks": [], "error": str(exc)[:120]}
 
 
 def apply_fx_chain(in_path: str, out_path: str, fx_list: list[dict[str, Any]], use_denoise: bool = False) -> dict[str, Any]:
-    """Ses dosyasina AI gurultu temizleme + pedalboard DSP + VST3 eklenti zinciri uygular."""
+    """Ses dosyasina gurultu temizleme + pedalboard DSP + VST3 eklenti zinciri uygular (R4: beat_fx.process;
+    pedalboard yoksa zarif yedek: yalniz birebir yapilabilen efektler, digerleri atlanir)."""
     if not in_path or not os.path.isfile(in_path):
         return {"ok": False, "error": "input_not_found"}
     try:
         data, sr = _read_audio_np(in_path, 48000)
-        if use_denoise:   # v2.5.3: noisereduce scipy ister (pakette yok) -> ffmpeg afftdn (spektral gurultu azaltma)
-            data = _ffmpeg_denoise(data, sr)
-
-        import pedalboard as pb
-        plugins: list[Any] = []
-        for fx in fx_list or []:
-            if fx.get("bypass"):
-                continue
-            t = str(fx.get("type") or "").lower()
-            try:
-                if t == "vst3":
-                    vp = str(fx.get("path") or "")
-                    if vp and os.path.exists(vp):
-                        plugins.append(pb.load_plugin(vp))
-                elif t == "noisegate":
-                    plugins.append(pb.NoiseGate(threshold_db=float(fx.get("threshold_db", -42)), ratio=float(fx.get("ratio", 6))))
-                elif t == "highpass":
-                    plugins.append(pb.HighpassFilter(cutoff_frequency_hz=float(fx.get("cutoff_hz", 90))))
-                elif t == "lowpass":
-                    plugins.append(pb.LowpassFilter(cutoff_frequency_hz=float(fx.get("cutoff_hz", 12000))))
-                elif t == "peak":
-                    plugins.append(pb.PeakFilter(cutoff_frequency_hz=float(fx.get("cutoff_hz", 1000)), gain_db=float(fx.get("gain_db", 0)), q=float(fx.get("q", 1.0))))
-                elif t == "deesser":
-                    plugins.append(pb.PeakFilter(cutoff_frequency_hz=float(fx.get("freq_hz", 6800)), gain_db=float(fx.get("gain_db", -4.0)), q=2.2))
-                elif t == "compressor":
-                    plugins.append(pb.Compressor(
-                        threshold_db=float(fx.get("threshold_db", -18)),
-                        ratio=float(fx.get("ratio", 4.0)),
-                        attack_ms=float(fx.get("attack_ms", 8.0)),
-                        release_ms=float(fx.get("release_ms", 85.0)),
-                    ))
-                elif t == "distortion":
-                    plugins.append(pb.Distortion(drive_db=float(fx.get("drive_db", 3.0))))
-                elif t == "delay":
-                    plugins.append(pb.Delay(
-                        delay_seconds=float(fx.get("delay_seconds", 0.25)),
-                        feedback=float(fx.get("feedback", 0.2)),
-                        mix=float(fx.get("mix", 0.15)),
-                    ))
-                elif t == "reverb":
-                    plugins.append(pb.Reverb(
-                        room_size=float(fx.get("room_size", 0.25)),
-                        wet_level=float(fx.get("wet_level", 0.12)),
-                        dry_level=float(fx.get("dry_level", 0.9)),
-                    ))
-                elif t == "gain":
-                    plugins.append(pb.Gain(gain_db=float(fx.get("gain_db", 0.0))))
-                elif t == "limiter":
-                    plugins.append(pb.Limiter(threshold_db=float(fx.get("threshold_db", -1.0))))
-            except Exception:
-                log.debug("FX dugumu eklenemedi: %s", fx, exc_info=True)
-
-        if plugins:
-            board = pb.Pedalboard(plugins)
-            # pedalboard (channels, samples) bekler
-            processed = board(data.T, sr).T
-        else:
-            processed = data
-
+        processed, info = beat_fx.process(data, sr, fx_list, denoise=use_denoise, denoise_fn=_ffmpeg_denoise)
         os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
         _write_wav_np(out_path, processed, sr)
-        return {"ok": True, "path": out_path, "fx_count": len(plugins)}
+        return {"ok": True, "path": out_path, "fx_count": info["applied"], "engine": info["engine"],
+                "skipped": info["skipped"]}
     except Exception as exc:
         log.exception("apply_fx_chain hatasi")
         return {"ok": False, "error": str(exc)[:160]}
@@ -422,8 +509,15 @@ def _default_project(name: str = "Yeni Parça") -> dict[str, Any]:
         "key": "Am",
         "lyrics": "",
         "reference_path": "",
+        "reference": {"path": "", "gain_db": 0.0, "start": 0.0},   # 2a: referans A/B (gain_db: seviye eslemesi)
         "last_mixdown": "",
         "updated_at": time.time(),
+        "schema": SCHEMA_VERSION,
+        "latency_ms": 0.0,
+        "sections": [],                                      # 1c: [{id, name, start, end, bars_per_line?}]
+        "lyric_times": {"bars_per_line": 1, "anchors": []},  # 1c: teleprompter; anchors=[{line, t, text}]
+        "buses": beat_mixbus.default_buses(None, 120.0),    # 2b: send/bus (api eklenti taramasiyla yeniler)
+        "buses_auto": True,
         "tracks": [
             {
                 "id": "beat",
@@ -437,6 +531,8 @@ def _default_project(name: str = "Yeni Parça") -> dict[str, Any]:
                 "mute": False,
                 "solo": False,
                 "offset_ms": 0.0,
+                "latency_ms": 0.0,
+                "clips": [],
                 "denoise": False,
                 "preset": "",
                 "fx": [],
@@ -453,6 +549,8 @@ def _default_project(name: str = "Yeni Parça") -> dict[str, Any]:
                 "mute": False,
                 "solo": False,
                 "offset_ms": 0.0,
+                "latency_ms": 0.0,
+                "clips": [],
                 "denoise": False,
                 "preset": "clean_rap",
                 "fx": list(VOCAL_PRESETS["clean_rap"]["fx"]),
@@ -469,6 +567,8 @@ def _default_project(name: str = "Yeni Parça") -> dict[str, Any]:
                 "mute": False,
                 "solo": False,
                 "offset_ms": 0.0,
+                "latency_ms": 0.0,
+                "clips": [],
                 "denoise": False,
                 "preset": "melodic_trap",
                 "fx": list(VOCAL_PRESETS["melodic_trap"]["fx"]),
@@ -488,33 +588,202 @@ def create_project(name: str = "Yeni Parça") -> dict[str, Any]:
     return {"ok": True, "project": p}
 
 
+HISTORY_KEEP = 10
+
+
+def _history_dir(pid: str) -> Path:
+    safe = re.sub(r"[^a-zA-Z0-9_-]", "", str(pid or ""))
+    return projects_dir() / f"{safe}.history"
+
+
+def _atomic_write(fp: Path, text: str) -> None:
+    tmp = fp.with_name(fp.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+        fh.flush()
+        try:
+            os.fsync(fh.fileno())
+        except OSError:
+            pass
+    os.replace(tmp, fp)
+
+
 def save_project(proj: dict[str, Any]) -> dict[str, Any]:
+    """Atomik kayit (.tmp + os.replace) + son HISTORY_KEEP kaydin doner tamponu (<id>.history/)."""
     pid = str(proj.get("id") or "")
     if not pid:
         return {"ok": False, "error": "missing_id"}
     proj["updated_at"] = time.time()
     fp = _proj_file(pid)
     fp.parent.mkdir(parents=True, exist_ok=True)
-    fp.write_text(json.dumps(proj, ensure_ascii=False, indent=2), encoding="utf-8")
+    text = json.dumps(proj, ensure_ascii=False, indent=2)
+    _atomic_write(fp, text)
+    try:
+        hd = _history_dir(pid)
+        hd.mkdir(parents=True, exist_ok=True)
+        _atomic_write(hd / f"{time.time_ns():020d}.json", text)
+        snaps = sorted(hd.glob("*.json"))
+        for old in snaps[:-HISTORY_KEEP]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        log.debug("Beat: history yazilamadi", exc_info=True)
     return {"ok": True, "path": str(fp)}
 
 
+def audio_duration(path: str) -> float:
+    """Ses dosyasinin suresi (sn). Bulunamazsa/okunamazsa 0."""
+    if not path or not os.path.isfile(path):
+        return 0.0
+    try:
+        import soundfile as sf
+        info = sf.info(path)
+        if info.frames and info.samplerate:
+            return float(info.frames) / float(info.samplerate)
+    except Exception:
+        pass
+    try:
+        data, sr = _read_audio_np(path, 8000)
+        return len(data) / float(sr)
+    except Exception:
+        return 0.0
+
+
+def _new_clip_for(path: str, take_id: str, start: float, duration: float) -> dict[str, Any] | None:
+    """start negatifse (gecikme telafisi / v1 negatif offset) basi kirpilir: src_in = -start, start = 0."""
+    if duration <= 0:
+        return None
+    src_in = 0.0
+    if start < 0:
+        src_in = -start
+        start = 0.0
+    if duration - src_in < beat_clips.MIN_LEN:
+        return None
+    return beat_clips.normalize({
+        "id": "c_" + uuid.uuid4().hex[:8], "take_id": take_id, "path": path,
+        "src_in": src_in, "src_out": duration, "start": start, "src_len": duration,
+        "gain_db": 0.0, "fade_in": 0.0, "fade_out": 0.0, "muted": False,
+    })
+
+
+def migrate_project(proj: dict[str, Any]) -> bool:
+    """v1 -> v2 (klip tabanli). Yerinde degistirir; bir sey degistiyse True. Idempotent."""
+    changed = False
+    for tr in proj.get("tracks", []) or []:
+        if "latency_ms" not in tr:
+            tr["latency_ms"] = 0.0
+            changed = True
+        if isinstance(tr.get("clips"), list):
+            continue
+        clips: list[dict[str, Any]] = []
+        path = str(tr.get("path") or "")
+        take_id = str(tr.get("active_take") or "")
+        if not path and take_id:
+            tk = next((t for t in tr.get("takes", []) or [] if t.get("id") == take_id), None)
+            path = str((tk or {}).get("path") or "")
+        if path:
+            if not take_id or not any(t.get("id") == take_id and t.get("path") == path for t in tr.get("takes", []) or []):
+                take_id = next((str(t.get("id")) for t in tr.get("takes", []) or [] if t.get("path") == path), take_id)
+            start = float(tr.get("offset_ms") or 0.0) / 1000.0
+            c = _new_clip_for(path, take_id, start, audio_duration(path))
+            if c:
+                clips.append(c)
+        tr["clips"] = clips
+        tr["offset_ms"] = 0.0
+        changed = True
+    if proj.get("schema") != SCHEMA_VERSION:
+        proj["schema"] = SCHEMA_VERSION
+        changed = True
+    if "latency_ms" not in proj:
+        proj["latency_ms"] = 0.0
+        changed = True
+    if not isinstance(proj.get("sections"), list):        # 1c: bolum haritasi
+        proj["sections"] = []
+        changed = True
+    lt = proj.get("lyric_times")
+    if not isinstance(lt, dict) or not isinstance(lt.get("anchors"), list):
+        proj["lyric_times"] = {"bars_per_line": (lt or {}).get("bars_per_line", 1) if isinstance(lt, dict) else 1,
+                               "anchors": []}
+        if isinstance(lt, dict) and lt.get("start") is not None:
+            proj["lyric_times"]["start"] = lt.get("start")
+        changed = True
+    lt = proj["lyric_times"]
+    if "start" in lt:                                    # R3: sozlerin baslangic noktasi (sn) ya da None
+        st = lt.get("start")
+        try:
+            stf = float(st) if st is not None else None
+        except (TypeError, ValueError):
+            stf = None
+        if stf is not None and not (math.isfinite(stf) and stf >= 0):
+            stf = None
+        if stf is None:
+            lt.pop("start", None)
+            changed = True
+        elif stf != st:
+            lt["start"] = stf
+            changed = True
+    if not isinstance(proj.get("reference"), dict) and proj.get("reference_path"):   # 2a: eski tek alanli referans
+        proj["reference"] = {"path": str(proj["reference_path"]), "gain_db": 0.0, "start": 0.0}
+        changed = True
+    if not isinstance(proj.get("buses"), list):          # 2b: varsayilan Reverb/Delay bus'lari (yerlesik)
+        proj["buses"] = beat_mixbus.default_buses(None, float(proj.get("bpm") or 120.0))
+        proj["buses_auto"] = True                         # arayuz eklenti taramasiyla (Supermassive/MDelay) yeniler
+        changed = True
+    return changed
+
+
+def _read_project_file(fp: Path) -> dict[str, Any]:
+    data = json.loads(fp.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("tracks"), list):
+        raise ValueError("bad_project")
+    return data
+
+
 def load_project(pid: str) -> dict[str, Any]:
+    """Yukler + v2'ye goc eder. Ana dosya bozuksa en yeni saglam history kaydi (recovered=True)."""
     fp = _proj_file(pid)
     if not fp.is_file():
         return {"ok": False, "error": "not_found"}
+    recovered = False
     try:
-        data = json.loads(fp.read_text(encoding="utf-8"))
-        return {"ok": True, "project": data}
+        data = _read_project_file(fp)
     except Exception as exc:
-        return {"ok": False, "error": str(exc)[:120]}
+        data = None
+        for snap in sorted(_history_dir(pid).glob("*.json"), reverse=True):
+            try:
+                data = _read_project_file(snap)
+                recovered = True
+                log.warning("Beat: %s bozuk, history'den kurtarildi (%s)", fp.name, snap.name)
+                break
+            except Exception:
+                continue
+        if data is None:
+            return {"ok": False, "error": str(exc)[:120]}
+    if migrate_project(data) or recovered:
+        save_project(data)
+    res: dict[str, Any] = {"ok": True, "project": data}
+    if recovered:
+        res["recovered"] = True
+    return res
 
 
 def list_projects() -> dict[str, Any]:
     out = []
     for fp in sorted(projects_dir().glob("*.kbeat.json"), key=lambda x: x.stat().st_mtime, reverse=True):
         try:
-            d = json.loads(fp.read_text(encoding="utf-8"))
+            try:
+                d = _read_project_file(fp)
+            except Exception:
+                # bozuk ana dosya: listeden dusurme (load_project history'den kurtarir), bilgiyi son saglam kayittan al
+                pid0 = fp.name[: -len(".kbeat.json")]
+                d = None
+                for snap in sorted(_history_dir(pid0).glob("*.json"), reverse=True):
+                    try:
+                        d = _read_project_file(snap)
+                        break
+                    except Exception:
+                        continue
+                if d is None:
+                    continue
             out.append({
                 "id": d.get("id", fp.stem.replace(".kbeat", "")),
                 "name": d.get("name", "Adsız"),
@@ -527,7 +796,10 @@ def list_projects() -> dict[str, Any]:
     return {"ok": True, "projects": out}
 
 
-def add_take_to_track(pid: str, track_id: str, audio_path: str, label: str = "") -> dict[str, Any]:
+def add_take_to_track(pid: str, track_id: str, audio_path: str, label: str = "",
+                      start: float | None = None, from_recording: bool = False) -> dict[str, Any]:
+    """Take ekler + onu kapsayan yeni klip (start verilmezse: kanal bossa 0, degilse son klibin bitisi).
+    from_recording=True ise proje + kanal latency_ms kadar sola kaydirilir."""
     loaded = load_project(pid)
     if not loaded.get("ok"):
         return loaded
@@ -543,7 +815,14 @@ def add_take_to_track(pid: str, track_id: str, audio_path: str, label: str = "")
             }
             tr.setdefault("takes", []).append(take)
             tr["active_take"] = tid
-            tr["path"] = audio_path
+            tr["path"] = audio_path   # geriye uyum (v1 okuyuculari, beat_mcp)
+            clips = tr.setdefault("clips", [])
+            pos = beat_clips.track_end(clips) if start is None or float(start) < 0 else float(start)
+            if from_recording:
+                pos -= _recording_latency_s(proj, tr)
+            clip = _new_clip_for(audio_path, tid, pos, audio_duration(audio_path))
+            if clip:
+                clips.append(clip)
             if tr.get("role") == "beat" and os.path.isfile(audio_path):
                 bpm = kami_beat.analyze_bpm(audio_path)
                 kinfo = kami_beat.detect_key(audio_path)
@@ -552,36 +831,641 @@ def add_take_to_track(pid: str, track_id: str, audio_path: str, label: str = "")
                 if kinfo.get("key"):
                     proj["key"] = kinfo["key"]
             save_project(proj)
-            return {"ok": True, "project": proj, "take": take}
+            return {"ok": True, "project": proj, "take": take, "clip": clip}
     return {"ok": False, "error": "track_not_found"}
 
 
-def render_mixdown(pid: str, out_path: str = "", target_lufs: float = -14.0) -> dict[str, Any]:
-    """Projedeki aktif kanallari efektleriyle isleyip tek WAV/MP3 dosyasinda birlestirir."""
+def render_track_clips(clips: list[dict[str, Any]], sr: int = 48000, cache: dict[str, Any] | None = None):
+    """Klipleri kaynaktan kesip (src_in..src_out) gain + dogrusal fade uygular ve start konumuna yerlestirir.
+    Ham dosyalar yalniz okunur. Dondurur: (N,2) float32 dizi (bos kanal -> 0 uzunluk)."""
     import numpy as np
+    cache = {} if cache is None else cache
+    parts = []
+    total = 0
+    for raw in beat_clips.stack_view(list(clips or [])):   # 1b: destede yalniz aktif take duyulur
+        c = beat_clips.normalize(raw)
+        if c.get("muted") or not c["path"]:
+            continue
+        sp = beat_clean.source_path(c)          # 2b: gecerli temizlik dosyasi varsa o (ham dosya degismez)
+        src = cache.get(sp)
+        if src is None:
+            if not os.path.isfile(sp):
+                continue
+            try:
+                src, _ = _read_audio_np(sp, sr)
+            except Exception:
+                log.warning("Beat: klip kaynagi okunamadi: %s", sp, exc_info=True)
+                continue
+            cache[sp] = src
+        a = int(round(c["src_in"] * sr))
+        b = min(int(round(c["src_out"] * sr)), len(src))
+        if b <= a:
+            continue
+        seg = src[a:b].astype("float32", copy=True)
+        n = len(seg)
+        g = 10.0 ** (float(c.get("gain_db") or 0.0) / 20.0)
+        env = np.full(n, g, dtype="float32")
+        fi = min(n, int(round(c["fade_in"] * sr)))
+        fo = min(n - fi, int(round(c["fade_out"] * sr)))
+        if fi > 0:
+            env[:fi] *= np.linspace(0.0, 1.0, fi, endpoint=False, dtype="float32")
+        if fo > 0:
+            env[n - fo:] *= np.linspace(1.0, 0.0, fo, endpoint=True, dtype="float32")
+        seg *= env[:, None]
+        off = int(round(c["start"] * sr))
+        parts.append((off, seg))
+        total = max(total, off + n)
+    out = np.zeros((total, 2), dtype="float32")
+    for off, seg in parts:
+        out[off:off + len(seg)] += seg
+    return out
 
+
+# ---------------- Revize 4: tek kaynak kanal render'i (bounce + efektli onizleme) ----------------
+PREVIEW_PREROLL = 1.0            # sn: pencereli render'da durumlu efektler (kompresor/reverb) isinsin diye on-isleme
+PREVIEW_MAX_BYTES = 500 * 1024 * 1024
+PREVIEW_MAX_DUR = 120.0
+
+
+def _clip_env(c: dict[str, Any], n: int, sr: int):
+    """Klip zarfi (gain + dogrusal fade), render_track_clips ile birebir ayni."""
+    import numpy as np
+    g = 10.0 ** (float(c.get("gain_db") or 0.0) / 20.0)
+    env = np.full(n, g, dtype="float32")
+    fi = min(n, int(round(c["fade_in"] * sr)))
+    fo = min(n - fi, int(round(c["fade_out"] * sr)))
+    if fi > 0:
+        env[:fi] *= np.linspace(0.0, 1.0, fi, endpoint=False, dtype="float32")
+    if fo > 0:
+        env[n - fo:] *= np.linspace(1.0, 0.0, fo, endpoint=True, dtype="float32")
+    return env
+
+
+def stereo_pan(seg, pan: float):
+    """2a: klip pan'i. W3C StereoPannerNode'un stereo giris formulu birebir (Web Audio kuru onizleme klibi
+    StereoPannerNode'dan gecirir -> efektli/kuru onizleme ve bounce ayni). pan=0 birim kazanc (degisiklik yok).
+    pan>0: x=pan, L' = L*cos(x*pi/2), R' = R + L*sin(x*pi/2);  pan<=0: x=pan+1, L' = L + R*cos(x*pi/2), R' = R*sin(x*pi/2)."""
+    import numpy as np
+    p = max(-1.0, min(1.0, float(pan or 0.0)))
+    if abs(p) < 1e-9 or not len(seg):
+        return seg
+    out = np.empty_like(seg)
+    L, R = seg[:, 0], seg[:, 1]
+    if p > 0:
+        x = p * math.pi / 2.0
+        out[:, 0] = L * math.cos(x)
+        out[:, 1] = R + L * math.sin(x)
+    else:
+        x = (p + 1.0) * math.pi / 2.0
+        out[:, 0] = L + R * math.cos(x)
+        out[:, 1] = R * math.sin(x)
+    return out
+
+
+def clip_fx_span(c: dict[str, Any]) -> tuple[float, float]:
+    """Klibin duyulan araligi: klip fx'i varsa head_sec kadar once baslar (ters reverb kabarmasi) ve tail_sec
+    kadar sonra biter (delay/reverb kuyrugu bir sonraki klibin ustune karisir)."""
+    s, e = beat_clips.clip_bounds(c)
+    if not beat_fx.active_fx(c.get("fx")):
+        return s, e
+    hd = max(0.0, min(beat_clips.TAIL_MAX, float(c.get("head_sec") or 0.0)))
+    tl = max(0.0, min(beat_clips.TAIL_MAX, float(c.get("tail_sec") or 0.0)))
+    return max(0.0, s - hd), e + tl
+
+
+def track_has_fx(tr: dict[str, Any], t0: float = 0.0, t1: float | None = None) -> bool:
+    """Kanalda (ya da [t0, t1) araligindaki kliplerde) duyulan bir efekt var mi."""
+    if beat_fx.active_fx(tr.get("fx")) or tr.get("denoise"):
+        return True
+    for raw in beat_clips.stack_view(list(tr.get("clips") or [])):
+        s, e = clip_fx_span(raw)
+        if e <= t0 or (t1 is not None and s >= t1) or raw.get("muted"):
+            continue
+        if beat_fx.active_fx(raw.get("fx")):
+            return True
+    return False
+
+
+def render_track_audio(tr: dict[str, Any], sr: int = 48000, cache: dict[str, Any] | None = None,
+                       t0: float = 0.0, t1: float | None = None, preroll: float | None = None,
+                       info: dict[str, Any] | None = None):
+    """Kanalin TEK render yolu (bounce ve efektli onizleme ayni fonksiyonu kullanir -> ayni duyulur).
+    Sira: klip kaynagi -> klip fx (klibin kendi zinciri) -> klip zarfi (gain + fade) -> klip pan'i (2a) -> klipler toplanir
+    (2a: tail_sec/head_sec'li efektli klipte zarf efektten once, kuyruk klip sonrasina tasar)
+    -> kanal fx (+ denoise; 'skip_track_fx' klipler bu adimi atlar) . Ses seviyesi/pan/master cagiranda.
+    Pencere [t0, t1): t1 None ise kanalin sonuna kadar. Pencereli render'da efektler pencereden `preroll`
+    sn once baslatilip kirpilir (durumlu efektler isinsin). Dondurur: (N,2) float32, N = pencere uzunlugu."""
+    import numpy as np
+    cache = {} if cache is None else cache
+    info = {} if info is None else info
+    info.setdefault("skipped", [])
+    info.setdefault("engine", "none")
+    windowed = t0 > 0 or t1 is not None
+    pre = int(round((PREVIEW_PREROLL if preroll is None else max(0.0, float(preroll))) * sr)) if windowed else 0
+    w0 = max(0, int(round(max(0.0, float(t0)) * sr)))
+    p0 = max(0, w0 - pre)
+    w1 = None if t1 is None else max(w0, int(round(float(t1) * sr)))
+    items = []
+    for raw in beat_clips.stack_view(list(tr.get("clips") or [])):   # 1b: destede yalniz aktif take duyulur
+        c = beat_clips.normalize(raw)
+        if c.get("muted") or not c["path"]:
+            continue
+        sp = beat_clean.source_path(c)          # 2b: gecerli temizlik dosyasi varsa o (ham dosya degismez)
+        src = cache.get(sp)
+        if src is None:
+            if not os.path.isfile(sp):
+                continue
+            try:
+                src, _ = _read_audio_np(sp, sr)
+            except Exception:
+                log.warning("Beat: klip kaynagi okunamadi: %s", sp, exc_info=True)
+                continue
+            cache[sp] = src
+        a = int(round(c["src_in"] * sr))
+        b = min(int(round(c["src_out"] * sr)), len(src))
+        if b <= a:
+            continue
+        off = int(round(c["start"] * sr))
+        hd = tl = 0
+        if beat_fx.active_fx(c.get("fx")):        # 2a: klip fx kuyrugu (tail_sec) / on-kabarma (head_sec)
+            hd = min(off, int(round(float(c.get("head_sec") or 0.0) * sr)))
+            tl = int(round(float(c.get("tail_sec") or 0.0) * sr))
+        items.append((c, src, a, b - a, off, hd, tl))
+    end = max([off + n + tl for _, _, _, n, off, _, tl in items] or [0])
+    if w1 is None:
+        w1 = max(end, w0)
+    length = w1 - p0
+    through = np.zeros((max(0, length), 2), dtype="float32")
+    skip = None
+    for c, src, a, n, off, hd, tl in items:
+        lo, hi = max(off - hd, p0), min(off + n + tl, w1)
+        if hi <= lo:
+            continue
+        cfx = beat_fx.active_fx(c.get("fx"))
+        if cfx and (hd or tl):
+            # Kuyruklu klip: zarf (gain + fade) efektten ONCE uygulanir (fade-out kuyrugu kesmesin), klip sessizlik
+            # ile [off-hd, off+n+tl) boyuna uzatilip butun olarak islenir (kisa bolgeler; pencere disi kuyruk da dogru).
+            full = np.zeros((hd + n + tl, 2), dtype="float32")
+            full[hd:hd + n] = src[a:a + n] * _clip_env(c, n, sr)[:, None]
+            full, ci = beat_fx.process(full, sr, cfx)
+            info["skipped"] += ci["skipped"]
+            if ci["engine"] != "none":
+                info["engine"] = ci["engine"]
+            seg = full[lo - (off - hd): hi - (off - hd)]
+        elif cfx:
+            plo = max(off, lo - pre) if windowed else off
+            seg = src[a + (plo - off): a + (hi - off)].astype("float32", copy=True)
+            seg, ci = beat_fx.process(seg, sr, cfx)
+            info["skipped"] += ci["skipped"]
+            if ci["engine"] != "none":
+                info["engine"] = ci["engine"]
+            seg = seg[lo - plo:]
+            seg *= _clip_env(c, n, sr)[lo - off: hi - off, None]
+        else:
+            seg = src[a + (lo - off): a + (hi - off)].astype("float32", copy=True)
+            seg *= _clip_env(c, n, sr)[lo - off: hi - off, None]
+        if c.get("pan"):
+            seg = stereo_pan(seg, float(c["pan"]))
+        if c.get("skip_track_fx"):
+            if skip is None:
+                skip = np.zeros_like(through)
+            skip[lo - p0: hi - p0] += seg
+        else:
+            through[lo - p0: hi - p0] += seg
+    tfx = tr.get("fx") or []
+    if (beat_fx.active_fx(tfx) or tr.get("denoise")) and len(through):
+        through, ti = beat_fx.process(through, sr, tfx, denoise=bool(tr.get("denoise")), denoise_fn=_ffmpeg_denoise)
+        info["skipped"] += ti["skipped"]
+        if ti["engine"] != "none":
+            info["engine"] = ti["engine"]
+    if skip is not None:
+        through = through + skip
+    return np.ascontiguousarray(through[w0 - p0:], dtype="float32")
+
+
+def preview_dir() -> Path:
+    d = recordings_dir() / "_mix_tmp" / "preview"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _file_sig(path: str) -> list[Any]:
+    try:
+        st = os.stat(path)
+        return [path, int(st.st_size), round(st.st_mtime, 3)]
+    except OSError:
+        return [path, 0, 0]
+
+
+def preview_window(start: float, dur: float, clip: dict[str, Any] | None = None,
+                   loop: dict[str, Any] | None = None) -> tuple[float, float]:
+    """Onizleme penceresi: calma konumundan dur sn; dongu aciksa ve konum dongu icindeyse dongu bolgesi
+    (konum dongu oncesindeyse konumdan dongu sonuna); klip verilirse klibin araligiyla kesisim."""
+    t0 = max(0.0, float(start or 0.0))
+    d = max(0.5, min(PREVIEW_MAX_DUR, float(dur or 15.0)))
+    t1 = t0 + d
+    if loop and loop.get("on"):
+        a, b = float(loop.get("start") or 0.0), float(loop.get("end") or 0.0)
+        if b - a >= 0.05 and t0 < b:
+            if t0 >= a:                      # konum dongu icinde: tum dongu bolgesi (motor a..b'yi doner)
+                t0 = a
+            t1 = min(b, t0 + PREVIEW_MAX_DUR)
+    if clip:
+        s, e = beat_clips.clip_bounds(clip)
+        if t1 <= s or t0 >= e:
+            t0, t1 = s, min(e, s + d)
+        else:
+            t0, t1 = max(t0, s), min(t1, e)
+    return round(t0, 6), round(max(t0 + 0.05, t1), 6)
+
+
+def preview_key(tr: dict[str, Any], t0: float, t1: float, sr: int = 48000, preroll: float = PREVIEW_PREROLL) -> str:
+    """Onbellek anahtari: pencereye (on-isleme dahil) dokunan kliplerin kaynak dosyasi (boyut/mtime),
+    src_in/out, konum, zarf, klip fx ozeti + kanal fx zinciri ozeti + pencere."""
+    import hashlib
+    lo = t0 - preroll
+    parts = []
+    for raw in beat_clips.stack_view(list(tr.get("clips") or [])):
+        c = beat_clips.normalize(raw)
+        s, e = clip_fx_span(c)
+        if c.get("muted") or not c["path"] or e <= lo or s >= t1:
+            continue
+        parts.append([_file_sig(beat_clean.source_path(c)), c["src_in"], c["src_out"], c["start"], c["gain_db"], c["fade_in"],
+                      c["fade_out"], beat_fx.chain_hash(c.get("fx")), bool(c.get("skip_track_fx")),
+                      c.get("pan", 0.0), c.get("tail_sec", 0.0), c.get("head_sec", 0.0)])
+    raw_key = json.dumps({"c": parts, "fx": beat_fx.chain_hash(tr.get("fx"), bool(tr.get("denoise"))),
+                          "w": [round(t0, 3), round(t1, 3)], "sr": sr, "pre": preroll}, sort_keys=True, default=str)
+    return hashlib.sha1(raw_key.encode("utf-8")).hexdigest()[:20]
+
+
+def prune_preview_cache(max_bytes: int = PREVIEW_MAX_BYTES, keep: str = "") -> int:
+    """Onizleme onbellegi boyut siniri: en eski (mtime) dosyalar silinir. Silinen dosya sayisi."""
+    d = preview_dir()
+    files = []
+    for f in d.glob("*.wav"):
+        try:
+            st = f.stat()
+            files.append((st.st_mtime, st.st_size, f))
+        except OSError:
+            continue
+    total = sum(sz for _, sz, _ in files)
+    removed = 0
+    for _, sz, f in sorted(files, key=lambda x: x[0]):
+        if total <= max_bytes:
+            break
+        if f.name == keep:
+            continue
+        try:
+            f.unlink()
+            total -= sz
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+_PREVIEW_SRC: dict[tuple, Any] = {}      # kaynak ses onbellegi (path, boyut, mtime) -> dizi; en fazla 3 dosya
+_PREVIEW_SRC_MAX = 3
+
+
+class _SrcCache(dict):
+    """render_track_audio icin: yol -> dizi; dosya degismediyse onceki onizlemelerden yeniden kullanilir."""
+
+    def get(self, path, default=None):
+        sig = tuple(_file_sig(path))
+        hit = _PREVIEW_SRC.get(sig)
+        if hit is not None:
+            _PREVIEW_SRC[sig] = _PREVIEW_SRC.pop(sig)     # LRU: sona al
+            return hit
+        return default
+
+    def __setitem__(self, path, arr):
+        sig = tuple(_file_sig(path))
+        _PREVIEW_SRC[sig] = arr
+        while len(_PREVIEW_SRC) > _PREVIEW_SRC_MAX:
+            _PREVIEW_SRC.pop(next(iter(_PREVIEW_SRC)))
+
+
+_PREVIEW_GEN: dict[tuple[str, str], int] = {}
+_PREVIEW_LOCK = threading.Lock()
+_PREVIEW_SEM = threading.BoundedSemaphore(2)
+
+
+def _preview_ctx_sig(tr: dict[str, Any], ctx: dict[str, Any], t0: float, t1: float, sr: int) -> list[Any]:
+    """2b: onizlemeyi etkileyen kanal disi durum: post-fader send'ler (surgu + ses otomasyonu, bus fx/ses/mute,
+    BPM) ve vokale yer acma (vokal kanallarinin pencere imzasi + surgu/otomasyon)."""
+    out: list[Any] = []
+    buses = ctx.get("buses") or []
+    sends = beat_mixbus.active_sends(tr, buses)
+    if sends:
+        bl = [b for b in beat_mixbus.normalize_buses(buses) if b["id"] in sends]
+        out.append(["s", sorted((k, round(v, 6)) for k, v in sends.items()), tr.get("volume_db"),
+                    beat_mixbus.normalize_automation(tr.get("automation"))["volume"],
+                    [[b["id"], beat_fx.chain_hash(b["fx"]), b["volume_db"]] for b in bl], float(ctx.get("bpm") or 120.0)])
+    if beat_mixbus.make_room_active(tr):
+        keys = [[k.get("id"), preview_key(k, max(0.0, t0 - beat_mixbus.DUCK_PAD), t1, sr), k.get("volume_db"),
+                 beat_mixbus.normalize_automation(k.get("automation"))["volume"]]
+                for k in vocal_key_tracks(ctx.get("tracks") or [])]
+        out.append(["m", beat_mixbus.normalize_make_room(tr.get("make_room")), keys])
+    return out
+
+
+def preview_needs_render(tr: dict[str, Any], ctx: dict[str, Any] | None, t0: float, t1: float) -> bool:
+    ctx = ctx or {}
+    if track_has_fx(tr, t0 - PREVIEW_PREROLL, t1):
+        return True
+    if beat_mixbus.active_sends(tr, ctx.get("buses") or []):
+        return True
+    return beat_mixbus.make_room_active(tr) and bool(vocal_key_tracks(ctx.get("tracks") or []))
+
+
+def render_track_preview(tr: dict[str, Any], ctx: dict[str, Any], t0: float, t1: float, sr: int = 48000,
+                         cache: dict[str, Any] | None = None, info: dict[str, Any] | None = None):
+    """Efektli onizleme penceresi (bounce ile ayni yollar). Dondurur (ana, bus_donusu|None):
+    ana = kanal render'i (+ vokale yer acma), surgu/pan YOK (Web Audio uygular);
+    bus_donusu = bu kanalin send'lerinin bus fx'ten gecmis katkisi (post-fader, bus ses/mute dahil) -> master."""
+    import numpy as np
+    cache = {} if cache is None else cache
+    info = {} if info is None else info
+    buses = ctx.get("buses") or []
+    sends = beat_mixbus.active_sends(tr, buses)
+    mroom = beat_mixbus.make_room_active(tr)
+    ext = beat_mixbus.BUS_PREROLL if sends else (beat_mixbus.DUCK_PAD if mroom else 0.0)
+    e0 = max(0.0, t0 - ext)
+    e1 = t1 + (beat_mixbus.DUCK_PAD if mroom else 0.0)      # STFT pencere sonu kenari icin
+    data = render_track_audio(tr, sr, cache, e0, e1, PREVIEW_PREROLL, info)
+    a0 = int(round(e0 * sr))
+    if mroom:
+        keys = vocal_key_tracks(ctx.get("tracks") or [])
+        k0 = max(0.0, e0 - PREVIEW_PREROLL)
+        ka = int(round(k0 * sr))
+        key = np.zeros((int(round(e1 * sr)) - ka, 2), dtype="float32")
+        for k in keys:
+            kd = render_track_audio(k, sr, cache, k0, e1, PREVIEW_PREROLL, info)
+            n = min(len(kd), len(key))
+            key[:n] += beat_mixbus.post_fader(kd[:n], k, sr, ka)
+        data = beat_mixbus.duck(data, key, sr, tr.get("make_room"), abs_start=a0, key_abs_start=ka)
+    w = int(round(t0 * sr)) - a0
+    main = np.ascontiguousarray(data[w:w + int(round(t1 * sr)) - int(round(t0 * sr))], dtype="float32")
+    bus_ret = None
+    if sends:
+        acc = {}
+        src = beat_mixbus.post_fader(data, tr, sr, a0)
+        for bid, g in sends.items():
+            acc[bid] = (src * g).astype("float32")
+        out = beat_mixbus.render_buses(acc, buses, sr, float(ctx.get("bpm") or 120.0), info)
+        if out is not None:
+            bus_ret = np.ascontiguousarray(out[w:w + len(main)], dtype="float32")
+    return main, bus_ret
+
+
+def preview_render(pid: str, track_id: str, start: float = 0.0, dur: float = 15.0, clip_id: str = "",
+                   track: dict[str, Any] | None = None, loop: dict[str, Any] | None = None,
+                   sr: int = 48000, ctx: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Efektli onizleme: kanalin (veya klibin) penceresini bounce ile AYNI render yoluyla isleyip gecici WAV
+    dondurur. track verilirse (arayuzun kaydedilmemis guncel hali) o kullanilir, yoksa projeden okunur.
+    2b: ctx = {tracks, buses, bpm} (arayuzun guncel hali; yoksa projeden): send'li kanalda bus katkisi ayri
+    dosya (bus_path), make_room'lu beat'te vokal kanallarinin o penceresine bakilir.
+    Ayni kanal icin daha yeni istek geldiyse sirada bekleyen eski istek islenmeden 'superseded' doner."""
+    tr = track if isinstance(track, dict) else None
+    need_proj = tr is None or loop is None or not isinstance(ctx, dict)
+    ld = load_project(pid) if (pid and need_proj) else {"ok": False}
+    if tr is None:
+        if not ld.get("ok"):
+            return ld if ld.get("error") else {"ok": False, "error": "project_not_found"}
+        tr = next((t for t in ld["project"].get("tracks", []) if t.get("id") == track_id), None)
+        if tr is None:
+            return {"ok": False, "error": "track_not_found"}
+    if loop is None and ld.get("ok"):
+        loop = ld["project"].get("loop")
+    if not isinstance(ctx, dict):
+        P = ld["project"] if ld.get("ok") else {}
+        ctx = {"tracks": P.get("tracks") or [], "buses": P.get("buses") or [], "bpm": P.get("bpm") or 120.0}
+    ctx = {"tracks": [t for t in ctx.get("tracks") or [] if isinstance(t, dict) and t.get("id") != track_id],
+           "buses": ctx.get("buses") if isinstance(ctx.get("buses"), list) else [],
+           "bpm": float(ctx.get("bpm") or 120.0)}
+    clip = None
+    if clip_id:
+        clip = next((c for c in tr.get("clips") or [] if c.get("id") == clip_id), None)
+        if clip is None:
+            return {"ok": False, "error": "clip_not_found"}
+    t0, t1 = preview_window(start, dur, clip, loop)
+    if not preview_needs_render(tr, ctx, t0, t1):
+        return {"ok": True, "dry": True, "t0": t0, "t1": t1}
+    import hashlib
+    base_key = preview_key(tr, t0, t1, sr)
+    extra = _preview_ctx_sig(tr, ctx, t0, t1, sr)
+    key = base_key if not extra else hashlib.sha1(
+        json.dumps([base_key, extra], sort_keys=True, default=str).encode("utf-8")).hexdigest()[:20]
+    out = preview_dir() / f"{key}.wav"
+    bus_out = preview_dir() / f"{key}_bus.wav"
+    has_sends = bool(beat_mixbus.active_sends(tr, ctx["buses"]))
+    if out.is_file() and (not has_sends or bus_out.is_file()):
+        for f in (out, bus_out):
+            try:
+                if f.is_file():
+                    os.utime(f, None)
+            except OSError:
+                pass
+        res = {"ok": True, "path": str(out), "t0": t0, "t1": t1, "sr": sr, "cached": True, "key": key}
+        if has_sends:
+            res["bus_path"] = str(bus_out)
+        return res
+    gk = (str(pid or ""), str(track_id or ""))
+    with _PREVIEW_LOCK:
+        gen = _PREVIEW_GEN.get(gk, 0) + 1
+        _PREVIEW_GEN[gk] = gen
+    with _PREVIEW_SEM:
+        with _PREVIEW_LOCK:
+            if _PREVIEW_GEN.get(gk) != gen:
+                return {"ok": False, "error": "superseded"}
+        tm = time.monotonic()
+        info: dict[str, Any] = {}
+        try:
+            data, bus = render_track_preview(tr, ctx, t0, t1, sr, _SrcCache(), info)
+            if has_sends:
+                import numpy as np
+                if bus is None:
+                    bus = np.zeros_like(data)
+                tmpb = bus_out.with_suffix(".part.wav")
+                _write_wav_np(str(tmpb), bus, sr)
+                os.replace(tmpb, bus_out)
+            tmp = out.with_suffix(".part.wav")
+            _write_wav_np(str(tmp), data, sr)
+            os.replace(tmp, out)
+        except Exception as exc:
+            log.warning("Onizleme render hatasi", exc_info=True)
+            return {"ok": False, "error": str(exc)[:160]}
+    prune_preview_cache(keep=out.name)
+    res = {"ok": True, "path": str(out), "t0": t0, "t1": t1, "sr": sr, "cached": False, "key": key,
+           "engine": info.get("engine"), "skipped": sorted(set(info.get("skipped") or [])),
+           "ms": int((time.monotonic() - tm) * 1000), "fx_available": beat_fx.available()}
+    if has_sends:
+        res["bus_path"] = str(bus_out)
+    return res
+
+
+# Revize R2: genel (kalici) gecikme ayari. Api, settings.beat_latency_ms okuyan bir fonksiyon baglar;
+# bagli degilse (testler, MCP) 0 kabul edilir.
+_GLOBAL_LATENCY_GETTER = None
+
+
+def set_global_latency_getter(fn) -> None:
+    global _GLOBAL_LATENCY_GETTER
+    _GLOBAL_LATENCY_GETTER = fn
+
+
+def global_latency_ms() -> float:
+    fn = _GLOBAL_LATENCY_GETTER
+    if fn is None:
+        return 0.0
+    try:
+        v = float(fn() or 0.0)
+    except Exception:
+        return 0.0
+    return v if math.isfinite(v) else 0.0
+
+
+def effective_latency(proj: dict[str, Any]) -> dict[str, Any]:
+    """Projenin etkin kayit gecikmesi: proje degeri (0 degilse) > genel ayar. {'ms', 'source'}."""
+    return beat_transport.effective_latency_ms(proj.get("latency_ms"), global_latency_ms())
+
+
+def _recording_latency_s(proj: dict[str, Any], tr: dict[str, Any]) -> float:
+    try:
+        tr_ms = float(tr.get("latency_ms") or 0.0)
+    except (TypeError, ValueError):
+        tr_ms = 0.0
+    return (float(effective_latency(proj)["ms"]) + tr_ms) / 1000.0
+
+
+def _same_span(c: dict[str, Any], start: float, length: float) -> bool:
+    s, e = beat_clips.clip_bounds(c)
+    return abs(s - start) < 0.002 and abs((e - s) - length) < 0.002
+
+
+def apply_recording(pid: str, track_id: str, audio_path: str, plan: dict[str, Any], rec_epoch0: float,
+                    label: str = "PC Mic") -> dict[str, Any]:
+    """Asama 1b: kayit planina gore klip(ler) yerlestirir. Ham dosya yalniz okunur (src_in/src_out ile kesilir).
+    plan: {mode: linear|loop|punch, anchor_u, anchor_wall (epoch sn), keep_from, loop_a, loop_b,
+           clip_id, t0, t1, xfade}
+      linear: tek klip keep_from'dan (sayim sonrasi) itibaren.
+      loop  : her tam tur ayri take; hepsi ayni konumda tek destede (ayni araliktaki mevcut desteye eklenir),
+              son tur aktif.
+      punch : hedef klip once / punch destesi / sonra olarak bolunur (beat_clips.punch_in)."""
     loaded = load_project(pid)
     if not loaded.get("ok"):
         return loaded
     proj = loaded["project"]
+    tr = next((t for t in proj.get("tracks", []) if t.get("id") == track_id), None)
+    if tr is None:
+        return {"ok": False, "error": "track_not_found"}
+    rec_len = audio_duration(audio_path)
+    if rec_len <= 0:
+        return {"ok": False, "error": "empty_recording"}
+    mode = str(plan.get("mode") or "linear")
+    u0e = beat_transport.recording_origin(plan.get("anchor_u", 0.0), plan.get("anchor_wall", rec_epoch0), rec_epoch0,
+                                          _recording_latency_s(proj, tr))
+    clips = list(tr.get("clips") or [])
+    takes = tr.setdefault("takes", [])
+    new_takes: list[dict[str, Any]] = []
+    new_ids: list[str] = []
+
+    def mk_take(lbl: str) -> dict[str, Any]:
+        tk = {"id": f"take_{uuid.uuid4().hex[:6]}", "label": lbl, "path": audio_path, "created_at": time.time()}
+        takes.append(tk)
+        new_takes.append(tk)
+        return tk
+
+    def mk_clip(spec: dict[str, Any], take_id: str) -> dict[str, Any]:
+        c = beat_clips.normalize({"id": "c_" + uuid.uuid4().hex[:8], "take_id": take_id, "path": audio_path,
+                                  "src_in": spec["src_in"], "src_out": spec["src_out"], "start": spec["start"],
+                                  "src_len": rec_len, "gain_db": 0.0, "fade_in": 0.0, "fade_out": 0.0, "muted": False})
+        new_ids.append(c["id"])
+        return c
+
+    n_take = len(takes)
+    if mode == "loop":
+        a, b = float(plan.get("loop_a") or 0.0), float(plan.get("loop_b") or 0.0)
+        laps = beat_transport.loop_laps(u0e, rec_len, a, b)
+        if not laps:
+            return {"ok": False, "error": "no_complete_lap"}
+        xf = beat_clips.XFADE
+        sid = ""
+        for c in beat_clips.stack_view(clips):
+            if _same_span(c, laps[0]["start"], laps[0]["src_out"] - laps[0]["src_in"]):
+                sid = c.get("stack_id") or ""
+                if not sid:                         # ayni araliktaki tek klip desteye donusur
+                    sid = beat_clips.new_stack_id()
+                    clips = [dict(x, stack_id=sid, stack_active=True) if x.get("id") == c.get("id") else x for x in clips]
+                break
+        sid = sid or beat_clips.new_stack_id()
+        for lap in laps:
+            n_take += 1
+            tk = mk_take(f"Tur {lap['lap'] + 1} · Take {n_take}")
+            c = beat_clips.set_fade(mk_clip(lap, tk["id"]), min(xf, 0.005), min(xf, 0.005))   # tur kenarinda tik olmasin
+            clips = beat_clips.stack_push(clips, sid, c)
+        clips = beat_clips._dissolve_singletons(clips)
+    elif mode == "punch":
+        cid = str(plan.get("clip_id") or "")
+        if beat_clips._find(clips, cid) < 0:
+            return {"ok": False, "error": "punch_clip_not_found"}
+        t0, t1 = float(plan.get("t0") or 0.0), float(plan.get("t1") or 0.0)
+        xf = float(plan.get("xfade", beat_clips.XFADE))
+        pw = beat_transport.punch_window(u0e, rec_len, t0, t1, xf)
+        if not pw:
+            return {"ok": False, "error": "punch_too_short"}
+        # kayit erken durdurulduysa punch araligi kaydin bittigi yere kadar
+        t1 = min(t1, pw["start"] + (pw["src_out"] - pw["src_in"]) - xf / 2.0)
+        tk = mk_take(f"Punch · Take {n_take + 1}")
+        pc = mk_clip(pw, tk["id"])
+        clips = beat_clips.punch_in(clips, cid, t0, t1, pc, xf)
+    else:
+        spec = beat_transport.linear_take(u0e, rec_len, float(plan.get("keep_from") or 0.0))
+        if not spec:
+            return {"ok": False, "error": "empty_recording"}
+        tk = mk_take(f"{label} Take {n_take + 1}")
+        clips.append(mk_clip(spec, tk["id"]))
+    tr["clips"] = clips
+    tr["active_take"] = new_takes[-1]["id"]
+    tr["path"] = audio_path
+    save_project(proj)
+    return {"ok": True, "project": proj, "take": new_takes[-1], "takes": new_takes, "new_clip_ids": new_ids,
+            "mode": mode, "u0e": u0e}
+
+
+def mix_array(proj: dict[str, Any], sr: int = 48000, fx_info: dict[str, Any] | None = None, pid: str = ""):
+    """Projedeki aktif kanallari (mute/solo kurali) efektleriyle isleyip ses seviyesi/pan ile toplar.
+    Ses seviyesi normalizasyonu YOK (arayuzde duyulan ham miks). Dondurur (N,2) float32 ya da None (calinacak yok).
+    2a: referans A/B seviye eslemesi ayni diziyi olcer; render_mixdown bunun ustune hedef LUFS + limiter uygular."""
+    import numpy as np
     tracks = proj.get("tracks", [])
     has_solo = any(t.get("solo") for t in tracks)
-
-    sr = 48000
+    pid = pid or str(proj.get("id") or "mix")
     rendered_tracks: list[tuple[Any, dict[str, Any]]] = []
     max_len = 0
 
     tmp_dir = recordings_dir() / "_mix_tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
+    src_cache: dict[str, Any] = {}
+    fx_info = {} if fx_info is None else fx_info
 
     for tr in tracks:
         if tr.get("mute") or (has_solo and not tr.get("solo")):
             continue
+        fx = tr.get("fx") or []
+        denoise = bool(tr.get("denoise"))
+        if isinstance(tr.get("clips"), list):
+            # R4: klip fx -> klipler birlestirilir -> kanal fx (onizleme ile ayni tek render yolu)
+            data = render_track_audio(tr, sr, src_cache, info=fx_info)
+            if not len(data):
+                continue
+            max_len = max(max_len, len(data))
+            rendered_tracks.append((data, {"offset": 0, "tr": tr}))
+            continue
         p = str(tr.get("path") or "")
         if not p or not os.path.isfile(p):
             continue
-        fx = tr.get("fx") or []
-        denoise = bool(tr.get("denoise"))
         if fx or denoise:
             proc_p = str(tmp_dir / f"{pid}_{tr['id']}.wav")
             res = apply_fx_chain(p, proc_p, fx, use_denoise=denoise)
@@ -601,19 +1485,71 @@ def render_mixdown(pid: str, out_path: str = "", target_lufs: float = -14.0) -> 
         rendered_tracks.append((data, {"offset": offset_samples, "tr": tr}))
 
     if not rendered_tracks or max_len == 0:
-        return {"ok": False, "error": "no_playable_tracks"}
+        return None
 
-    mix = np.zeros((max_len, 2), dtype="float32")
+    # 2b: beat'te vokale yer acma (anahtar = vokal kanallarinin post-fader toplami)
+    rendered_tracks = [(apply_make_room(data, meta["tr"], rendered_tracks, sr, meta["offset"]), meta)
+                       for data, meta in rendered_tracks]
+    buses = proj.get("buses") if isinstance(proj.get("buses"), list) else []
+    sends_any = any(beat_mixbus.active_sends(meta["tr"], buses) for _, meta in rendered_tracks)
+    total_len = max_len + (int(beat_mixbus.BUS_TAIL * sr) if sends_any else 0)
+    mix = np.zeros((total_len, 2), dtype="float32")
+    acc: dict[str, Any] = {}
     for data, meta in rendered_tracks:
         tr = meta["tr"]
         off = meta["offset"]
-        gain = 10.0 ** (float(tr.get("volume_db") or 0.0) / 20.0)
-        pan = max(-1.0, min(1.0, float(tr.get("pan") or 0.0)))
-        l_gain = gain * math.sqrt(0.5 * (1.0 - pan))
-        r_gain = gain * math.sqrt(0.5 * (1.0 + pan))
         end = off + len(data)
-        mix[off:end, 0] += data[:, 0] * l_gain
-        mix[off:end, 1] += data[:, 1] * r_gain
+        # 2b: surgu + pan (+ ses/pan otomasyonu, ornek duzeyinde zarf); otomasyonsuz kanal eskisiyle birebir
+        mix[off:end] += beat_mixbus.apply_fader(data, tr, sr, off)
+        for bid, g in beat_mixbus.active_sends(tr, buses).items():     # post-fader send'ler bus'a toplanir
+            a = acc.get(bid)
+            if a is None:
+                a = acc[bid] = np.zeros((total_len, 2), dtype="float32")
+            a[off:end] += beat_mixbus.post_fader(data, tr, sr, off) * g
+    if acc:
+        bus_out = beat_mixbus.render_buses(acc, buses, sr, float(proj.get("bpm") or 120.0), fx_info)
+        if bus_out is not None:
+            mix[:len(bus_out)] += bus_out[:len(mix)]
+        nz = np.flatnonzero(np.max(np.abs(mix[max_len:]), axis=1) > 1e-5) if len(mix) > max_len else []
+        mix = mix[:max_len + (int(nz[-1]) + 1 if len(nz) else 0)]      # sessiz kuyruk kirpilir
+    return mix
+
+
+def vocal_key_tracks(tracks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Vokale yer acma anahtari: duyulan (mute/solo kurali) vokal rolundeki kanallar."""
+    has_solo = any(t.get("solo") for t in tracks)
+    return [t for t in tracks if str(t.get("role") or "") == "vocal" and not t.get("mute")
+            and not (has_solo and not t.get("solo"))]
+
+
+def apply_make_room(data, tr: dict[str, Any], rendered: list[tuple[Any, dict[str, Any]]], sr: int, off: int = 0):
+    """mix_array icin: kanal make_room aciksa, ayni render'daki vokal kanallarinin post-fader toplamiyla duck."""
+    import numpy as np
+    if not beat_mixbus.make_room_active(tr) or not len(data):
+        return data
+    keys = [(d, m) for d, m in rendered if str(m["tr"].get("role") or "") == "vocal"]   # zaten mute/solo suzulu
+    if not keys:
+        return data
+    n = max(m["offset"] + len(d) for d, m in keys)
+    key = np.zeros((n, 2), dtype="float32")
+    for d, m in keys:
+        key[m["offset"]:m["offset"] + len(d)] += beat_mixbus.post_fader(d, m["tr"], sr, m["offset"])
+    return beat_mixbus.duck(data, key, sr, tr.get("make_room"), abs_start=off, key_abs_start=0)
+
+
+def render_mixdown(pid: str, out_path: str = "", target_lufs: float = -14.0) -> dict[str, Any]:
+    """Projedeki aktif kanallari efektleriyle isleyip tek WAV/MP3 dosyasinda birlestirir."""
+    import numpy as np
+
+    loaded = load_project(pid)
+    if not loaded.get("ok"):
+        return loaded
+    proj = loaded["project"]
+    sr = 48000
+    fx_info: dict[str, Any] = {}
+    mix = mix_array(proj, sr, fx_info, pid)
+    if mix is None:
+        return {"ok": False, "error": "no_playable_tracks"}
 
     if not out_path:
         safe_name = re.sub(r'[<>:"/\\|?*]', "_", str(proj.get("name") or pid)).strip() or pid
@@ -647,7 +1583,163 @@ def render_mixdown(pid: str, out_path: str = "", target_lufs: float = -14.0) -> 
     proj["last_mixdown"] = out_path
     save_project(proj)
     lufs_info = measure_lufs(out_path)
-    return {"ok": True, "path": out_path, "lufs": lufs_info.get("lufs"), "peak_db": lufs_info.get("peak_db"), "duration": lufs_info.get("duration")}
+    try:   # 1e: yayin oncesi lisans uyarisi (raftan gelen beat ticari kullanima kapali / lisans / kredi)
+        from app.core import beat_shelf
+        release = beat_shelf.release_warnings(proj)
+    except Exception:
+        log.debug("lisans uyarisi hesaplanamadi", exc_info=True)
+        release = []
+    return {"ok": True, "path": out_path, "lufs": lufs_info.get("lufs"), "peak_db": lufs_info.get("peak_db"), "duration": lufs_info.get("duration"),
+            "fx_skipped": sorted(set(fx_info.get("skipped") or [])), "release_warnings": release}
+
+
+def bounce(pid: str, out_path: str = "", target_lufs: float = -14.0) -> dict[str, Any]:
+    """Klip tabanli bounce (render_mixdown'in ince sarmalayicisi)."""
+    return render_mixdown(pid, out_path=out_path, target_lufs=target_lufs)
+
+
+# ---------- Alkis (tik) gecikme testi ----------
+LAT_SR = 48000
+
+
+# Revize R2: tek 20 ms'lik kisik tik yerine 5 tiklik, genis bantli, yuksek enerjili chirp dizisi.
+# Ayni parametrelerle arayuz (Web Audio) de birebir ayni sinyali uretir: tik kullanicinin DUYDUGU cikistan calar,
+# Python yalniz kaydeder (zaman eslemesi 1b'deki saat capasi ile).
+LAT_PROBE = {"count": 5, "spacing": 0.5, "dur": 0.05, "f0": 300.0, "f1": 8000.0, "amp": 0.8, "ramp": 0.003,
+             "at": 0.05, "tail": 0.35}
+
+
+def latency_probe_signal(sr: int = LAT_SR, total_s: float | None = None, at_s: float | None = None):
+    """Gecikme olcumu sinyali: LAT_PROBE['count'] adet dogrusal chirp (300 Hz -> 8 kHz, 50 ms, Tukey kenarli),
+    0.5 sn arayla. Ilk chirp at_s'de baslar. total_s verilmezse son chirp'ten sonra 'tail' kadar sessizlik."""
+    import numpy as np
+    P = LAT_PROBE
+    at = float(P["at"] if at_s is None else at_s)
+    n = int(round(P["dur"] * sr))
+    t = np.arange(n, dtype="float64") / sr
+    k = (P["f1"] - P["f0"]) / P["dur"]
+    w = np.ones(n)                                       # Tukey penceresi: 3 ms yumusak kenar, ortasi tam enerji
+    r = max(1, int(round(P["ramp"] * sr)))
+    ramp = 0.5 - 0.5 * np.cos(np.pi * np.arange(r) / r)
+    w[:r] = ramp
+    w[n - r:] = ramp[::-1]
+    chirp = np.sin(2 * np.pi * (P["f0"] * t + 0.5 * k * t * t)) * w * P["amp"]
+    last = at + (P["count"] - 1) * P["spacing"] + P["dur"]
+    total = float(total_s) if total_s is not None else last + P["tail"]
+    out = np.zeros(max(int(round(total * sr)), int(round(last * sr)) + 1), dtype="float32")
+    for i in range(int(P["count"])):
+        a = int(round((at + i * P["spacing"]) * sr))
+        out[a:a + n] = chirp.astype("float32")
+    return out
+
+
+def estimate_latency(played, recorded, sr: int, expected_at: int = 0, min_ms: float = -150.0,
+                     max_ms: float = 1000.0) -> dict[str, Any]:
+    """Saf hesap: calinan sinyalin kayitta nerede oldugunu bulur (normalize capraz korelasyon, FFT).
+    expected_at: kayitta sinyalin gecikmesiz baslamasi gereken ornek (saat capasindan). Arama penceresi
+    expected_at + [min_ms, max_ms] (expected_at=0 iken yalniz >= 0). Guven: normalize tepe (NCC) ve
+    tepe / medyan orani. Dondurur {"ok", "latency_ms", "confidence", "ncc", "ratio"} veya
+    {"ok": False, "error": "no_signal", ["reason": "quiet"|"weak"], ...} (sessiz kayitta yalniz ilk iki anahtar)."""
+    import numpy as np
+    x = np.asarray(played, dtype="float64").reshape(-1)
+    y = np.asarray(recorded, dtype="float64")
+    if y.ndim > 1:
+        y = y.mean(axis=1)
+    y = y.reshape(-1)
+    if len(x) == 0 or len(y) == 0 or sr <= 0:
+        return {"ok": False, "error": "no_signal"}
+    y = y - float(np.mean(y))
+    ex = float(np.sqrt(np.sum(x * x)))
+    peak_in = float(np.max(np.abs(y)))
+    if ex < 1e-9 or peak_in < 1e-3:
+        return {"ok": False, "error": "no_signal"}
+    # sinyalin etkin (sifir olmayan) kismi: korelasyon ve enerji penceresi yalniz bu bolgede
+    nz = np.nonzero(np.abs(x) > 1e-9)[0]
+    x0, x1 = int(nz[0]), int(nz[-1]) + 1
+    xs = x[x0:x1]
+    m = len(xs)
+    exp = int(expected_at) + x0                     # kayitta xs'nin baslamasi gereken ornek
+    lo = exp + int(math.floor(min_ms * sr / 1000.0)) if expected_at else exp
+    hi = exp + int(math.ceil(max_ms * sr / 1000.0))
+    lo = max(0, lo)
+    hi = min(len(y) - m, hi)
+    if hi < lo:
+        return {"ok": False, "error": "no_signal"}
+    nfft = 1 << (len(y) + m - 1).bit_length()
+    corr = np.fft.irfft(np.fft.rfft(y, nfft) * np.conj(np.fft.rfft(xs, nfft)), nfft)[: len(y) - m + 1]
+    c2 = np.concatenate(([0.0], np.cumsum(y * y)))
+    eseg = np.sqrt(np.maximum(c2[m:] - c2[:-m], 0.0))[: len(corr)]
+    ncc = np.where(eseg > 1e-9, corr / (np.sqrt(np.sum(xs * xs)) * np.maximum(eseg, 1e-12)), 0.0)
+    win = ncc[lo:hi + 1]
+    j = int(np.argmax(win))
+    lag = lo + j
+    pk = float(ncc[lag])
+    med = float(np.median(np.abs(win))) + 1e-9
+    ratio = pk / med
+    frac = 0.0
+    if 0 < lag < len(corr) - 1:                     # parabolik ara degerleme (alt-ornek)
+        a, b, c = float(corr[lag - 1]), float(corr[lag]), float(corr[lag + 1])
+        den = a - 2 * b + c
+        if abs(den) > 1e-12:
+            frac = max(-0.5, min(0.5, 0.5 * (a - c) / den))
+    conf = max(0.0, min(1.0, (ratio - 10.0) / 40.0))   # saf gurultude oran ~5-8; net tikta yuzlerce
+    info = {"ncc": round(pk, 3), "ratio": round(ratio, 1), "confidence": round(conf, 3)}
+    if pk < 0.02 or ratio < 11.0:
+        return {"ok": False, "error": "no_signal", "reason": "weak" if peak_in >= 0.01 else "quiet", **info}
+    return {"ok": True, "latency_ms": round((lag + frac - exp) * 1000.0 / sr, 2), **info}
+
+
+def latency_from_recording(rec, sr: int, rec_epoch0: float, play_wall: float) -> dict[str, Any]:
+    """Revize R2 (arayuzden calinan tik): Python yalniz kaydetti; tik dizisinin ilk ornegi duvar saatinde
+    play_wall'da (Web Audio zamanlamasi, 1b saat capasi) calindi. Kaydin 0. ornegi rec_epoch0'da.
+    Gecikme = tikin kayitta bulundugu yer - beklenen yer. Kayit yerlesimiyle ayni saatler kullanildigi icin
+    sonuc dogrudan latency_ms olarak kullanilabilir."""
+    import numpy as np
+    y = np.asarray(rec, dtype="float64")
+    if y.ndim > 1:
+        y = y.mean(axis=1)
+    sig = latency_probe_signal(int(sr), at_s=0.0)
+    expected = int(round((float(play_wall) - float(rec_epoch0)) * sr))
+    if expected < 0 or expected >= len(y):
+        return {"ok": False, "error": "clock", "expected": expected}
+    r = estimate_latency(sig, y, int(sr), expected_at=max(1, expected))
+    r["peak"] = round(float(np.max(np.abs(y))) if len(y) else 0.0, 4)
+    return r
+
+
+def measure_latency(device_id: int = -1, trials: int = 2, out_device: int = -1) -> dict[str, Any]:
+    """Yedek yol: tiki Python calar (out_device; -1 = Windows varsayilan cikisi) ve ayni anda kaydeder.
+    Arayuz once Web Audio yolunu (kullanicinin duydugu cikis) kullanir; bu yol ikinci secenek."""
+    try:
+        import numpy as np
+        import sounddevice as sd
+    except Exception:
+        return {"ok": False, "error": "sounddevice_missing"}
+    sig = latency_probe_signal(LAT_SR)
+    results: list[dict[str, Any]] = []
+    try:
+        dev_in = None if device_id is None or int(device_id) < 0 else int(device_id)
+        dev_out = None if out_device is None or int(out_device) < 0 else int(out_device)
+        for _ in range(max(1, int(trials))):
+            rec = sd.playrec(sig.reshape(-1, 1), samplerate=LAT_SR, channels=1, dtype="float32",
+                             device=(dev_in, dev_out))
+            sd.wait()
+            results.append(estimate_latency(sig, np.asarray(rec).reshape(-1), LAT_SR))
+            time.sleep(0.15)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:140]}
+    good = [r for r in results if r.get("ok")]
+    if not good:
+        return {"ok": False, "error": "no_signal", "trials": results}
+    vals = [float(r["latency_ms"]) for r in good]
+    mean = sum(vals) / len(vals)
+    spread = max(vals) - min(vals)
+    conf = sum(float(r["confidence"]) for r in good) / len(good)
+    conf *= len(good) / len(results)
+    if spread > 5.0:   # denemeler tutarsizsa guveni dusur
+        conf *= 0.5
+    return {"ok": True, "latency_ms": round(mean, 1), "confidence": round(conf, 2),
+            "trials": vals, "spread_ms": round(spread, 2)}
 
 
 def export_to_lyric_video(pid: str, title: str = "") -> dict[str, Any]:

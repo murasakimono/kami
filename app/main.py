@@ -222,6 +222,11 @@ def main() -> int:
     _setup_logging()
     from app.core.extras import APP_VERSION as _APP_VERSION
     log.info("Kami %s basladi", _APP_VERSION)
+    if "--vst-editor" in sys.argv[1:]:   # Kami Beat R4: VST3 eklentisinin kendi penceresi (ayri surec, beat_fx.open_editor)
+        from app.core import beat_fx
+        _i = sys.argv.index("--vst-editor")
+        _a = sys.argv[_i + 1:_i + 4]
+        return beat_fx.editor_child_main(*_a) if len(_a) == 3 else 2
     if "--studio-mcp" in sys.argv[1:]:   # Claude masaustu: Kami Studio MCP sunucusu (stdio, pencere yok)
         from app.core import studio_mcp
         return studio_mcp.main()
@@ -396,7 +401,7 @@ def main() -> int:
     store = DownloadStore(paths.DB_PATH)
     from app.engines import ytdlp_engine
     if settings.get("ytdlp_autoupdate"):
-        ytdlp_engine.start_self_update(24, settings)
+        ytdlp_engine.start_self_update(6, settings)   # 24.11: 24 sa -> 6 sa (YouTube degisiklikleri hizli)
     media = ytdlp_engine.MediaRunner(engine, max_concurrent=settings.get("max_concurrent"),
                                      connections_getter=lambda: int(settings.get("connections")))
     manager = DownloadManager(store, engine, events, settings, registry, media=media)
@@ -624,9 +629,19 @@ def main() -> int:
                 w.events.closed += _on_closed
                 keep_warm(w, keep_if=(lambda: bool(getattr(api, "_thumb_playing", False))) if k == "music" else None)
                 if not selftest:
-                    def _on_mod_loaded(win_t=t, win_k=k, win_col=col, mod_fr=fr) -> None:
+                    def _on_mod_loaded(win_t=t, win_k=k, win_col=col, mod_fr=fr, win_w=w) -> None:
                         _set_hwnd_app_id(win_t, f"Murasakimono.Kami.{win_k.title()}")
                         _set_hwnd_icon(win_t, win_k, win_col)
+                        if win_k == "beat":   # 1e: Fikirler / Beat rafi icin birakilan dosyalarin tam yollari
+                            try:
+                                from webview.dom import DOMEventHandler
+
+                                def _beat_drop(e) -> None:
+                                    api.beat_drop_add([f.get("pywebviewFullPath") for f in (e.get("dataTransfer") or {}).get("files") or []
+                                                       if f.get("pywebviewFullPath")])
+                                win_w.dom.document.events.drop += DOMEventHandler(_beat_drop, True, False)
+                            except Exception:
+                                log.exception("Kami Beat surukle-birak baglanamadi")
                         if win_k == "music":
                             try:
                                 from app.core import taskbar
