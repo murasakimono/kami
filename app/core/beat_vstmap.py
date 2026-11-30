@@ -827,7 +827,7 @@ def sanitize(plugin_ref: str, real: str, v: Any) -> Any:
         x = max(lo, min(hi, x))
     if math.isinf(x):
         return NEG_INF if x < 0 else "inf"
-    if math.isnan(x):
+    if math.isnan(x) or x == 0:
         return 0.0
     return round(x, 4)
 

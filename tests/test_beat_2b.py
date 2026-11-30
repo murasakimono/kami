@@ -526,12 +526,20 @@ def test_default_buses_prefer_vst_else_builtin(mb, bs):
     assert dl["delay_seconds"] == pytest.approx(60 / 90.0)                                       # BPM'e kilitli
     plugins = [{"name": "ValhallaSupermassive", "path": "/vst/ValhallaSupermassive.vst3"},
                {"name": "MDelay", "path": "/vst/MDelay.vst3"}]
-    look = {"/vst/ValhallaSupermassive.vst3": ["mix", "feedback"], "/vst/MDelay.vst3": ["dry_wet", "time"]}
-    v = mb.default_buses(plugins, 120, param_lookup=lambda p: look.get(p))
-    assert v[0]["fx"][0]["type"] == "vst3" and v[0]["fx"][0]["params"] == {"mix": 1.0} and v[0]["engine"] == "vst"
+    v = mb.default_buses(plugins, 120, param_lookup=lambda p: None)
+    # B2: Supermassive gercek parametre adlariyla %100 islak (mix 100 %), bus seviyesi send'le
+    assert v[0]["fx"][0]["type"] == "vst3" and v[0]["fx"][0]["values"]["mix"] == 100.0 and v[0]["engine"] == "vst"
+    assert v[0]["fx"][0]["values"]["delaysync"] == "Msec"
     assert v[1]["fx"][0].get("type") == "delay" and v[1]["fx"][0].get("sync") == "1/4"   # 30.11: delay bus BPM kilitli yerlesik
     # BPM degisince yerlesik delay yeniden kilitlenir
     assert mb.bus_chain(b[1], 140.0)[0]["delay_seconds"] == pytest.approx(60 / 140.0)
+    # B2: kullanici Delay bus'ina MDelay secerse sure BPM'den ms olarak atanir ve BPM degisince yeniden kilitlenir
+    from app.core import beat_style
+    md = beat_style.resolve_steps([mb._bus_steps()[1]], plugins, True, 120.0, lambda p: None)["fx"][0]
+    assert md["type"] == "vst3" and md["values"]["delay_tap_1"] == pytest.approx(500.0) and md["sync"] == "1/4"
+    assert md["values"]["dry"] == "-inf" and md["values"]["gain_tap_1"] == 0.0                  # %100 islak
+    assert md["values"]["synchronization_1_synchronization_1"] is False
+    assert mb.bus_chain({"fx": [md]}, 90.0)[0]["values"]["delay_tap_1"] == pytest.approx(60000 / 90.0, abs=0.01)
 
 
 def test_sends_post_fader_sum_into_bus_and_master(bs, mb, tmp_path, monkeypatch):

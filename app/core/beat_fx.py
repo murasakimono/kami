@@ -210,6 +210,7 @@ class _PluginPool:
 
     def __init__(self) -> None:
         self._free: dict[str, list[Any]] = {}
+        self._init: dict[int, bytes] = {}
         self._lock = threading.Lock()
 
     def acquire(self, pb, path: str):
@@ -217,30 +218,64 @@ class _PluginPool:
             lst = self._free.get(path) or []
             if lst:
                 return lst.pop()
-        return pb.load_plugin(path)
+        plg = pb.load_plugin(path)
+        # B2: ilk (varsayilan) durum saklanir; havuzdan tekrar alinan ornek onceki kanalin ayarini tasimasin
+        try:
+            self._init[id(plg)] = bytes(plg.raw_state)
+        except Exception:
+            pass
+        return plg
+
+    def initial_state(self, plugin: Any) -> bytes | None:
+        return self._init.get(id(plugin))
 
     def release(self, path: str, plugin: Any) -> None:
         with self._lock:
             lst = self._free.setdefault(path, [])
             if len(lst) < 3:
                 lst.append(plugin)
+            else:
+                self._init.pop(id(plugin), None)
 
     def clear(self) -> None:
         with self._lock:
             self._free.clear()
+            self._init.clear()
 
 
 POOL = _PluginPool()
 
 
-def apply_vst_state(plugin: Any, fx: dict[str, Any]) -> None:
-    """state_b64 (eklentinin kendi penceresinden) once, sonra params (surgulerden) uygulanir."""
+def apply_vst_state(plugin: Any, fx: dict[str, Any], report: list | None = None) -> None:
+    """Sira: (state_b64 yoksa eklentinin ilk durumu -> havuzdaki ornek temiz baslar) -> state_b64 (eklentinin
+    kendi penceresinden) -> values (B2: {gercek_ad: fiziksel deger}, beat_vstmap.set_param; tarz onayarlari ve
+    'Ana ayarlar' surguleri) -> params (ham 0..1 surguler; en son, kullanicinin son dokunusu kazanir).
+    report verilirse set_param sonuclari eklenir (dogrulama araci)."""
     st = fx.get("state_b64")
     if st:
         try:
             plugin.raw_state = base64.b64decode(st)
         except Exception:
             log.debug("VST durumu yuklenemedi", exc_info=True)
+    else:
+        init = POOL.initial_state(plugin)
+        if init:
+            try:
+                plugin.raw_state = init
+            except Exception:
+                log.debug("VST ilk durumu geri yuklenemedi", exc_info=True)
+    values = fx.get("values")
+    if isinstance(values, dict) and values:
+        from app.core import beat_vstmap
+        ref = beat_vstmap.ref_name(str(fx.get("vst_key") or "")) or beat_vstmap.ref_name(
+            beat_vstmap.key_for(fx.get("path") or fx.get("name") or ""))
+        res = beat_vstmap.apply_values(plugin, values, ref)
+        bad = [r for r in res if not r.get("ok")]
+        if bad:
+            log.info("VST %s: %d/%d deger dogrulanamadi: %s", fx.get("name") or fx.get("path"), len(bad), len(res),
+                     ", ".join(f"{r['name']}={r['want']!r}->{r['text']!r}" for r in bad[:6]))
+        if report is not None:
+            report.extend(res)
     params = fx.get("params")
     if isinstance(params, dict) and params:
         table = getattr(plugin, "parameters", {}) or {}
@@ -518,7 +553,7 @@ def _editor_cmd(path: str, in_file: str, out_file: str) -> list[str]:
 
 
 def open_editor(path: str, state_b64: str = "", params: dict[str, Any] | None = None,
-                timeout: float = 6 * 3600) -> dict[str, Any]:
+                timeout: float = 6 * 3600, values: dict[str, Any] | None = None) -> dict[str, Any]:
     """Eklentinin kendi penceresini ayri surecte acar; pencere kapaninca {ok, state_b64, params} doner.
     show_editor() bloklar ve kendi mesaj dongusunu ister -> ana surecin (pywebview) donmasini onlemek icin
     ayri surec. Arka plan isi olarak cagrilir (api.job_start)."""
@@ -531,7 +566,8 @@ def open_editor(path: str, state_b64: str = "", params: dict[str, Any] | None = 
         return {"ok": False, "error": "plugin_not_found"}
     tmp = Path(tempfile.mkdtemp(prefix="kami_vst_"))
     in_f, out_f = tmp / "in.json", tmp / "out.json"
-    in_f.write_text(json.dumps({"state_b64": state_b64 or "", "params": params or {}}), encoding="utf-8")
+    in_f.write_text(json.dumps({"state_b64": state_b64 or "", "params": params or {}, "values": values or {}}),
+                    encoding="utf-8")
     try:
         from app import paths
         subprocess.run(_editor_cmd(path, str(in_f), str(out_f)), cwd=str(paths.ROOT), timeout=timeout,
@@ -576,7 +612,8 @@ def editor_child_main(path: str, in_file: str, out_file: str) -> int:
         except Exception:
             inp = {}
         plg = pb.load_plugin(path)
-        apply_vst_state(plg, {"state_b64": inp.get("state_b64"), "params": inp.get("params")})
+        apply_vst_state(plg, {"state_b64": inp.get("state_b64"), "params": inp.get("params"),
+                              "values": inp.get("values"), "path": path})
         plg.show_editor()
         raw = b""
         try:

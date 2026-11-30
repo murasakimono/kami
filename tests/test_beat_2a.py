@@ -28,13 +28,15 @@ PLUGINS = [
     {"name": "Graillon 3", "path": "/vst/Graillon 3.vst3"},
     {"name": "Scotty", "path": "/vst/Scotty.vst3"},           # 'ott' alt dizgesi ama OTT degil
 ]
-PARAMS = {"/vst/OTT.vst3": ["depth", "time", "in_gain", "out_gain"],
-          "/vst/ValhallaSupermassive.vst3": ["mix", "delay_ms", "feedback", "width"],
-          "/vst/Wider.vst3": ["width"]}
+# B2: eklentinin gercek parametre listesi = kullanicinin PC'sinden cikarilan referans (vst_params_ref.json)
+_REF_BY_FILE = {"TDR Nova": "TDR Nova", "MJUCjr": "MJUCjr", "OTT": "OTT", "ValhallaSupermassive": "ValhallaSupermassive",
+                "T-De-Esser 2": "T-De-Esser 2", "Wider": "Wider", "IVGI2": "IVGI2", "Graillon 3": "Auburn Sounds Graillon 3"}
 
 
 def lookup(path):
-    return PARAMS.get(path, [])
+    from app.core import beat_vstmap
+    ref = _REF_BY_FILE.get(Path(path).stem)
+    return list(beat_vstmap.reference().get(ref, {})) if ref else []
 
 
 @pytest.fixture()
@@ -88,26 +90,29 @@ def test_resolve_with_and_without_vst(st):
     assert ("vst3", "MJUCjr") in types and ("vst3", "TDR Nova") in types and ("vst3", "OTT") in types
     assert ("vst3", "T-De-Esser 2") in types and ("vst3", "IVGI2") in types
     ott = next(f for f in with_v["fx"] if f.get("name") == "OTT")
-    assert ott["params"] == {"depth": pytest.approx(0.3)}         # bilinen parametre gercek listede ada gore eslesti
+    # B2: gercek parametre adlari + fiziksel degerler (ham 0..1 tahmini yok); OTT depth 35 (Hard), varsayilan 100 degil
+    assert "params" not in ott and ott["values"]["depth"] == pytest.approx(35.0) and ott["vst_key"] == "ott"
     sm = next(f for f in with_v["fx"] if f.get("name") == "Valhalla Supermassive")
-    assert set(sm["params"]) == {"mix"}
+    assert sm["values"]["mix"] == pytest.approx(8.0) and sm["style_wet"] == pytest.approx(0.08)
     tune = next(f for f in with_v["fx"] if f.get("name") == "Graillon 3")
     assert tune["bypass"] is True                                  # ton duzeltme kapali eklenir
-    assert with_v["vst_installed"] == with_v["vst_total"] == 7
-    assert any("incelt" in n for n in with_v["notes"])            # parametresi bilinmeyen eklentiler icin not
+    assert (with_v["vst_installed"], with_v["vst_total"]) == (8, 9) and not any("bulunamayan" in n for n in with_v["notes"])
     # hicbir eklenti yok -> tamamen yerlesik; ton duzeltmenin yerlesik karsiligi yok -> atlanir
     none = st.resolve("hard", [], 50, True, 140, lookup)
     assert all(f["type"] != "vst3" for f in none["fx"])
-    assert [f["type"] for f in none["fx"]] == ["highpass", "deesser", "compressor", "peak", "distortion", "compressor",
+    assert [f["type"] for f in none["fx"]] == ["highpass", "deesser", "compressor", "highshelf", "distortion", "compressor",
                                                "reverb", "limiter"]
     assert none["vst_installed"] == 0 and any(s["engine"] == "skip" and s["role"] == "tune" for s in none["steps"])
     # eklenti kurulu ama "kurulu eklentileri kullan" kapali -> yerlesik
     off = st.resolve("hard", PLUGINS, 50, False, 140, lookup)
     assert [f["type"] for f in off["fx"]] == [f["type"] for f in none["fx"]]
-    # parametre listesi okunamadi (pedalboard yok) -> eklenti varsayilan + not
+    # parametre listesi okunamadi (pedalboard yok, bulut) -> degerler yine referans adlariyla yazilir (PC'de atanir)
     nolist = st.resolve("hard", PLUGINS, 50, True, 140, lambda p: None)
-    assert "params" not in next(f for f in nolist["fx"] if f.get("name") == "OTT")
-    assert any("OTT" in n and "incelt" in n for n in nolist["notes"])
+    assert next(f for f in nolist["fx"] if f.get("name") == "OTT")["values"]["depth"] == pytest.approx(35.0)
+    # eklentinin listesinde olmayan ad atlanir + not
+    part = st.resolve("hard", PLUGINS, 50, True, 140, lambda p: ["depth"] if p.endswith("OTT.vst3") else lookup(p))
+    assert next(f for f in part["fx"] if f.get("name") == "OTT")["values"] == {"depth": 35.0}
+    assert any("OTT" in n and "bulunamayan" in n for n in part["notes"])
     assert st.resolve("yok_boyle", PLUGINS)["error"] == "preset_not_found"
 
 
@@ -129,7 +134,7 @@ def test_all_presets_resolve_and_bpm_locked_delay(st):
     assert st.delay_time(20, "1/4") == 2.0                        # sema siniri
     lp = st.list_presets(PLUGINS)["presets"]
     hard = next(p for p in lp if p["id"] == "hard")
-    assert (hard["vst_installed"], hard["vst_total"]) == (7, 7) and "OTT" in hard["plugins"]
+    assert (hard["vst_installed"], hard["vst_total"]) == (8, 9) and "OTT" in hard["plugins"]   # LoudMax kurulu degil
     assert next(p for p in st.list_presets([])["presets"] if p["id"] == "hard")["vst_installed"] == 0
     assert all(p["desc"] and p["why"] for p in lp if not p["user"])
 
@@ -178,11 +183,14 @@ def test_layer_counterparts_and_suggestions(st):
     dbl = st.resolve("hard:double", PLUGINS, 50, True, 120, lookup)
     assert dbl["name"] == "Hard Double" and dbl["kind"] == "double"
     hp = lambda r: next(f for f in r["fx"] if f["type"] == "highpass")["cutoff_hz"]
-    assert hp(dbl) == hp(main) + 40.0
+    bmain, bdbl = st.resolve("hard", [], 50, True, 120), st.resolve("hard:double", [], 50, True, 120)
+    assert hp(bdbl) == hp(bmain) + 40.0
     assert any(f.get("name") == "Wider" for f in dbl["fx"])        # genislik (double kanallarinda)
-    sm_main = next(f for f in main["fx"] if f.get("name") == "Valhalla Supermassive")["params"]["mix"]
-    sm_dbl = next(f for f in dbl["fx"] if f.get("name") == "Valhalla Supermassive")["params"]["mix"]
+    sm_main = next(f for f in main["fx"] if f.get("name") == "Valhalla Supermassive")["values"]["mix"]
+    sm_dbl = next(f for f in dbl["fx"] if f.get("name") == "Valhalla Supermassive")["values"]["mix"]
     assert sm_dbl == pytest.approx(sm_main * 0.6)
+    nova_hp = lambda r: next(f for f in r["fx"] if f.get("style_role") == "eq_clean")["values"]["hp_frequency_hz"]
+    assert nova_hp(dbl) == nova_hp(main) + 40.0                    # HPF Nova'da (24 dB/okt) — double'da +40 Hz
     ad = st.resolve("storytelling:adlib", [], 50, True, 120)
     types = [f["type"] for f in ad["fx"]]
     assert "lowpass" in types and "delay" in types and hp(ad) >= 220.0

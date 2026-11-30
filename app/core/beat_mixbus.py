@@ -149,12 +149,10 @@ def post_fader(data, tr: dict[str, Any], sr: int, start_sample: int = 0):
 # ---------------- bus'lar ----------------
 def _bus_steps():
     from app.core import beat_style as bst
-    verb = bst._st("verb", "Reverb (bus)", [{"type": "reverb", "room_size": 0.62, "damping": 0.5, "wet_level": 1.0,
-                                             "dry_level": 0.0, "width": 1.0}],
-                   ("supermassive", "mcharmverb"), [(("mix", "dry_wet", "wet"), 1.0)], note="%100 ıslak (bus)")
-    dly = bst._st("delay", "Delay 1/4 (bus)", [{"type": "delay", "delay_seconds": 0.5, "feedback": 0.32, "mix": 1.0}],
-                  ("mdelay",), [(("dry_wet", "mix", "wet"), 1.0)], sync="1/4",
-                  note="%100 ıslak; eklentide BPM senkronunu pencereden aç")
+    verb = bst._st("verb", "Reverb (bus)", None, ("supermassive", "mcharmverb"), kind="bus_verb",
+                   args={"size": 0.62, "damp": 0.5}, note="%100 ıslak (bus)")
+    dly = bst._st("delay", "Delay 1/4 (bus)", None, ("mdelay",), kind="bus_delay", sync="1/4",
+                  args={"sync": "1/4", "fb": 0.32}, note="%100 ıslak; MDelay seçilirse süre BPM'den ms olarak atanır")
     return verb, dly
 
 
@@ -166,8 +164,8 @@ def default_buses(plugins: list[dict[str, Any]] | None = None, bpm: float = 0.0,
     verb, dly = _bus_steps()
     out = []
     for bid, name, st in (("reverb", "Reverb", verb), ("delay", "Delay", dly)):
-        # 30.11: MDelay'e proje BPM'i aktarilamiyor (parametre adi/senkron bilinmiyor) -> Delay bus'i varsayilan
-        # olarak BPM'e kilitli yerlesik delay kullanir; MDelay istenirse bus zincirine elle eklenebilir.
+        # Delay bus'i varsayilan olarak BPM'e kilitli yerlesik delay (B2: MDelay secilirse/eklenirse 'sync' ile
+        # delay_tap_1 ms olarak BPM'den atanir ve BPM degisince bus_chain yeniden kilitler).
         r = bst.resolve_steps([st], plugins, use_vst and bid != "delay", bpm, param_lookup)
         fx = r["fx"]
         for f in fx:
@@ -211,15 +209,9 @@ def active_sends(tr: dict[str, Any], buses: list[dict[str, Any]] | None) -> dict
 
 
 def bus_chain(bus: dict[str, Any], bpm: float) -> list[dict[str, Any]]:
-    """Bus fx zinciri; 'sync'li yerlesik delay proje BPM'ine kilitlenir."""
+    """Bus fx zinciri; 'sync'li delay (yerlesik ya da B2: MDelay -> delay_tap_1 ms) proje BPM'ine kilitlenir."""
     from app.core import beat_style as bst
-    out = []
-    for f in beat_fx.active_fx(bus.get("fx")):
-        f = dict(f)
-        if str(f.get("type")) == "delay" and f.get("sync"):
-            f["delay_seconds"] = bst.delay_time(bpm, str(f["sync"]))
-        out.append(f)
-    return out
+    return [bst.resync_fx(f, bpm) for f in beat_fx.active_fx(bus.get("fx"))]
 
 
 def process_bus(data, sr: int, bus: dict[str, Any], bpm: float, info: dict[str, Any] | None = None):
@@ -383,6 +375,8 @@ def chain_to_sends(fx_list: list[dict[str, Any]]) -> tuple[list[dict[str, Any]],
             wet = _num(f.get("wet_level"), 0.12)
         elif f.get("type") == "delay":
             wet = _num(f.get("mix"), 0.15)
+        elif f.get("style_wet") is not None:          # B2: VST adimi (Supermassive/MDelay) gercek parametreli
+            wet = _num(f.get("style_wet"), 0.2)
         else:
             vals = [v for k, v in (f.get("params") or {}).items() if any(w in k.lower() for w in ("mix", "wet"))]
             wet = _num(vals[0], 0.3) / 1.6 if vals else 0.2
