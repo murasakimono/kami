@@ -267,13 +267,17 @@ def _clip(proj: dict[str, Any], clip_id: str) -> tuple[dict[str, Any], dict[str,
     raise ToolError(f"Klip bulunamadı: {clip_id}. kb_summary ile klip kimliklerine bak.")
 
 
-def _clip_at(tr: dict[str, Any], t: float) -> dict[str, Any] | None:
+def _clip_at(tr: dict[str, Any], t: float, t1: float | None = None) -> dict[str, Any] | None:
+    """[t, t1) araligiyla en cok ortusen duyulan klip (capraz gecisli komsularda dogru parcayi secer)."""
     from app.core import beat_clips
+    t1 = t + 1e-3 if t1 is None or t1 <= t else t1
+    best, best_ov = None, 0.0
     for c in beat_clips.stack_view(tr.get("clips") or []):
         s, e = beat_clips.clip_bounds(c)
-        if s <= t < e:
-            return next(x for x in tr["clips"] if x.get("id") == c.get("id"))
-    return None
+        ov = min(e, t1) - max(s, t)
+        if ov > best_ov:
+            best, best_ov = c, ov
+    return next(x for x in tr["clips"] if x.get("id") == best.get("id")) if best else None
 
 
 def _audio_path(path: str) -> str:
@@ -1387,7 +1391,7 @@ def kb_throw(kind: str, start: float, end: float, track: str = "vocal1", clip_id
             tr, c = _clip(pr, clip_id)
         else:
             tr = _track(pr, track, "vocal1")
-            c = _clip_at(tr, float(start))
+            c = _clip_at(tr, float(start), float(end))
             if c is None:
                 raise ToolError(f"{tr.get('name')} kanalında {start} sn'de klip yok.")
         r = beat_style.apply_throw(tr["clips"], c["id"], float(start), float(end), recipe)
@@ -2000,7 +2004,8 @@ def kb_undo(steps: int = 1, force: bool = False, pid: str = "") -> dict:
     n = max(1, min(int(steps or 1), len(live)))
     target = live[-n:]
     cur = load(pid_)
-    if S.rev_of(cur) != int(target[-1].get("rev_after") or 0) and not force:
+    last_rev = int((d.get("entries") or [{}])[-1].get("rev_after") or 0)     # son MCP yazimi (geri al dahil)
+    if S.rev_of(cur) != last_rev and not force:
         raise ToolError("Son Claude değişikliğinden sonra projede başka değişiklik var (arayüz). Geri alırsam onlar da "
                         "gider; emin olursan force=true ile tekrar çağır.")
     pre = S.read_pre_snapshot(_pdir(), pid_, target[0]["pre"])
