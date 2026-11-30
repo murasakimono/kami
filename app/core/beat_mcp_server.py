@@ -1217,8 +1217,8 @@ def kb_fx_bypass(index: int, bypass: bool = True, track: str = "", clip_id: str 
       "'amount_wider'); değer FİZİKSEL birimde (dB, ms, %, Hz, On/Off, seçenek adı). Gerçek adı olmayan bilinmeyen "
       "ad için eski davranış: ham 0..1.", {
           **TARGET_PROPS, "index": {"type": "integer"}, "fx_type": {"type": "string", "description": "index yerine tür"},
-          "param": S_, "value": {"type": ["number", "string", "boolean"],
-                                 "description": "Fiziksel değer (sayı, 'On'/'Off', seçenek adı, ton 'Am')"}}, ["param", "value"])
+          "param": S_, "value": {"type": "string",
+                                 "description": "Fiziksel değer: sayı (-20, 4, 150) ya da metin ('On'/'Off', seçenek adı 'Tube', ton 'Am'); sayı da gönderilebilir"}}, ["param", "value"])
 def kb_fx_set_param(param: str, value: Any, index: int | None = None, fx_type: str = "", track: str = "",
                     clip_id: str = "", bus: str = "", pid: str = "") -> dict:
     from app.core import beat_fx, beat_vstmap
