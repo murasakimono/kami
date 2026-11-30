@@ -355,6 +355,7 @@
           const lr = await api()?.beat_load_project?.(PROJ.id).catch(() => null);
           if (lr?.ok) PROJ = lr.project;
         }
+        fixMcpSigs();                                    // B1: AI miks cubugu MCP araclarini kullanir
         if (snap() !== before) pushUndo(before);
         renderProject();
         if (label) setStatus(label);
