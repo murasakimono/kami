@@ -6837,10 +6837,13 @@ class Api(StudioMixin, EnhanceMixin):
         from app.core import beat_fx
         return beat_fx.vst_params(str(path or ""), str(query or ""), int(limit or 24), bool(refresh))
 
-    def beat_vst_editor(self, path: str, state_b64: str = "", params: dict | None = None) -> dict[str, Any]:
-        """Eklentinin kendi penceresi (ayri surec; kapaninca durum doner). Arka plan isi olarak cagrilir."""
+    def beat_vst_editor(self, path: str, state_b64: str = "", params: dict | None = None,
+                        values: dict | None = None) -> dict[str, Any]:
+        """Eklentinin kendi penceresi (ayri surec; kapaninca durum doner). Arka plan isi olarak cagrilir.
+        B2: values (tarz onayarinin fiziksel degerleri) pencere acilmadan uygulanir; donen state_b64 hepsini icerir."""
         from app.core import beat_fx
-        return beat_fx.open_editor(str(path or ""), str(state_b64 or ""), params if isinstance(params, dict) else None)
+        return beat_fx.open_editor(str(path or ""), str(state_b64 or ""), params if isinstance(params, dict) else None,
+                                   values=values if isinstance(values, dict) else None)
 
     # ---- Asama 2a: tarz onayarlari, adlib hizli efektleri, atmalar, referans A/B ----
     def _beat_plugins(self) -> list[dict[str, Any]]:
@@ -6859,10 +6862,37 @@ class Api(StudioMixin, EnhanceMixin):
         return beat_style.list_presets(self._beat_plugins())
 
     def beat_style_resolve(self, preset_id: str, intensity: float = 50.0, use_vst: bool = True,
-                           bpm: float = 0.0, use_sends: bool = False) -> dict[str, Any]:
-        from app.core import beat_style
+                           bpm: float = 0.0, use_sends: bool = False, pid: str = "", track_id: str = "",
+                           track: dict | None = None) -> dict[str, Any]:
+        """B2: pid + track_id (ya da arayuzun guncel kanal kopyasi `track`) verilirse kanalin efektsiz giris seviyesi
+        olculur (otomatik esik) ve projenin tonu biliniyorsa Graillon/MAutoPitch gami ona gore kurulur."""
+        from app.core import beat_studio, beat_style, beat_vstmap
+        level = None
+        key = ""
+        proj = None
+        if pid:
+            ld = beat_studio.load_project(str(pid))
+            proj = ld.get("project") if ld.get("ok") else None
+        if proj:
+            key = beat_vstmap.project_key(proj)
+        tr = track if isinstance(track, dict) else None
+        if tr is None and proj and track_id:
+            tr = next((t for t in proj.get("tracks") or [] if t.get("id") == track_id), None)
+        if tr is not None:
+            try:
+                m = beat_studio.track_level(tr)
+                level = m.get("loud_db") if m.get("ok") else None
+            except Exception:
+                level = None
         return beat_style.resolve(str(preset_id or ""), self._beat_plugins(), float(intensity), bool(use_vst),
-                                  float(bpm or 0.0), use_sends=bool(use_sends))
+                                  float(bpm or 0.0), use_sends=bool(use_sends), level_db=level, key=key)
+
+    def beat_vst_main_params(self, path: str = "", name: str = "") -> dict[str, Any]:
+        """B2: VST'nin 'Ana ayarlar' surguleri (mantiksal ad, Turkce etiket, gercek ad, birim, aralik/secenek)."""
+        from app.core import beat_vstmap
+        key = beat_vstmap.key_for(path) or beat_vstmap.key_for(name)
+        return {"ok": bool(key), "key": key, "role": (beat_vstmap.PLUGINS.get(key) or {}).get("role", ""),
+                "params": beat_vstmap.logical_params(key)}
 
     def beat_style_suggest(self, tracks: list, main_tid: str, preset_id: str) -> dict[str, Any]:
         from app.core import beat_style

@@ -397,6 +397,7 @@ def add_to_project(pid: str, item_id: str, start: float = -1.0, track_id: str = 
         proj["bpm"] = float(it["bpm"])          # raftaki (aciklamadan / elle duzeltilmis) deger analizden once gelir
     if it.get("key"):
         proj["key"] = str(it["key"])
+        proj["key_known"] = True
     beat_studio.save_project(proj)
     return {**res, "project": proj, "beat_meta": proj["beat_meta"]}
 

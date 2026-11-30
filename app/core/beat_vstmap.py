@@ -419,6 +419,21 @@ def scale_notes(key: Any) -> list[str] | None:
     return [NOTE_KEYS[i] for i in range(12) if i in want]
 
 
+def project_key(proj: dict[str, Any] | None) -> str:
+    """Projenin tonu BILINIYORSA (analiz/raf/kullanici) o, yoksa '' (kromatik). Yeni projede varsayilan 'Am'
+    yazilidir; bu, key_known yoksa ve beat kanalinda ses yoksa bilinmiyor sayilir."""
+    p = proj or {}
+    k = str(p.get("key") or "").strip()
+    if not k or parse_key(k) is None:
+        return ""
+    if p.get("key_known") or k != "Am":
+        return k
+    for t in p.get("tracks") or []:
+        if isinstance(t, dict) and t.get("role") == "beat" and (t.get("clips") or t.get("path")):
+            return k
+    return ""
+
+
 # ---------------- BPM -> ms ----------------
 NOTE_BEATS = {"1/2": 2.0, "1/4": 1.0, "1/4d": 1.5, "1/8": 0.5, "1/8d": 0.75, "1/8t": 1.0 / 3.0, "1/16": 0.25,
               "1/16d": 0.375}
@@ -861,3 +876,55 @@ def coverage_check(key: str, logical: dict[str, Any], ctx: dict[str, Any] | None
     vals, missing = to_values(key, logical, ctx)
     ref = reference().get(ref_name(key)) or {}
     return [r for r in vals if r not in ref] + missing
+
+
+def _coerce(v: Any) -> Any:
+    if isinstance(v, (bool, int, float)):
+        return v
+    s = str(v).strip()
+    b = to_bool(s)
+    if s.lower() in ("on", "off", "yes", "no", "true", "false") and b is not None:
+        return b
+    n = parse_number(s)
+    if n is not None and re.fullmatch(r"\s*[-+]?(\d+([.,]\d+)?|inf|infinity)\s*(db|ms|hz|khz|%|st)?\s*", s.lower()):
+        return n
+    return s
+
+
+def assign_logical(fx: dict[str, Any], param: str, value: Any) -> dict[str, Any]:
+    """VST fx kaydina (yerinde) mantiksal/takma/gercek adla FIZIKSEL deger yazar: fx['values'][gercek] = deger;
+    ayni anahtardaki ham surgu degeri (fx['params']) silinir ki yeni deger kazansin. Donusturuculu mantiksal
+    adlar (gam, MDelay geri besleme %, T-De-Esser frekansi, Wider genislik %) to_values ile birden cok gercek
+    parametreye inebilir. Dondurur {ok, real, value, key, written} | {ok: False, error, key}."""
+    key = str(fx.get("vst_key") or key_for(fx.get("path") or fx.get("name") or ""))
+    if not key:
+        return {"ok": False, "error": "unknown_plugin", "key": ""}
+    real, lg = real_param(key, param)
+    pref = ref_name(key)
+    written: dict[str, Any] = {}
+    if real:
+        written[real] = sanitize(pref, real, _coerce(value))
+    elif lg and lg in (PLUGINS[key].get("convert") or {}):
+        cur = fx.get("values") or {}
+        lgd: dict[str, Any] = {lg: _coerce(value)}
+        rr, _ = real_param(key, "ratio")
+        if lg == "gr_db" and rr and isinstance(cur.get(rr), (int, float)):
+            lgd["ratio"] = cur[rr]
+        try:
+            written, _miss = to_values(key, lgd, {"level_db": fx.get("style_level")})
+        except Exception as exc:
+            return {"ok": False, "error": "converter", "key": key, "message": f"{param}: {exc}"}
+        if not written:
+            return {"ok": False, "error": "converter", "key": key, "message": f"{param}: değer çevrilemedi ({value!r})"}
+    else:
+        return {"ok": False, "error": "unknown", "key": key}
+    vals = dict(fx.get("values") or {})
+    vals.update(written)
+    fx["values"] = vals
+    if isinstance(fx.get("params"), dict):
+        for k in written:
+            fx["params"].pop(k, None)
+        if not fx["params"]:
+            fx.pop("params", None)
+    first = next(iter(written))
+    return {"ok": True, "real": first, "value": written[first], "key": key, "written": written}

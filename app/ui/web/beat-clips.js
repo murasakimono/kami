@@ -18,7 +18,12 @@
   const copy = (c) => Object.assign({}, c);
   // R4: klip fx zincirinin derin kopyasi
   const fxCopy = (fx) => (Array.isArray(fx) ? fx : []).filter((f) => f && typeof f === "object" && !Array.isArray(f))
-    .map((f) => { const d = Object.assign({}, f); if (d.params && typeof d.params === "object") d.params = Object.assign({}, d.params); return d; });
+    .map((f) => {
+      const d = Object.assign({}, f);
+      if (d.params && typeof d.params === "object") d.params = Object.assign({}, d.params);
+      if (d.values && typeof d.values === "object") d.values = Object.assign({}, d.values);      // B2: VST fiziksel degerleri
+      return d;
+    });
   const withFx = (c) => { if (Array.isArray(c.fx)) c.fx = fxCopy(c.fx); return c; };
 
   const clipLen = (c) => r6(num(c.src_out) - num(c.src_in));

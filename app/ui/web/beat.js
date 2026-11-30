@@ -1687,8 +1687,13 @@
     STY.presets = r?.presets || [];
     renderStyle();
   }
-  function resolveStyle(id, intensity) {
-    return api()?.beat_style_resolve?.(id, intensity, $("#styVst").checked, Number(PROJ?.bpm) || 0, useSends()).catch((e) => ({ ok: false, error: String(e) }));
+  /** B2: tid verilirse Python kanalin efektsiz giris seviyesini olcer (kompresor/de-esser esigi hedef kazanc
+      azaltmaya gore) ve projenin tonu biliniyorsa Graillon gamini kurar. Kanalin guncel (kaydedilmemis) klipleri gider. */
+  function resolveStyle(id, intensity, tid) {
+    const tr = tid ? (PROJ?.tracks || []).find((t) => t.id === tid) : null;
+    const lite = tr ? { id: tr.id, clips: tr.clips || [] } : null;
+    return api()?.beat_style_resolve?.(id, intensity, $("#styVst").checked, Number(PROJ?.bpm) || 0, useSends(),
+      PROJ?.id || "", tid || "", lite).catch((e) => ({ ok: false, error: String(e) }));
   }
   /** 2b: onayarin reverb/delay'i bus send'ine (varsayilan acik; bus yoksa kanal sonunda kalir). */
   function useSends() { return !!$("#stySends")?.checked && (PROJ?.buses || []).length > 0; }
@@ -1720,16 +1725,19 @@
     $("#styInfo").innerHTML = n && st && n.id === st.id ? styInfoHtml(n) : (STY.open ? "Kart seç: zincir tek adımda kurulur (tek geri al), efektli önizleme ~1-2 sn'de yenilenir. Kartın üstünde bekle: açıklama + neden." : "");
   }
   function styInfoHtml(r) {
-    const used = (r.steps || []).map((s) => `<span class="kb-sty-step ${s.engine}" title="${esc(s.note || "")}">${esc(s.plugin || s.label)}${s.engine === "skip" ? " ✕" : ""}</span>`).join("");
-    const notes = (r.notes || []).filter((t) => /incelt|atlandı|seç/.test(t));
-    return `<div class="kb-sty-steps">${used}</div>${notes.length ? `<div class="kb-sty-notes">⚠ ${notes.map(esc).join(" · ")}</div>` : ""}`;
+    const vtxt = (s) => Object.entries(s.values || {}).filter(([k]) => !/^allow_/.test(k)).slice(0, 8).map(([k, v]) => `${k}=${v}`).join(", ");
+    const used = (r.steps || []).map((s) => `<span class="kb-sty-step ${s.engine}" title="${esc([s.label, s.note || "", vtxt(s)].filter(Boolean).join("\n"))}">${esc(s.plugin || s.label)}${s.engine === "skip" ? " ✕" : ""}</span>`).join("");
+    const notes = (r.notes || []).filter((t) => /incelt|atlandı|seç|bulunamayan|bilinmiyor/.test(t));
+    const meta = [r.level_db != null ? `Kayıt seviyesi ${Number(r.level_db).toFixed(1)} dBFS → eşikler hedef kazanç azaltmaya göre` : "",
+      r.key ? `Ton: ${r.key}` : ""].filter(Boolean).join(" · ");
+    return `<div class="kb-sty-steps">${used}</div>${meta ? `<div class="kb-mut">${esc(meta)}</div>` : ""}${notes.length ? `<div class="kb-sty-notes">⚠ ${notes.map(esc).join(" · ")}</div>` : ""}`;
   }
   async function applyStyle(id) {
     const c0 = fxCtx();
     if (!PROJ || !c0.tr) return;
     const inten = c0.level === "track" ? (c0.tr.style?.intensity ?? 50) : 50;
     setStatus("Önayar hazırlanıyor…");
-    const r = await resolveStyle(id, inten);
+    const r = await resolveStyle(id, inten, c0.tr.id);
     if (!r?.ok) { setStatus("Önayar uygulanamadı: " + (r?.error || "?")); return; }
     FX_OPEN = null;
     let tid = "";
@@ -1750,7 +1758,7 @@
     const tr = selTrack();
     if (!tr?.style || fxCtx().level !== "track") { STY.live.before = null; STY.live.commit = false; return; }
     const my = ++STY.live.seq;
-    const r = await resolveStyle(tr.style.id, v);
+    const r = await resolveStyle(tr.style.id, v, tr.id);
     if (my !== STY.live.seq) return;
     if (r?.ok) {
       tr.fx = r.fx; tr.style.intensity = v; tr.style.fx_sig = fxSig(tr.fx);
@@ -1826,7 +1834,7 @@
     $("#styLayerClose").onclick = () => { box.hidden = true; };
     $("#styLayerApply").onclick = async () => {
       box.hidden = true;
-      const res = await Promise.all(list.map((x) => resolveStyle(x.preset_id, PROJ.tracks.find((t) => t.id === tid)?.style?.intensity ?? 50)));
+      const res = await Promise.all(list.map((x) => resolveStyle(x.preset_id, PROJ.tracks.find((t) => t.id === tid)?.style?.intensity ?? 50, x.track_id)));
       edit(`Katmanlara eşlenik önayar uygulandı (${list.length} kanal)`, () => {
         list.forEach((x, i) => {
           const r2 = res[i];

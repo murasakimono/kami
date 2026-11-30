@@ -1,6 +1,7 @@
 """Kami Beat Studio: cok kanalli vokal/beat miks, VST3 zinciri, Vocal Comping, Soz Defteri ve Referans A/B."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -855,6 +856,7 @@ def add_take_to_track(pid: str, track_id: str, audio_path: str, label: str = "",
                     proj["bpm"] = bpm
                 if kinfo.get("key"):
                     proj["key"] = kinfo["key"]
+                    proj["key_known"] = True      # B2: Graillon/MAutoPitch gami icin ton biliniyor
             save_project(proj)
             return {"ok": True, "project": proj, "take": take, "clip": clip}
     return {"ok": False, "error": "track_not_found"}
@@ -1147,6 +1149,45 @@ def prune_preview_cache(max_bytes: int = PREVIEW_MAX_BYTES, keep: str = "") -> i
         except OSError:
             continue
     return removed
+
+
+_LEVEL_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def track_level(tr: dict[str, Any] | None, sr: int = 24000) -> dict[str, Any]:
+    """B2: kanalin EFEKTSIZ giris seviyesi (beat_vstmap.measure_level: loud_db = yuksek bolumlerin kisa RMS'i).
+    Tarz onayarinin otomatik esigi bunu kullanir. Klip efektleri/kanal efektleri/denoise cikarilir (onayar
+    zincirin basina gelir); temizlik dosyasi varsa o (render ile ayni kaynak). Klip imzasiyla onbellekli."""
+    from app.core import beat_vstmap
+    if not isinstance(tr, dict) or not tr.get("clips"):
+        return {"ok": False, "error": "no_clips"}
+    dry = {"id": tr.get("id"), "fx": [], "denoise": False,
+           "clips": [dict(c, fx=[], tail_sec=0.0, head_sec=0.0) for c in tr.get("clips") or [] if isinstance(c, dict)]}
+    sig_items = []
+    for c in dry["clips"]:
+        p = str(c.get("path") or "")
+        try:
+            st = os.stat(p)
+            mt = (st.st_size, int(st.st_mtime))
+        except OSError:
+            mt = None
+        sig_items.append([p, mt, c.get("src_in"), c.get("src_out"), c.get("start"), c.get("gain_db"), bool(c.get("muted")),
+                          c.get("stack_id"), bool(c.get("stack_active")), (c.get("clean") or {}).get("file") if isinstance(c.get("clean"), dict) else None])
+    sig = hashlib.sha1(json.dumps([sig_items, sr], default=str).encode("utf-8")).hexdigest()[:20]
+    hit = _LEVEL_CACHE.get(sig)
+    if hit is not None:
+        return dict(hit, cached=True)
+    try:
+        data = render_track_audio(dry, sr)
+    except Exception as exc:
+        log.debug("kanal seviyesi olculemedi", exc_info=True)
+        return {"ok": False, "error": str(exc)[:160]}
+    m = beat_vstmap.measure_level(data, sr)
+    res = {"ok": m.get("loud_db") is not None, **m}
+    if len(_LEVEL_CACHE) > 64:
+        _LEVEL_CACHE.clear()
+    _LEVEL_CACHE[sig] = res
+    return res
 
 
 _PREVIEW_SRC: dict[tuple, Any] = {}      # kaynak ses onbellegi (path, boyut, mtime) -> dizi; en fazla 3 dosya

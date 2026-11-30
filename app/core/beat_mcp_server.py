@@ -484,6 +484,7 @@ def kb_new(name: str, bpm: float = 0.0, key: str = "") -> dict:
             p["bpm"] = float(bpm)
         if key:
             p["key"] = str(key)
+            p["key_known"] = True
         _bs().save_project(p)
     set_current(p["id"], "mcp")
     return {"ok": True, "pid": p["id"], "summary": f"'{p['name']}' oluşturuldu ve açıldı.",
@@ -1211,12 +1212,16 @@ def kb_fx_bypass(index: int, bypass: bool = True, track: str = "", clip_id: str 
 
 
 @tool("kb_fx_set_param", "Efekt parametresi. Efekt index ya da tür adıyla (ilk eşleşen), parametre anahtarı ya da etiketiyle "
-      "(ör. 'threshold_db' / 'Eşik'). VST3'te param = eklenti parametre adı, değer 0..1.", {
+      "(ör. 'threshold_db' / 'Eşik'). VST3'te param = mantıksal ad ya da Türkçe takma ad ('eşik', 'oran', 'atak', "
+      "'karışım', 'genişlik', 'tavan'...) veya eklentinin gerçek parametre adı (ör. Kotelnikov 'threshold_db', Wider "
+      "'amount_wider'); değer FİZİKSEL birimde (dB, ms, %, Hz, On/Off, seçenek adı). Gerçek adı olmayan bilinmeyen "
+      "ad için eski davranış: ham 0..1.", {
           **TARGET_PROPS, "index": {"type": "integer"}, "fx_type": {"type": "string", "description": "index yerine tür"},
-          "param": S_, "value": N_}, ["param", "value"])
-def kb_fx_set_param(param: str, value: float, index: int | None = None, fx_type: str = "", track: str = "",
+          "param": S_, "value": {"type": ["number", "string", "boolean"],
+                                 "description": "Fiziksel değer (sayı, 'On'/'Off', seçenek adı, ton 'Am')"}}, ["param", "value"])
+def kb_fx_set_param(param: str, value: Any, index: int | None = None, fx_type: str = "", track: str = "",
                     clip_id: str = "", bus: str = "", pid: str = "") -> dict:
-    from app.core import beat_fx
+    from app.core import beat_fx, beat_vstmap
 
     def op(L):
         if index is not None:
@@ -1228,7 +1233,18 @@ def kb_fx_set_param(param: str, value: float, index: int | None = None, fx_type:
                 raise ToolError(f"Zincirde '{fx_type}' yok.")
         f = L[i]
         if str(f.get("type")) == "vst3":
-            f.setdefault("params", {})[str(param)] = max(0.0, min(1.0, float(value)))
+            r = beat_vstmap.assign_logical(f, str(param), value)
+            if r.get("ok"):
+                return i, r["real"], r["value"]
+            if r.get("error") == "converter":
+                raise ToolError(r["message"])
+            # bilinmeyen ad: 2a davranisi (ham 0..1, eklentinin kendi parametre adi)
+            try:
+                raw = float(value)
+            except (TypeError, ValueError):
+                raise ToolError(f"{f.get('name') or 'VST'}: parametre yok: {param}. Mantıksal adlar: "
+                                + ", ".join(x["logical"] for x in beat_vstmap.logical_params(r.get("key", ""))[:14]))
+            f.setdefault("params", {})[str(param)] = max(0.0, min(1.0, raw))
             return i, str(param), f["params"][str(param)]
         sc = beat_fx.FX_SCHEMA.get(str(f.get("type")).lower()) or {"params": []}
         p = next((x for x in sc["params"] if x["key"] == param or x["label"].lower() == str(param).lower()), None)
@@ -1238,8 +1254,14 @@ def kb_fx_set_param(param: str, value: float, index: int | None = None, fx_type:
         L[i] = beat_fx.clamp_fx(f)
         return i, p["key"], L[i][p["key"]]
     nm, lst, (i, key, v) = _fx_edit(pid, f"{param} = {value}", track, clip_id, bus, op)
+
+    def _differs(a, b):
+        try:
+            return float(a) != float(b)
+        except (TypeError, ValueError):
+            return str(a) != str(b)
     return {"ok": True, "target": nm, "index": i, "param": key, "value": v,
-            "summary": f"{nm} #{i} {key} = {v}" + (" (aralığa sıkıştırıldı)" if float(v) != float(value) else "")}
+            "summary": f"{nm} #{i} {key} = {v}" + (" (aralığa sıkıştırıldı)" if _differs(v, value) else "")}
 
 
 @tool("kb_styles", "Tarz önayarları (Temiz Trap, Karanlık Drill, Hyperpop, Boom Bap, Lo-fi, Phonk, Disstrack, Hard, Soft, "
@@ -1296,16 +1318,33 @@ def kb_style_apply(preset_id: str, track: str = "", clip_id: str = "", intensity
     sends_ok = bool(pr0.get("buses")) if use_sends is None else bool(use_sends) and bool(pr0.get("buses"))
     inten = max(0.0, min(100.0, float(intensity if intensity is not None else 50.0)))
     bpm = float(pr0.get("bpm") or 0.0)
-    r = beat_style.resolve(str(preset_id), _plugins(), inten, bool(use_vst), bpm, use_sends=sends_ok and not clip_id)
-    if not r.get("ok"):
-        raise ToolError(f"Önayar bulunamadı: {preset_id} (kb_styles).")
+    from app.core import beat_vstmap
+    key = beat_vstmap.project_key(pr0)
     if not track and not clip_id:
         track = "vocal1"
+
+    def _lvl(tr_or_none):      # B2: otomatik esik icin kanalin efektsiz giris seviyesi
+        try:
+            m = _bs().track_level(tr_or_none) if tr_or_none else {}
+        except Exception:
+            m = {}
+        return m.get("loud_db") if m.get("ok") else None
+    if clip_id:
+        _, c0 = _clip(pr0, clip_id)
+        lvl = _lvl({"id": "clip", "clips": [c0]})
+    else:
+        lvl = _lvl(_track(pr0, track))
+    r = beat_style.resolve(str(preset_id), _plugins(), inten, bool(use_vst), bpm, use_sends=sends_ok and not clip_id,
+                           level_db=lvl, key=key)
+    if not r.get("ok"):
+        raise ToolError(f"Önayar bulunamadı: {preset_id} (kb_styles).")
     extra_res = []
     if apply_to_layers and not clip_id:
         tid0 = _track(pr0, track)["id"]
         for sg in beat_style.layer_suggestions(pr0.get("tracks") or [], tid0, str(preset_id)):
-            r2 = beat_style.resolve(sg["preset_id"], _plugins(), inten, bool(use_vst), bpm, use_sends=sends_ok)
+            t2 = next((t for t in pr0.get("tracks") or [] if t.get("id") == sg["track_id"]), None)
+            r2 = beat_style.resolve(sg["preset_id"], _plugins(), inten, bool(use_vst), bpm, use_sends=sends_ok,
+                                    level_db=_lvl(t2), key=key)
             if r2.get("ok"):
                 extra_res.append((sg, r2))
 
@@ -1328,6 +1367,7 @@ def kb_style_apply(preset_id: str, track: str = "", clip_id: str = "", intensity
     out = {"ok": True, "target": nm, "preset": r["name"], "modules": len(r["fx"]),
            "plugins": f"{r.get('vst_installed', 0)}/{r.get('vst_total', 0)}", "chain": _fx_brief(r["fx"]),
            "sends": r.get("sends") or {}, "why": r.get("why", ""), "notes": notes[:4],
+           "level_db": r.get("level_db"), "key": r.get("key") or "kromatik (ton bilinmiyor)",
            "summary": f"{r['name']} → {nm} ({len(r['fx'])} modül"
                       + (f", eklenti {r['vst_installed']}/{r['vst_total']}" if r.get("vst_total") else "") + ")."}
     if done:
@@ -1672,6 +1712,7 @@ def kb_sections_analyze(apply: bool = True, wait: float = JOB_WAIT, pid: str = "
                     pr["bpm"] = r["bpm"]
                 if r.get("key"):
                     pr["key"] = r["key"]
+                    pr["key_known"] = True            # B2: Graillon gami icin ton biliniyor
                 pr["sections"] = secs
             mutate(pid_, f"Claude: analiz — {len(secs)} bölüm", fn)
         return {"ok": True, "applied": bool(apply), "bpm": r.get("bpm"), "key": r.get("key"), "camelot": r.get("camelot"),

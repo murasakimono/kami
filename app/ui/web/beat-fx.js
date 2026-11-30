@@ -63,7 +63,7 @@
     if (!fx) return "";
     const t = String(fx.type || "").toLowerCase();
     if (t === "vst3") {
-      const n = Object.keys(fx.params || {}).length;
+      const n = Object.keys(fx.params || {}).length + Object.keys(fx.values || {}).length;
       return [fx.state_b64 ? "Ayar kayıtlı" : "", n ? `${n} parametre` : ""].filter(Boolean).join(" · ") || "VST3 Plugin";
     }
     const sc = S.schema[t];
@@ -108,6 +108,17 @@
     const sc = S.schema[t];
     let before = null;
     el.oninput = (e) => {
+      const vin = e.target.closest("[data-vkey]");
+      if (vin && t === "vst3") {
+        if (before === null) before = o.snap();
+        setMain(o, vin);
+        o.onInput?.();
+        if (vin.type === "checkbox" || vin.tagName === "SELECT") {
+          const b = before; before = null;
+          if (b !== null) o.onCommit?.(`${label(fx)}: ${vin.dataset.vkey}`, b);
+        }
+        return;
+      }
       const inp = e.target.closest("input[type=range][data-key]");
       if (!inp) return;
       if (before === null) before = o.snap();
@@ -124,7 +135,7 @@
       o.onInput?.();
     };
     el.onchange = (e) => {
-      if (!e.target.closest("input[type=range][data-key]")) return;
+      if (!e.target.closest("input[type=range][data-key], input[type=range][data-vkey]")) return;
       const b = before; before = null;
       if (b !== null) o.onCommit?.(`${label(fx)}: parametre`, b);
     };
@@ -146,7 +157,7 @@
       if (act === "close") { closePanel(el); o.onClose?.(); }
       else if (act === "reset") {
         const bf = o.snap();
-        if (t === "vst3") { delete fx.params; delete fx.state_b64; }
+        if (t === "vst3") { delete fx.params; delete fx.state_b64; delete fx.values; }
         else if (sc) for (const p of sc.params) fx[p.key] = p.default;
         o.onCommit?.(`${label(fx)}: varsayılan`, bf);
         o.reopen?.();
@@ -168,11 +179,69 @@
         <span class="kb-mut kb-fxp-state">${fx.state_b64 ? "✓ Pencere ayarı kayıtlı" : ""}</span>
       </div>
       ${av.editor ? "" : `<div class="kb-fxp-foot kb-mut">${esc(edTitle)}.</div>`}
+      <div class="kb-fxp-rows kb-fxp-main" data-vst-main></div>
       <div class="kb-fxp-rows" data-vst-rows><div class="kb-mut">${av.vst ? "Parametreler okunuyor…" : "pedalboard yok: VST parametreleri okunamıyor (Windows'ta denenecek)."}</div></div>`;
     wire(o);
     let qt = 0;
     el.querySelector(".kb-fxp-q").oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { o.vstQuery = e.target.value; loadVst(o); }, 200); };
+    loadMain(o);
     if (av.vst) loadVst(o);
+  }
+
+  // ---- B2: 'Ana ayarlar' — mantiksal adlarla (Eşik, Oran, Karışım...) FIZIKSEL surguler -> fx.values[gercek_ad] ----
+  // Gercek parametre adlari kullanicinin PC'sinden cikarilan referanstan (api.beat_vst_main_params); pedalboard
+  // gerekmez. Atama Python'da beat_vstmap.set_param ile (aralik kirpma, secenek eslesme, geri okuma).
+  function mainSpec(p) {
+    const log = p.unit === "Hz" || (p.unit === "ms" && p.min != null && p.min > 0);
+    return { min: p.min, max: p.max, step: p.step || (p.max - p.min > 50 ? 1 : 0.1), scale: log && p.min > 0 ? "log" : "lin", unit: p.unit };
+  }
+  function mainVal(fx, p) {
+    const v = (fx.values || {})[p.real];
+    if (v === undefined || v === null) return null;
+    return v;
+  }
+  async function loadMain(o) {
+    const el = o.el, fx = o.fx;
+    const box = el.querySelector("[data-vst-main]");
+    if (!box) return;
+    const r = await o.api()?.beat_vst_main_params?.(fx.path || "", fx.name || "").catch(() => null);
+    if (!el.contains(box) || !r?.ok || !(r.params || []).length) { box.hidden = true; return; }
+    o.mainParams = r.params;
+    box.innerHTML = `<div class="kb-mut">Ana ayarlar (${esc(r.role || "")}) — gerçek parametre, fiziksel değer</div>` + r.params.map((p) => {
+      const v = mainVal(fx, p);
+      const shown = v === null ? esc(String(p.default ?? "")) + " (vars.)" : esc(String(v));
+      if (p.kind === "bool") {
+        return `<label class="kb-fxp-row"><span class="kb-fxp-lbl">${esc(p.label)}</span>
+          <input type="checkbox" data-vkey="${esc(p.real)}" ${v === null ? (/^(on|yes|true)$/i.test(String(p.default)) ? "checked" : "") : (v ? "checked" : "")}>
+          <span class="kb-fxp-val kb-num" data-vval="${esc(p.real)}">${shown}</span></label>`;
+      }
+      if (p.kind === "choice") {
+        return `<label class="kb-fxp-row"><span class="kb-fxp-lbl">${esc(p.label)}</span>
+          <select class="kb-sel" data-vkey="${esc(p.real)}">${p.choices.map((c) => `<option ${String(v ?? p.default) === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+          <span class="kb-fxp-val kb-num" data-vval="${esc(p.real)}">${shown}</span></label>`;
+      }
+      if (p.kind !== "number" || p.min == null || p.max == null) return "";
+      const sp = mainSpec(p);
+      const cur = v === null || typeof v !== "number" ? Number.parseFloat(String(p.default)) : v;
+      return `<label class="kb-fxp-row" title="${esc(p.label)} (${esc(p.real)}): ${p.min} … ${p.max} ${esc(p.unit || "")}">
+        <span class="kb-fxp-lbl">${esc(p.label)}</span>
+        <input type="range" min="0" max="${SL}" step="1" value="${Number.isFinite(cur) ? toSlider(sp, cur) : 0}" data-vkey="${esc(p.real)}">
+        <span class="kb-fxp-val kb-num" data-vval="${esc(p.real)}">${shown}${v !== null && p.unit ? " " + esc(p.unit) : ""}</span>
+      </label>`;
+    }).join("");
+  }
+  function setMain(o, inp) {
+    const fx = o.fx;
+    const p = (o.mainParams || []).find((x) => x.real === inp.dataset.vkey);
+    if (!p) return;
+    let v;
+    if (p.kind === "bool") v = !!inp.checked;
+    else if (p.kind === "choice") v = inp.value;
+    else v = fromSlider(mainSpec(p), inp.value);
+    fx.values = Object.assign({}, fx.values || {}, { [p.real]: v });
+    if (fx.params && p.real in fx.params) { delete fx.params[p.real]; if (!Object.keys(fx.params).length) delete fx.params; }
+    const lab = o.el.querySelector(`[data-vval="${CSS.escape(p.real)}"]`);
+    if (lab) lab.textContent = `${v}${p.kind === "number" && p.unit ? " " + p.unit : ""}`;
   }
 
   async function loadVst(o) {
@@ -201,7 +270,7 @@
     btn.textContent = "Pencere açık… kapatınca kaydedilir";
     o.onStatus?.(`${label(fx)} penceresi açıldı — ayarlayıp pencereyi kapatınca kaydedilir.`);
     try {
-      const r = await o.runJob("beat_vst_editor", [fx.path, fx.state_b64 || "", fx.params || {}]);
+      const r = await o.runJob("beat_vst_editor", [fx.path, fx.state_b64 || "", fx.params || {}, fx.values || {}]);
       if (!r?.ok) { o.onStatus?.(`Eklenti penceresi: ${r?.error || "hata"}`); return; }
       const b = o.snap();
       fx.state_b64 = r.state_b64 || "";
@@ -209,6 +278,7 @@
       const keep = {};
       for (const k of Object.keys(fx.params || {})) if (r.params && k in r.params) keep[k] = r.params[k];
       if (Object.keys(keep).length) fx.params = keep; else delete fx.params;
+      delete fx.values;      // B2: onayar degerleri pencere acilmadan uygulandi; donen state_b64 hepsini (ve pencere degisikliklerini) icerir
       o.onCommit?.(`${label(fx)}: pencere ayarı kaydedildi`, b);
       o.reopen?.();
     } finally {
