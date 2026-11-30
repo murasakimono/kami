@@ -2,7 +2,8 @@
 
 Uc ayri islem, her biri ac/kapa + siddet:
   a) Gurultu: kaydin en sessiz 0.5-1 sn'sinden gurultu profili cikarilir. Yerel yontemler:
-     - "auto": noisereduce kuruluysa o (profil = sessiz bolge), yoksa numpy spektral kapi (bu modulde).
+     - "auto": numpy spektral kapi (bu modulde). 30.11 Windows olcumu: ayni sinyalde numpy SNR +11.1 dB,
+       noisereduce yalniz +3.6 dB -> noisereduce artik yalniz acikca "noisereduce" secilirse kullanilir.
      - "ffmpeg": afftdn, gurultu tabani (nf) profilden olculur.
      - "advanced": resemble-enhance denoiser (MIT). YALNIZ kullanici "Gelismis temizlik modelini indir"
        dugmesine basinca kurulur (model_info boyut + kaynak gosterir, install_model akisi). Modul yoksa
@@ -359,7 +360,7 @@ def denoise(data, sr: int = SR, strength: float = 50.0, method: str = "auto",
             log.warning("afftdn basarisiz, numpy kapisina dusuldu", exc_info=True)
             note = (note + "; " if note else "") + "ffmpeg afftdn çalışmadı — numpy kapısı"
             method = "auto"
-    if method == "auto" and importlib.util.find_spec("noisereduce") is not None:
+    if method == "noisereduce" and importlib.util.find_spec("noisereduce") is not None:
         try:
             return _noisereduce(data, sr, strength, prof), {"method": "noisereduce", "note": note}
         except Exception:

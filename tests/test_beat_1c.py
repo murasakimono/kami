@@ -382,7 +382,7 @@ def test_js_python_equivalence_1c(tmp_path):
     runner = tmp_path / "run.js"
     runner.write_text(_NODE_RUNNER, encoding="utf-8")
     p = subprocess.run([node, str(runner), str(ROOT / "app/ui/web/beat-lyrics.js")],
-                       input=json.dumps(cases), capture_output=True, text=True, timeout=60)
+                       input=json.dumps(cases), capture_output=True, text=True, timeout=60, encoding="utf-8")
     assert p.returncode == 0, p.stderr
     js_out = json.loads(p.stdout)
     py_out = json.loads(json.dumps([getattr(bl, fn)(*args) for fn, args in cases]))

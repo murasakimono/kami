@@ -505,7 +505,7 @@ def test_vst_editor_child_and_parent(fx, monkeypatch, tmp_path):
     assert res["ok"] and base64.b64decode(res["state_b64"]) == b"EDITED"
     assert res["params"]["mix"] == 0.9 and res["params"]["threshold"] == 0.1
     # ana surec: Windows disinda pencere yok
-    monkeypatch.setattr(fx.os, "name", "posix")
+    monkeypatch.setattr(fx, "available", lambda: {"pedalboard": True, "vst": True, "editor": False})   # os.name degistirmek Windows pathlib.i bozuyordu
     assert fx.open_editor(str(plug))["error"] == "editor_windows_only"
     # Windows benzetimi: alt surec komutu dogru, sonuc dosyadan okunur
     monkeypatch.setattr(fx, "available", lambda: {"pedalboard": True, "vst": True, "editor": True})
