@@ -6664,8 +6664,79 @@ class Api(StudioMixin, EnhanceMixin):
         return beat_studio.load_project(pid)
 
     def beat_save_project(self, proj: dict[str, Any]) -> dict[str, Any]:
+        """B1: rev'li kayit. Arada Claude (MCP) yazdiysa reddetmeden birlesir -> {merged, project}; arayuz benimser."""
         from app.core import beat_studio
         return beat_studio.save_project(proj)
+
+    # ---- B1: Claude (MCP) canli senkron + acik proje ----
+    def beat_set_current(self, pid: str) -> dict[str, Any]:
+        """Beat penceresi proje acinca: MCP 'acik proje' olarak bunu kullanir (beat_projects/current.json)."""
+        from app.core import beat_mcp_server
+        try:
+            beat_mcp_server.set_current(str(pid or ""), "ui")
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)[:120]}
+        return {"ok": True}
+
+    def beat_current(self) -> dict[str, Any]:
+        from app.core import beat_mcp_server, beat_studio
+        cur = beat_mcp_server.read_current()
+        pid = str(cur.get("pid") or "")
+        return {"ok": True, "pid": pid if pid and beat_studio._proj_file(pid).is_file() else "", "by": cur.get("by", "")}
+
+    def beat_sync_poll(self, pid: str, rev: int = 0) -> dict[str, Any]:
+        """Arayuz ~500 ms'de bir yoklar: disk rev'i arayuzunkinden yeniyse changed=True (MCP yazarken busy=True,
+        bekle). label: son MCP degisikliginin adi. switch_to: MCP baska bir proje actiysa onun kimligi."""
+        from app.core import beat_mcp_server, beat_studio, beat_sync
+        pid = str(pid or "")
+        fp = beat_studio._proj_file(pid)
+        out: dict[str, Any] = {"ok": True, "rev": 0, "changed": False, "busy": False, "label": "", "switch_to": ""}
+        cache = getattr(self, "_beat_sync_cache", None)
+        if cache is None:
+            cache = self._beat_sync_cache = {}
+        try:
+            st = fp.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+            hit = cache.get(pid)
+            if hit and hit[0] == sig:
+                disk_rev = hit[1]
+            else:
+                disk_rev = beat_sync.rev_of(beat_sync.read_disk_head(fp))
+                cache[pid] = (sig, disk_rev)
+        except OSError:
+            disk_rev = 0
+        lg = beat_sync.read_mcp_log(beat_studio.projects_dir(), pid)
+        last = lg.get("last") or {}
+        try:
+            mine = int(rev or 0)
+        except (TypeError, ValueError):
+            mine = 0
+        out.update(rev=disk_rev, busy=beat_sync.is_busy(lg), changed=disk_rev > mine,
+                   label=str(last.get("label") or "") if int(last.get("rev") or -1) == disk_rev else "")
+        cur = beat_mcp_server.read_current()
+        if cur.get("by") == "mcp" and cur.get("pid") and cur.get("pid") != pid and beat_studio._proj_file(str(cur["pid"])).is_file():
+            out["switch_to"] = str(cur["pid"])
+        return out
+
+    # ---- B1: Ayarlar > Claude masaustune bagla ----
+    def claude_mcp_status(self) -> dict[str, Any]:
+        from app.core import mcp_connect
+        return mcp_connect.status()
+
+    def claude_mcp_connect(self, names: list | None = None) -> dict[str, Any]:
+        """YALNIZ Ayarlar'daki 'Bagla' dugmesiyle: yedek + yalniz mcpServers altina kami-* girdileri."""
+        from app.core import mcp_connect
+        try:
+            return mcp_connect.connect([str(n) for n in names] if names else None)
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)[:200]}
+
+    def claude_mcp_disconnect(self, names: list | None = None) -> dict[str, Any]:
+        from app.core import mcp_connect
+        try:
+            return mcp_connect.disconnect([str(n) for n in names] if names else None)
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)[:200]}
 
     def beat_add_take(self, pid: str, track_id: str, audio_path: str, label: str = "", start: float = -1.0) -> dict[str, Any]:
         self._beat_bind_latency()   # R2: genel gecikme ayari yeni kayitlara uygulansin

@@ -1,0 +1,2118 @@
+"""Kami Beat MCP sunucusu (stdio, bagimliliksiz satir basina JSON-RPC) — Claude ile KONUSARAK miks.
+
+Calistirma: gelistirmede `python -m app.core.beat_mcp_server`, kurulu Kami'de `Kami.exe --beat-mcp`.
+Kalip app/core/picture_mcp.py ile ayni (initialize, tools/list, tools/call, ping; hata -> isError icerik).
+
+Ilkeler:
+  - Araclar Kami Beat'in CEKIRDEK fonksiyonlarini cagirir (beat_studio / beat_clips / beat_style / beat_layers /
+    beat_mixbus / beat_clean / beat_sections / beat_lyrics / beat_reference / beat_shelf / beat_ideas); is mantigi
+    kopyalanmaz. Arayuzun yalniz JS'te yaptigi kucuk "uygula" adimlari (onayari kanala yazma, send'ler) burada
+    arayuzle ayni alanlarla yapilir.
+  - "Acik proje": beat_projects/current.json ({pid, by, t}). Beat penceresi proje acinca yazar; kb_open/kb_new
+    MCP adina yazar (pencere o projeye gecer). pid verilmezse acik proje kullanilir.
+  - Her degisiklik: once anlik goruntu (<id>.history/mcp/) + gunluk (<id>.mcp.json) -> kb_undo. Kayit rev'li
+    (beat_sync): arayuz ayni anda kaydederse reddetmeden birlesir; pencere 1 sn icinde yeniden yukler.
+  - Uzun isler (bolum analizi, temizlik, bounce, indirme) is parcaciginda; `wait` sn icinde biterse sonuc
+    dogrudan, bitmezse job_id doner (kb_job_status).
+  - Guvenlik: dosya silinmez (klip silme = projeden cikarma, ham dosya kalir); yalniz proje/kayit klasorleri ve
+    kullanicinin verdigi dosya yollari okunur; sir yok.
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import sys
+import threading
+import time
+import traceback
+import uuid
+from pathlib import Path
+from typing import Any, Callable
+
+PROTO = "2025-06-18"
+AUDIO_EXT = (".wav", ".mp3", ".flac", ".m4a", ".ogg", ".aac", ".aif", ".aiff", ".opus", ".wma")
+JOB_WAIT = 45.0
+_LOG_LOCK = threading.Lock()
+
+
+def _bs():
+    from app.core import beat_studio
+    return beat_studio
+
+
+def _sync():
+    from app.core import beat_sync
+    return beat_sync
+
+
+def _pdir() -> Path:
+    return _bs().projects_dir()
+
+
+def _r(x: Any, n: int = 3) -> Any:
+    try:
+        return round(float(x), n)
+    except (TypeError, ValueError):
+        return x
+
+
+class ToolError(Exception):
+    """Kullaniciya/Claude'a okunur Turkce hata."""
+
+
+# ================================================================ acik proje (current.json)
+def current_file() -> Path:
+    return _pdir() / "current.json"
+
+
+def set_current(pid: str, by: str = "mcp") -> None:
+    cf = current_file()
+    cf.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cf.with_name(f"current.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"pid": pid, "by": by, "t": time.time()}), "utf-8")
+    os.replace(tmp, cf)
+
+
+def read_current() -> dict[str, Any]:
+    try:
+        d = json.loads(current_file().read_text("utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _recent_hint() -> str:
+    items = (_bs().list_projects().get("projects") or [])[:5]
+    if not items:
+        return "Hiç proje yok: kb_new ile oluştur."
+    return "Son projeler: " + ", ".join(f"{p['name']} ({p['id']})" for p in items) + " — kb_open ile aç."
+
+
+def cur_pid(pid: str = "") -> str:
+    pid = str(pid or "").strip() or str(read_current().get("pid") or "")
+    if not pid:
+        raise ToolError("Açık Kami Beat projesi yok. " + _recent_hint())
+    if not _bs()._proj_file(pid).is_file():
+        raise ToolError(f"Proje bulunamadı: {pid}. " + _recent_hint())
+    return pid
+
+
+def load(pid: str = "") -> dict[str, Any]:
+    pid = cur_pid(pid)
+    ld = _bs().load_project(pid)
+    if not ld.get("ok"):
+        raise ToolError(f"Proje açılamadı: {ld.get('error')}")
+    return ld["project"]
+
+
+# ================================================================ degisiklik + gunluk + geri al
+def _strip_meta(p: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in p.items() if k not in ("rev", "updated_at", "mcp_last")}
+
+
+def _log_entry(pid: str, label: str, pre_name: str, rev_before: int, rev_after: int, kind: str = "edit") -> None:
+    S = _sync()
+    with _LOG_LOCK:
+        d = S.read_mcp_log(_pdir(), pid)
+        d.setdefault("entries", []).append({"id": uuid.uuid4().hex[:8], "label": label, "pre": pre_name,
+                                            "rev_before": rev_before, "rev_after": rev_after, "t": time.time(),
+                                            "kind": kind, "undone": False})
+        d["busy"] = False
+        d["last"] = {"label": label, "rev": rev_after, "t": time.time()}
+        S.write_mcp_log(_pdir(), pid, d)
+
+
+def _busy(pid: str, on: bool, label: str = "") -> None:
+    with _LOG_LOCK:
+        _sync().set_busy(_pdir(), pid, on, label)
+
+
+def mutate(pid: str, label: str, fn: Callable[[dict[str, Any]], Any]) -> tuple[dict[str, Any], Any]:
+    """Projeyi yukle -> anlik goruntu -> fn(proj) yerinde degistirir -> kaydet -> gunluk. fn hata atarsa
+    hicbir sey yazilmaz. Degisiklik yoksa kayit/gunluk yok. Dondurur (proj, fn sonucu)."""
+    pid = cur_pid(pid)
+    S = _sync()
+    _busy(pid, True, label)
+    try:
+        proj = load(pid)
+        pre = copy.deepcopy(proj)
+        extra = fn(proj)
+        if _strip_meta(proj) == _strip_meta(pre):
+            return proj, extra
+        pre_name = S.write_pre_snapshot(_pdir(), pid, pre)
+        res = _bs().save_project(proj)
+        if not res.get("ok"):
+            raise ToolError(f"Kaydedilemedi: {res.get('error')}")
+        _log_entry(pid, label, pre_name, S.rev_of(pre), int(proj.get("rev") or 0))
+        return proj, extra
+    finally:
+        _busy(pid, False)
+
+
+def mutate_core(pid: str, label: str, fn: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+    """Kendi kaydeden cekirdek fonksiyonlar icin (add_take_to_track, shelf.add_to_project ...): once anlik goruntu,
+    sonra fn(pid), sonra gunluk. fn {"ok": False} donerse ToolError."""
+    pid = cur_pid(pid)
+    S = _sync()
+    _busy(pid, True, label)
+    try:
+        pre = load(pid)
+        pre_name = S.write_pre_snapshot(_pdir(), pid, pre)
+        res = fn(pid)
+        if not isinstance(res, dict) or not res.get("ok"):
+            raise ToolError(_err_text((res or {}).get("error") if isinstance(res, dict) else "bilinmeyen hata"))
+        after = load(pid)
+        _log_entry(pid, label, pre_name, S.rev_of(pre), S.rev_of(after))
+        return res
+    finally:
+        _busy(pid, False)
+
+
+_ERR_TR = {
+    "track_not_found": "kanal bulunamadı", "clip_not_found": "klip bulunamadı", "not_found": "bulunamadı",
+    "file_missing": "dosya diskte yok", "no_beat": "Beat kanalında duyulan klip yok", "too_short": "ses çok kısa",
+    "protected_track": "temel kanallar (beat, vocal1) silinemez", "too_many_tracks": "en fazla 24 kanal",
+    "no_playable_tracks": "duyulan kanalda klip yok", "preset_not_found": "önayar bulunamadı",
+    "nothing_selected": "hiçbir temizlik işlemi seçili değil", "file_not_found": "dosya bulunamadı",
+    "no_vocal_or_verse": "vokal klibi ya da Verse bölümü yok", "bad_url": "geçersiz bağlantı",
+    "main_not_found": "ana vokal kanalı bulunamadı", "no_main_vocal": "katman klibinin çevresinde ana vokal yok",
+}
+
+
+def _err_text(e: Any) -> str:
+    e = str(e or "bilinmeyen hata")
+    return _ERR_TR.get(e, e)
+
+
+# ================================================================ isler (uzun islemler)
+_JOBS: dict[str, dict[str, Any]] = {}
+_JOBS_LOCK = threading.Lock()
+
+
+def start_job(kind: str, fn: Callable[[], dict[str, Any]], wait: float = JOB_WAIT,
+              progress: Callable[[], dict[str, Any]] | None = None) -> dict[str, Any]:
+    jid = f"{kind}_{uuid.uuid4().hex[:6]}"
+    job: dict[str, Any] = {"id": jid, "kind": kind, "state": "running", "t0": time.time(), "result": None,
+                           "error": "", "progress": progress}
+    with _JOBS_LOCK:
+        _JOBS[jid] = job
+        for k in [k for k, j in _JOBS.items() if j["state"] != "running" and time.time() - j["t0"] > 3600]:
+            _JOBS.pop(k, None)
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            job["result"] = fn()
+            job["state"] = "done"
+        except ToolError as exc:
+            job.update(state="error", error=str(exc))
+        except Exception as exc:
+            job.update(state="error", error=f"{type(exc).__name__}: {exc}"[:300])
+        finally:
+            job["t1"] = time.time()
+            done.set()
+    threading.Thread(target=run, daemon=True, name=f"kb-{kind}").start()
+    if done.wait(max(0.0, min(float(wait if wait is not None else JOB_WAIT), 55.0))):
+        return job_view(job)
+    return {"ok": True, "job_id": jid, "state": "running",
+            "summary": f"İş sürüyor ({kind}); birkaç saniye sonra kb_job_status job_id={jid} ile sor."}
+
+
+def job_view(job: dict[str, Any]) -> dict[str, Any]:
+    if job["state"] == "running":
+        out: dict[str, Any] = {"ok": True, "job_id": job["id"], "state": "running",
+                               "elapsed": round(time.time() - job["t0"], 1)}
+        try:
+            if job.get("progress"):
+                out["progress"] = job["progress"]()
+        except Exception:
+            pass
+        return out
+    if job["state"] == "error":
+        raise ToolError(job["error"] or "iş başarısız")
+    res = dict(job["result"] or {})
+    res.setdefault("ok", True)
+    res["job_id"] = job["id"]
+    res["state"] = "done"
+    return res
+
+
+# ================================================================ arama yardimcilari
+def _track(proj: dict[str, Any], track: str = "", default: str = "") -> dict[str, Any]:
+    key = str(track or default or "").strip()
+    trs = proj.get("tracks") or []
+    if not key:
+        raise ToolError("Kanal belirt (track). Kanallar: " + ", ".join(f"{t.get('id')} ({t.get('name')})" for t in trs))
+    low = key.lower()
+    for t in trs:
+        if str(t.get("id")) == key:
+            return t
+    for t in trs:
+        if str(t.get("name") or "").lower() == low:
+            return t
+    if low in ("beat", "altyapı", "altyapi"):
+        b = next((t for t in trs if t.get("role") == "beat"), None)
+        if b:
+            return b
+    raise ToolError(f"Kanal bulunamadı: {key}. Kanallar: " +
+                    ", ".join(f"{t.get('id')} ({t.get('name')})" for t in trs))
+
+
+def _clip(proj: dict[str, Any], clip_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    for t in proj.get("tracks") or []:
+        for c in t.get("clips") or []:
+            if c.get("id") == clip_id:
+                return t, c
+    raise ToolError(f"Klip bulunamadı: {clip_id}. kb_summary ile klip kimliklerine bak.")
+
+
+def _clip_at(tr: dict[str, Any], t: float) -> dict[str, Any] | None:
+    from app.core import beat_clips
+    for c in beat_clips.stack_view(tr.get("clips") or []):
+        s, e = beat_clips.clip_bounds(c)
+        if s <= t < e:
+            return next(x for x in tr["clips"] if x.get("id") == c.get("id"))
+    return None
+
+
+def _audio_path(path: str) -> str:
+    p = str(path or "").strip().strip('"')
+    if not p:
+        raise ToolError("Dosya yolu boş.")
+    p = os.path.abspath(os.path.expanduser(p))
+    if not os.path.isfile(p):
+        raise ToolError(f"Dosya bulunamadı: {p}")
+    if not p.lower().endswith(AUDIO_EXT):
+        raise ToolError("Ses dosyası değil (wav, mp3, flac, m4a, ogg ...).")
+    return p
+
+
+def _plugins() -> list[dict[str, Any]]:
+    c = getattr(_plugins, "_c", None)
+    if c and time.monotonic() - c[0] < 120:
+        return c[1]
+    try:
+        plugins = _bs().scan_vst3().get("plugins") or []
+    except Exception:
+        plugins = []
+    _plugins._c = (time.monotonic(), plugins)  # type: ignore[attr-defined]
+    return plugins
+
+
+def _seed(pid: str) -> int:
+    from app.core import beat_layers
+    return beat_layers.fnv1a(str(pid or ""))
+
+
+def _pitch_ok() -> bool:
+    from app.core import beat_fx
+    return bool(beat_fx.available().get("pedalboard"))
+
+
+# ================================================================ arac kaydi
+TOOLS: dict[str, dict[str, Any]] = {}
+
+
+def tool(name: str, desc: str, props: dict[str, Any], required: list[str] | None = None):
+    def deco(fn: Callable[..., Any]):
+        TOOLS[name] = {"fn": fn, "schema": {"name": name, "description": desc,
+                                            "inputSchema": {"type": "object", "properties": props,
+                                                            "required": required or [],
+                                                            "additionalProperties": False}}}
+        return fn
+    return deco
+
+
+S_ = {"type": "string"}
+N_ = {"type": "number"}
+B_ = {"type": "boolean"}
+PID = {"type": "string", "description": "Proje kimliği (boş: Kami Beat'te açık proje)"}
+TRACK = {"type": "string", "description": "Kanal kimliği ya da adı (ör. 'vocal1', 'beat', 'Adlib / Back Vokal')"}
+CLIP = {"type": "string", "description": "Klip kimliği (c_...); kb_summary'de görünür"}
+WAIT = {"type": "number", "description": "En fazla bu kadar sn bekle (varsayılan 45, en çok 55); bitmezse job_id döner"}
+FX_T = {"type": "object", "description": "Efekt modülü: {type, ...parametreler}. Tür ve parametreler kb_fx_schema'da "
+        "(ör. {\"type\":\"compressor\",\"threshold_db\":-18,\"ratio\":4}). VST3: {\"type\":\"vst3\",\"path\":...,\"params\":{ad: 0..1}}"}
+TARGET_PROPS = {"track": TRACK, "clip_id": CLIP,
+                "bus": {"type": "string", "description": "Bus kimliği ('reverb' / 'delay')"}, "pid": PID}
+
+
+# ================================================================ ozet
+def _fx_brief(fx: list[dict[str, Any]] | None) -> str:
+    parts = []
+    for f in fx or []:
+        if not isinstance(f, dict):
+            continue
+        nm = f.get("name") if f.get("type") == "vst3" else f.get("type")
+        parts.append(f"{nm}{' (bypass)' if f.get('bypass') else ''}")
+    return " > ".join(parts) or "—"
+
+
+def _clip_view(tr: dict[str, Any], c: dict[str, Any], audible: set[str]) -> dict[str, Any]:
+    from app.core import beat_clips
+    s, e = beat_clips.clip_bounds(c)
+    takes = {t.get("id"): t.get("label") for t in tr.get("takes") or []}
+    v: dict[str, Any] = {"id": c.get("id"), "start": _r(s), "end": _r(e), "take": takes.get(c.get("take_id"), c.get("take_id"))}
+    if c.get("stack_id"):
+        v["stack"] = c["stack_id"]
+        v["active"] = c.get("id") in audible
+    if float(c.get("gain_db") or 0):
+        v["gain_db"] = _r(c.get("gain_db"), 2)
+    if c.get("muted"):
+        v["muted"] = True
+    if float(c.get("fade_in") or 0) or float(c.get("fade_out") or 0):
+        v["fade"] = [_r(c.get("fade_in")), _r(c.get("fade_out"))]
+    if c.get("pan") is not None:
+        v["pan"] = _r(c.get("pan"), 2)
+    if beat_clips.has_clip_fx(c):
+        v["fx"] = _fx_brief(c.get("fx"))
+    if c.get("tail_sec") or c.get("head_sec"):
+        v["tail"] = [_r(c.get("head_sec") or 0), _r(c.get("tail_sec") or 0)]
+    if isinstance(c.get("clean"), dict):
+        cl = c["clean"]
+        v["clean"] = "+".join(k for k in ("noise", "breath", "click") if (cl.get(k) or {}).get("on")) or "kapalı"
+    return v
+
+
+def project_summary(proj: dict[str, Any], detail: str = "normal", max_clips: int = 40) -> dict[str, Any]:
+    from app.core import beat_clips, beat_lyrics, beat_mixbus
+    bs = _bs()
+    tracks = proj.get("tracks") or []
+    dur = 0.0
+    trs = []
+    for t in tracks:
+        clips = t.get("clips") or []
+        aud = {c.get("id") for c in beat_clips.stack_view(clips)}
+        dur = max(dur, beat_clips.track_end(clips))
+        row: dict[str, Any] = {"id": t.get("id"), "name": t.get("name"), "role": t.get("role"),
+                               "volume_db": _r(t.get("volume_db"), 1), "pan": _r(t.get("pan"), 2),
+                               "mute": bool(t.get("mute")), "solo": bool(t.get("solo")),
+                               "clips": len(aud), "takes_total": len(clips)}
+        if t.get("layer"):
+            row["layer"] = f"{t['layer']} → {t.get('layer_of') or 'vocal1'}"
+        if t.get("style"):
+            row["style"] = f"{t['style'].get('name')} ({_r(t['style'].get('intensity'), 0)})"
+        elif t.get("preset"):
+            row["preset"] = t["preset"]
+        row["fx"] = _fx_brief(t.get("fx"))
+        if t.get("denoise"):
+            row["denoise"] = True
+        sends = {k: _r(v, 1) for k, v in (t.get("sends") or {}).items() if v is not None and float(v) > -60}
+        if sends:
+            row["sends"] = sends
+        if beat_mixbus.has_automation(t):
+            a = beat_mixbus.normalize_automation(t.get("automation"))
+            row["automation"] = {k: len(v) for k, v in a.items() if v}
+        if beat_mixbus.make_room_active(t):
+            row["vocal_space"] = beat_mixbus.normalize_make_room(t.get("make_room"))
+        if detail != "short":
+            vis = [_clip_view(t, c, aud) for c in clips]
+            if len(vis) > max_clips:
+                row["clip_list"] = vis[:max_clips]
+                row["clip_list_truncated"] = len(vis) - max_clips
+            else:
+                row["clip_list"] = vis
+        trs.append(row)
+    lt = proj.get("lyric_times") or {}
+    lyr = str(proj.get("lyrics") or "")
+    p = beat_lyrics.parse_lyrics(lyr)
+    sung = [x for x in p["lines"] if x["kind"] == "line"]
+    lyr_out: dict[str, Any] = {"lines": len(sung), "start": beat_lyrics.lyric_start(lt.get("start")),
+                               "bars_per_line": lt.get("bars_per_line", 1), "anchors": len(lt.get("anchors") or [])}
+    if sung and detail != "short":
+        times = beat_lyrics.line_times(lyr, proj.get("sections") or [], float(proj.get("bpm") or 120.0),
+                                       float(lt.get("bars_per_line") or 1), lt.get("anchors"), 4, lt.get("start"))
+        tm = {x["n"]: x["t"] for x in times}
+        lim = 60 if detail == "full" else 16
+        lyr_out["line_times"] = [{"n": x["n"], "t": _r(tm.get(x["n"]), 2), "text": x["text"][:80]} for x in sung[:lim]]
+        if len(sung) > lim:
+            lyr_out["more_lines"] = len(sung) - lim
+    ref = proj.get("reference") if isinstance(proj.get("reference"), dict) else {}
+    eff = bs.effective_latency(proj)
+    out = {"ok": True, "id": proj.get("id"), "name": proj.get("name"), "bpm": _r(proj.get("bpm"), 2),
+           "key": proj.get("key"), "duration": _r(dur, 2), "rev": proj.get("rev", 0), "tracks": trs,
+           "sections": [{"id": s.get("id"), "name": s.get("name"), "start": _r(s.get("start"), 2),
+                         "end": _r(s.get("end"), 2)} for s in proj.get("sections") or []],
+           "lyrics": lyr_out,
+           "buses": [{"id": b["id"], "name": b["name"], "volume_db": b["volume_db"], "mute": b["mute"],
+                      "fx": _fx_brief(b["fx"])} for b in beat_mixbus.normalize_buses(proj.get("buses"))],
+           "reference": {"path": ref.get("path", ""), "gain_db": ref.get("gain_db", 0.0)} if ref.get("path") else None,
+           "latency": {"project_ms": _r(proj.get("latency_ms") or 0, 1), "effective_ms": eff.get("ms"),
+                       "source": eff.get("source")},
+           "last_mixdown": proj.get("last_mixdown") or ""}
+    if proj.get("beat_meta"):
+        bm = proj["beat_meta"]
+        out["beat_meta"] = {"title": bm.get("title"), "producer": bm.get("producer"),
+                            "license": (bm.get("license") or {}).get("kind")}
+    return out
+
+
+# ================================================================ PROJE
+@tool("kb_projects", "Kami Beat projelerini listeler (en son değişen önce) ve hangisinin açık olduğunu söyler.", {})
+def kb_projects() -> dict:
+    items = _bs().list_projects().get("projects") or []
+    cur = read_current()
+    return {"ok": True, "current": cur.get("pid", ""), "projects": [
+        {"id": p["id"], "name": p["name"], "bpm": p.get("bpm"), "key": p.get("key"),
+         "updated": time.strftime("%Y-%m-%d %H:%M", time.localtime(float(p.get("updated_at") or 0)))} for p in items[:50]]}
+
+
+@tool("kb_open", "Projeyi açık proje yapar; Kami Beat penceresi açıksa o projeye geçer.", {"pid": {"type": "string", "description": "Proje kimliği ya da tam adı"}}, ["pid"])
+def kb_open(pid: str) -> dict:
+    key = str(pid or "").strip()
+    if not _bs()._proj_file(key).is_file():
+        m = [p for p in _bs().list_projects().get("projects") or [] if str(p.get("name", "")).lower() == key.lower()]
+        if not m:
+            raise ToolError(f"Proje bulunamadı: {key}. " + _recent_hint())
+        key = m[0]["id"]
+    set_current(key, "mcp")
+    return {**project_summary(load(key), "short"), "summary": "Proje açıldı."}
+
+
+@tool("kb_new", "Yeni boş proje oluşturur (Beat, Ana Vokal, Adlib kanallarıyla) ve açık proje yapar.", {
+    "name": {"type": "string", "description": "Proje adı"},
+    "bpm": {"type": "number", "description": "Tempo (boş: beat eklenince ölçülür)"},
+    "key": {"type": "string", "description": "Ton, ör. 'Am'"}}, ["name"])
+def kb_new(name: str, bpm: float = 0.0, key: str = "") -> dict:
+    p = _bs().create_project(str(name or "Yeni Parça"))["project"]
+    if bpm and float(bpm) > 0 or key:
+        if bpm and float(bpm) > 0:
+            p["bpm"] = float(bpm)
+        if key:
+            p["key"] = str(key)
+        _bs().save_project(p)
+    set_current(p["id"], "mcp")
+    return {"ok": True, "pid": p["id"], "summary": f"'{p['name']}' oluşturuldu ve açıldı.",
+            "tracks": [t["id"] for t in p["tracks"]]}
+
+
+@tool("kb_summary", "Açık projenin özeti: bpm, ton, süre, kanallar (rol, ses, pan, mute/solo, fx, send, klip sayısı), "
+      "klipler (id, başlangıç/bitiş sn, take, deste, fx/temizlik rozeti), bölümler, söz satır zamanları, bus'lar, "
+      "referans, gecikme. Düzenlemeden önce çağır.", {
+          "pid": PID, "detail": {"type": "string", "enum": ["short", "normal", "full"],
+                                 "description": "short: klip listesi yok; full: tüm söz satırları"},
+          "max_clips": {"type": "integer", "description": "Kanal başına en fazla klip (varsayılan 40)"}})
+def kb_summary(pid: str = "", detail: str = "normal", max_clips: int = 40) -> dict:
+    return project_summary(load(pid), detail, max(1, int(max_clips or 40)))
+
+
+# ================================================================ MEDYA
+def _stack_onto(proj: dict[str, Any], tid: str, new_id: str, onto_id: str) -> str:
+    """new_id klibini onto_id ile ayni konuma, ayni desteye (aktif) koyar. Deste kimligi doner."""
+    from app.core import beat_clips
+    tr = _track(proj, tid)
+    clips = list(tr.get("clips") or [])
+    onto = next((c for c in clips if c.get("id") == onto_id), None)
+    new = next((c for c in clips if c.get("id") == new_id), None)
+    if onto is None or new is None:
+        raise ToolError("Desteye eklenecek klip aynı kanalda olmalı.")
+    sid = onto.get("stack_id") or ""
+    if not sid:
+        sid = beat_clips.new_stack_id()
+        clips = [dict(x, stack_id=sid, stack_active=True) if x.get("id") == onto_id else x for x in clips]
+    new = dict(new, start=onto.get("start"))
+    clips = [c for c in clips if c.get("id") != new_id]
+    tr["clips"] = beat_clips.stack_push(clips, sid, beat_clips.normalize(new))
+    return sid
+
+
+@tool("kb_add_audio", "Ses dosyasını kanala yeni take + klip olarak ekler (ham dosya kopyalanmaz/değişmez). "
+      "Beat kanalına eklenince BPM ve ton ölçülür. stack_with verilirse aynı konuma, o klibin destesine yeni take olarak "
+      "girer (take karşılaştırma için).", {
+          "path": {"type": "string", "description": "Ses dosyasının tam yolu"},
+          "track": {"type": "string", "description": "Hedef kanal (varsayılan 'vocal1'; beat için 'beat')"},
+          "start": {"type": "number", "description": "Zaman çizelgesinde başlangıç (sn); -1 ya da boş = kanalın sonu (boşsa 0)"},
+          "label": {"type": "string", "description": "Take adı"},
+          "stack_with": {"type": "string", "description": "Bu klibin destesine (aynı konuma) take olarak ekle"},
+          "pid": PID}, ["path"])
+def kb_add_audio(path: str, track: str = "vocal1", start: float = -1.0, label: str = "", stack_with: str = "",
+                 pid: str = "") -> dict:
+    p = _audio_path(path)
+    proj = load(pid)
+    tr = _track(proj, track, "vocal1")
+    tid = tr["id"]
+    st = None if start is None or float(start) < 0 else float(start)
+    if stack_with:
+        _, onto = _clip(proj, stack_with)
+        st = float(onto.get("start") or 0.0)
+    holder: dict[str, Any] = {}
+
+    def core(pid_: str) -> dict[str, Any]:
+        res = _bs().add_take_to_track(pid_, tid, p, label=label, start=st)
+        holder.update(res)
+        if res.get("ok") and stack_with and res.get("clip"):
+            def restack(pr):
+                holder["stack_id"] = _stack_onto(pr, tid, res["clip"]["id"], stack_with)
+            pr = _bs().load_project(pid_)["project"]
+            restack(pr)
+            _bs().save_project(pr)
+        return res
+    mutate_core(proj["id"], f"Ses eklendi: {os.path.basename(p)} → {tr.get('name')}", core)
+    after = load(proj["id"])
+    c = holder.get("clip") or {}
+    out = {"ok": True, "track": tid, "clip_id": c.get("id"), "take_id": (holder.get("take") or {}).get("id"),
+           "start": _r(c.get("start")), "end": _r(float(c.get("start") or 0) + float(c.get("src_out") or 0) - float(c.get("src_in") or 0)),
+           "summary": f"{os.path.basename(p)} {tr.get('name')} kanalına eklendi."}
+    if holder.get("stack_id"):
+        out["stack_id"] = holder["stack_id"]
+        out["summary"] += f" Deste {holder['stack_id']} (aktif take bu)."
+    if tr.get("role") == "beat":
+        out["bpm"], out["key"] = after.get("bpm"), after.get("key")
+    return out
+
+
+@tool("kb_add_beat_from_url", "Bağlantıdaki beat'i (YouTube vb.) yalnız ses olarak indirir, lisansını tahmin edip beat "
+      "rafına koyar ve isteğe bağlı projenin Beat kanalına ekler. Uzun sürebilir: job_id döner.", {
+          "url": {"type": "string", "description": "http(s) bağlantı"},
+          "add_to_project": {"type": "boolean", "description": "İndirince açık projenin Beat kanalına ekle (varsayılan true)"},
+          "start": {"type": "number", "description": "Beat'in başlangıcı (sn, varsayılan 0)"},
+          "wait": WAIT, "pid": PID}, ["url"])
+def kb_add_beat_from_url(url: str, add_to_project: bool = True, start: float = 0.0, wait: float = JOB_WAIT,
+                         pid: str = "") -> dict:
+    from app.core import beat_shelf
+    target = cur_pid(pid) if add_to_project else ""
+
+    def run() -> dict[str, Any]:
+        r = beat_shelf.add_from_url(str(url or ""), engine=None)
+        if not r.get("ok"):
+            raise ToolError(f"İndirilemedi: {_err_text(r.get('error'))} {r.get('detail') or ''}".strip())
+        it = r["item"]
+        out = {"ok": True, "item_id": it.get("id"), "title": it.get("title"), "bpm": it.get("bpm"),
+               "key": it.get("key"), "license": (it.get("license") or {}).get("kind"), "file": it.get("file")}
+        if target:
+            res = mutate_core(target, f"Beat raftan eklendi: {it.get('title')}",
+                              lambda p_: beat_shelf.add_to_project(p_, it["id"], float(start or 0.0)))
+            out["clip_id"] = (res.get("clip") or {}).get("id")
+            out["warnings"] = beat_shelf.release_warnings(load(target))
+        out["summary"] = f"'{it.get('title')}' indirildi" + (" ve Beat kanalına eklendi." if target else ", rafta.")
+        return out
+    return start_job("beat_url", run, wait, lambda: beat_shelf.progress())
+
+
+@tool("kb_job_status", "Uzun bir işin (indirme, bölüm analizi, temizlik, bounce) durumu / sonucu.", {
+    "job_id": {"type": "string"}}, ["job_id"])
+def kb_job_status(job_id: str) -> dict:
+    job = _JOBS.get(str(job_id or ""))
+    if not job:
+        raise ToolError("İş bulunamadı (sunucu yeniden başlamış olabilir).")
+    return job_view(job)
+
+
+@tool("kb_shelf_list", "Beat rafındaki beat'leri listeler (başlık, yapımcı, BPM, ton, lisans).", {
+    "query": S_, "bpm_min": N_, "bpm_max": N_, "key": S_,
+    "license_kind": {"type": "string", "enum": ["", "free_nonprofit", "free_profit", "credit_required", "lease_required", "unknown"]}})
+def kb_shelf_list(query: str = "", bpm_min: float = 0.0, bpm_max: float = 0.0, key: str = "", license_kind: str = "") -> dict:
+    from app.core import beat_shelf
+    r = beat_shelf.list_items(str(query or ""), float(bpm_min or 0), float(bpm_max or 0), str(key or ""), str(license_kind or ""))
+    items = r.get("items") or r.get("shelf") or []
+    return {"ok": True, "items": [{"id": i.get("id"), "title": i.get("title"), "producer": i.get("producer"),
+                                   "bpm": i.get("bpm"), "key": i.get("key"),
+                                   "license": (i.get("license") or {}).get("kind"),
+                                   "file_ok": bool(i.get("file") and os.path.isfile(str(i.get("file"))))} for i in items[:60]]}
+
+
+@tool("kb_shelf_to_project", "Raftaki beat'i açık projenin Beat kanalına ekler (lisans bilgisi projeye yazılır).", {
+    "item_id": S_, "start": {"type": "number", "description": "sn (varsayılan 0)"}, "pid": PID}, ["item_id"])
+def kb_shelf_to_project(item_id: str, start: float = 0.0, pid: str = "") -> dict:
+    from app.core import beat_shelf
+    res = mutate_core(pid, "Beat raftan eklendi", lambda p_: beat_shelf.add_to_project(p_, str(item_id), float(start or 0.0)))
+    pr = load(pid)
+    return {"ok": True, "clip_id": (res.get("clip") or {}).get("id"), "bpm": pr.get("bpm"), "key": pr.get("key"),
+            "warnings": beat_shelf.release_warnings(pr), "summary": "Beat eklendi."}
+
+
+@tool("kb_ideas_list", "Fikir rafındaki kısa kayıtları (melodi/söz fikirleri) listeler.", {"query": S_, "tag": S_})
+def kb_ideas_list(query: str = "", tag: str = "") -> dict:
+    from app.core import beat_ideas
+    r = beat_ideas.list_ideas(str(query or ""), str(tag or ""), "")
+    return {"ok": True, "ideas": [{"id": i.get("id"), "name": i.get("name"), "tags": i.get("tags"),
+                                   "duration": i.get("duration"), "note": i.get("note"),
+                                   "link": i.get("link")} for i in (r.get("items") or [])[:60]]}
+
+
+@tool("kb_idea_to_project", "Fikir kaydını açık projede bir kanala klip olarak ekler.", {
+    "idea_id": S_, "track": TRACK, "start": {"type": "number", "description": "sn; -1 = kanal sonu"}, "pid": PID}, ["idea_id"])
+def kb_idea_to_project(idea_id: str, track: str = "vocal1", start: float = -1.0, pid: str = "") -> dict:
+    from app.core import beat_ideas
+    proj = load(pid)
+    tid = _track(proj, track, "vocal1")["id"]
+    res = mutate_core(proj["id"], "Fikir projeye eklendi",
+                      lambda p_: beat_ideas.add_idea_to_project(p_, str(idea_id), tid, float(start if start is not None else -1)))
+    return {"ok": True, "track": tid, "clip_id": (res.get("clip") or {}).get("id"), "summary": "Fikir eklendi."}
+
+
+# ================================================================ DUZENLEME (klipler)
+def _members(tr: dict[str, Any], c: dict[str, Any]) -> list[str]:
+    from app.core import beat_clips
+    return [m["id"] for m in beat_clips.stack_members(tr.get("clips") or [], c["stack_id"])] if c.get("stack_id") else [c["id"]]
+
+
+@tool("kb_clip_split", "Klibi t anında (zaman çizelgesi sn) ikiye böler. Destedeyse tüm take'ler bölünür, sağ parçalar yeni deste olur.", {
+    "clip_id": CLIP, "t": {"type": "number", "description": "Bölme anı (sn)"}, "pid": PID}, ["clip_id", "t"])
+def kb_clip_split(clip_id: str, t: float, pid: str = "") -> dict:
+    from app.core import beat_clips
+
+    def fn(pr):
+        tr, c = _clip(pr, clip_id)
+        s, e = beat_clips.clip_bounds(c)
+        if not (s + beat_clips.MIN_LEN < float(t) < e - beat_clips.MIN_LEN):
+            raise ToolError(f"t klibin içinde olmalı ({_r(s)}–{_r(e)} sn).")
+        sid2 = beat_clips.new_stack_id() if c.get("stack_id") else ""
+        made = []
+        for mid in _members(tr, c):
+            nid = "c_" + uuid.uuid4().hex[:8]
+            tr["clips"] = beat_clips.split(tr["clips"], mid, float(t), nid)
+            if sid2:
+                for x in tr["clips"]:
+                    if x["id"] == nid:
+                        x["stack_id"] = sid2
+            made.append(nid)
+        return made
+    _, made = mutate(pid, f"Klip bölündü ({_r(t, 2)} sn)", fn)
+    return {"ok": True, "left_id": clip_id, "right_ids": made, "summary": f"Bölündü; sağ parça {made[0]}."}
+
+
+@tool("kb_clip_trim", "Klibin kenarlarını kırpar/uzatır (kaynak sınırları içinde). start = yeni sol kenar sn, end = yeni sağ kenar sn.", {
+    "clip_id": CLIP, "start": {"type": "number", "description": "Yeni sol kenar (sn)"},
+    "end": {"type": "number", "description": "Yeni sağ kenar (sn)"}, "pid": PID}, ["clip_id"])
+def kb_clip_trim(clip_id: str, start: float | None = None, end: float | None = None, pid: str = "") -> dict:
+    from app.core import beat_clips
+    if start is None and end is None:
+        raise ToolError("start ya da end ver.")
+
+    def fn(pr):
+        tr, c = _clip(pr, clip_id)
+        ids = set(_members(tr, c))
+        out = []
+        for x in tr["clips"]:
+            if x["id"] in ids:
+                y = x
+                if start is not None:
+                    y = beat_clips.trim_start(y, float(start))
+                if end is not None:
+                    y = beat_clips.trim_end(y, float(end))
+                x = y
+            out.append(x)
+        tr["clips"] = out
+        _, c2 = _clip(pr, clip_id)
+        return beat_clips.clip_bounds(c2)
+    _, b = mutate(pid, "Klip kırpıldı", fn)
+    return {"ok": True, "clip_id": clip_id, "start": b[0], "end": b[1], "summary": f"Klip {b[0]}–{b[1]} sn."}
+
+
+@tool("kb_clip_move", "Klibi taşır (deste ise tüm take'ler birlikte). start = yeni başlangıç sn; track verilirse o kanala "
+      "taşınır; snap = ızgara bölümü (1 bar, 4 vuruş, 8, 16; 0 kapalı).", {
+          "clip_id": CLIP, "start": {"type": "number", "description": "Yeni başlangıç (sn); boş = aynı"},
+          "track": {"type": "string", "description": "Hedef kanal (boş = aynı kanal)"},
+          "snap": {"type": "integer", "enum": [0, 1, 2, 4, 8, 16, 32]}, "pid": PID}, ["clip_id"])
+def kb_clip_move(clip_id: str, start: float | None = None, track: str = "", snap: int = 0, pid: str = "") -> dict:
+    from app.core import beat_clips
+
+    def fn(pr):
+        tr, c = _clip(pr, clip_id)
+        ids = _members(tr, c)
+        s0 = float(c.get("start") or 0.0)
+        ns = s0 if start is None else float(start)
+        if snap:
+            ns = beat_clips.snap_time(ns, float(pr.get("bpm") or 120.0), int(snap))
+        ns = max(0.0, ns)
+        d = ns - s0
+        moving = [dict(x, start=beat_clips.r6(max(0.0, float(x.get("start") or 0.0) + d))) for x in tr["clips"] if x["id"] in ids]
+        dst = _track(pr, track) if track else tr
+        if dst is tr:
+            tr["clips"] = [next(m for m in moving if m["id"] == x["id"]) if x["id"] in ids else x for x in tr["clips"]]
+        else:
+            tr["clips"] = [x for x in tr["clips"] if x["id"] not in ids]
+            dst.setdefault("clips", []).extend(moving)
+            have = {t.get("id") for t in dst.get("takes") or []}
+            for tk in tr.get("takes") or []:      # take kaydi da hedefe kopyalanir (etiket gorunsun)
+                if tk.get("id") in {m.get("take_id") for m in moving} and tk.get("id") not in have:
+                    dst.setdefault("takes", []).append(dict(tk))
+        return dst["id"], ns
+    _, (tid, ns) = mutate(pid, "Klip taşındı", fn)
+    return {"ok": True, "clip_id": clip_id, "track": tid, "start": _r(ns), "summary": f"Klip {tid} kanalında {_r(ns, 2)} sn'ye taşındı."}
+
+
+@tool("kb_clip_delete", "Klibi projeden çıkarır (ham dosya silinmez). Destedeyse yalnız bu take çıkar; whole_stack=true ile tüm deste.", {
+    "clip_id": CLIP, "whole_stack": B_, "pid": PID}, ["clip_id"])
+def kb_clip_delete(clip_id: str, whole_stack: bool = False, pid: str = "") -> dict:
+    from app.core import beat_clips
+
+    def fn(pr):
+        tr, c = _clip(pr, clip_id)
+        if c.get("stack_id") and whole_stack:
+            tr["clips"] = [x for x in tr["clips"] if x.get("stack_id") != c["stack_id"]]
+        elif c.get("stack_id"):
+            tr["clips"] = beat_clips.stack_remove(tr["clips"], clip_id)
+        else:
+            tr["clips"] = beat_clips.delete(tr["clips"], clip_id)
+        return tr["id"]
+    _, tid = mutate(pid, "Klip silindi", fn)
+    return {"ok": True, "track": tid, "summary": "Klip projeden çıkarıldı (dosya diskte duruyor)."}
+
+
+@tool("kb_clip_duplicate", "Klibin kopyasını hemen arkasına koyar (deste ise tüm take'ler, yeni deste).", {"clip_id": CLIP, "pid": PID}, ["clip_id"])
+def kb_clip_duplicate(clip_id: str, pid: str = "") -> dict:
+    from app.core import beat_clips
+
+    def fn(pr):
+        tr, c0 = _clip(pr, clip_id)
+        end = beat_clips.clip_bounds(c0)[1]
+        sid2 = beat_clips.new_stack_id() if c0.get("stack_id") else ""
+        fresh = ""
+        for mid in _members(tr, c0):
+            nid = "c_" + uuid.uuid4().hex[:8]
+            tr["clips"] = beat_clips.duplicate(tr["clips"], mid, nid)
+            for x in tr["clips"]:
+                if x["id"] == nid:
+                    x["start"] = end
+                    if sid2:
+                        x["stack_id"] = sid2
+            if mid == clip_id:
+                fresh = nid
+        return fresh
+    _, nid = mutate(pid, "Klip kopyalandı", fn)
+    return {"ok": True, "new_clip_id": nid, "summary": f"Kopya {nid}."}
+
+
+def _clip_field(pid: str, clip_id: str, label: str, upd: Callable[[dict[str, Any]], dict[str, Any]], stack: bool = False):
+    def fn(pr):
+        tr, c = _clip(pr, clip_id)
+        ids = set(_members(tr, c)) if stack else {clip_id}
+        tr["clips"] = [upd(x) if x["id"] in ids else x for x in tr["clips"]]
+        return next(x for x in tr["clips"] if x["id"] == clip_id)
+    return mutate(pid, label, fn)[1]
+
+
+@tool("kb_clip_fade", "Klibin giriş/çıkış fade süreleri (sn).", {"clip_id": CLIP, "fade_in": N_, "fade_out": N_, "pid": PID}, ["clip_id"])
+def kb_clip_fade(clip_id: str, fade_in: float | None = None, fade_out: float | None = None, pid: str = "") -> dict:
+    from app.core import beat_clips
+    c = _clip_field(pid, clip_id, "Klip fade", lambda x: beat_clips.set_fade(
+        x, x.get("fade_in") if fade_in is None else float(fade_in), x.get("fade_out") if fade_out is None else float(fade_out)))
+    return {"ok": True, "clip_id": clip_id, "fade_in": c["fade_in"], "fade_out": c["fade_out"], "summary": "Fade ayarlandı."}
+
+
+@tool("kb_clip_gain", "Klip kazancı (dB, -24..+24).", {"clip_id": CLIP, "gain_db": N_, "pid": PID}, ["clip_id", "gain_db"])
+def kb_clip_gain(clip_id: str, gain_db: float, pid: str = "") -> dict:
+    g = max(-24.0, min(24.0, float(gain_db)))
+    _clip_field(pid, clip_id, f"Klip kazancı {g:+.1f} dB", lambda x: dict(x, gain_db=g))
+    return {"ok": True, "clip_id": clip_id, "gain_db": g, "summary": f"Klip kazancı {g:+.1f} dB."}
+
+
+@tool("kb_clip_mute", "Klibi sessize alır / açar.", {"clip_id": CLIP, "muted": B_, "pid": PID}, ["clip_id"])
+def kb_clip_mute(clip_id: str, muted: bool = True, pid: str = "") -> dict:
+    _clip_field(pid, clip_id, "Klip sessiz" if muted else "Klip sesi açık", lambda x: dict(x, muted=bool(muted)))
+    return {"ok": True, "clip_id": clip_id, "muted": bool(muted), "summary": "Tamam."}
+
+
+@tool("kb_stack_list", "Take destelerini listeler (her deste: üyeler, aktif take, konum).", {"track": TRACK, "pid": PID})
+def kb_stack_list(track: str = "", pid: str = "") -> dict:
+    from app.core import beat_clips
+    pr = load(pid)
+    trs = [_track(pr, track)] if track else pr.get("tracks") or []
+    out = []
+    for tr in trs:
+        takes = {t.get("id"): t.get("label") for t in tr.get("takes") or []}
+        seen = []
+        for c in tr.get("clips") or []:
+            sid = c.get("stack_id")
+            if not sid or sid in seen:
+                continue
+            seen.append(sid)
+            mem = beat_clips.stack_members(tr["clips"], sid)
+            act = beat_clips.stack_active_id(tr["clips"], sid)
+            s, e = beat_clips.clip_bounds(next(m for m in mem if m["id"] == act))
+            out.append({"track": tr["id"], "stack_id": sid, "start": s, "end": e, "active": act,
+                        "members": [{"clip_id": m["id"], "take": takes.get(m.get("take_id"), m.get("take_id"))} for m in mem]})
+    return {"ok": True, "stacks": out}
+
+
+@tool("kb_stack_set_active", "Destede duyulacak take'i seçer (clip_id = destenin üyesi).", {"clip_id": CLIP, "pid": PID}, ["clip_id"])
+def kb_stack_set_active(clip_id: str, pid: str = "") -> dict:
+    from app.core import beat_clips
+
+    def fn(pr):
+        tr, c = _clip(pr, clip_id)
+        if not c.get("stack_id"):
+            raise ToolError("Bu klip bir destede değil.")
+        tr["clips"] = beat_clips.stack_set_active(tr["clips"], c["stack_id"], clip_id)
+        tk = next((t for t in tr.get("takes") or [] if t.get("id") == c.get("take_id")), None)
+        if tk:
+            tr["active_take"] = tk["id"]
+        return c["stack_id"]
+    _, sid = mutate(pid, "Aktif take seçildi", fn)
+    return {"ok": True, "stack_id": sid, "active": clip_id, "summary": f"Destede {clip_id} duyulacak."}
+
+
+@tool("kb_region_split", "Klibin [start, end) aralığını ayrı klip yapar (10 ms çapraz geçiş; efektsiz halde duyulan değişmez). "
+      "Bölgeye efekt vermek için önce bunu, sonra kb_fx_* (clip_id) kullan.", {
+          "clip_id": CLIP, "start": N_, "end": N_, "pid": PID}, ["clip_id", "start", "end"])
+def kb_region_split(clip_id: str, start: float, end: float, pid: str = "") -> dict:
+    from app.core import beat_clips
+
+    def fn(pr):
+        tr, _ = _clip(pr, clip_id)
+        r = beat_clips.region_split(tr["clips"], clip_id, float(start), float(end))
+        if not r["mid_id"]:
+            raise ToolError("Bölge çok kısa ya da klibin dışında.")
+        tr["clips"] = r["clips"]
+        return r["mid_id"]
+    _, mid = mutate(pid, f"Bölge ayrıldı ({_r(start, 2)}–{_r(end, 2)} sn)", fn)
+    return {"ok": True, "region_clip_id": mid, "summary": f"Bölge artık ayrı klip: {mid}."}
+
+
+# ================================================================ KANALLAR
+def _tracks_op(pr: dict[str, Any], op: str, args: dict[str, Any]) -> dict[str, Any]:
+    from app.core import beat_layers
+    r = beat_layers.tracks_op(pr.get("tracks") or [], op, args, _bs().VOCAL_PRESETS)
+    if not r.get("ok"):
+        raise ToolError(_err_text(r.get("error")))
+    pr["tracks"] = r["tracks"]
+    return r
+
+
+@tool("kb_track_add", "Yeni kanal ekler (vokal kanalına varsayılan Temiz Rap zinciri gelir).", {
+    "name": S_, "role": {"type": "string", "enum": ["vocal", "beat", "fx"]},
+    "index": {"type": "integer", "description": "Sıra (0 = en üst; boş = en alta)"}, "pid": PID})
+def kb_track_add(name: str = "", role: str = "vocal", index: int | None = None, pid: str = "") -> dict:
+    _, r = mutate(pid, f"Kanal eklendi: {name or role}", lambda pr: _tracks_op(pr, "add", {"name": name, "role": role, "index": index}))
+    return {"ok": True, "track_id": r["track_id"], "summary": f"Kanal {r['track_id']} eklendi."}
+
+
+@tool("kb_track_remove", "Kanalı projeden çıkarır (klip dosyaları silinmez; 'beat' ve 'vocal1' korunur).", {"track": TRACK, "pid": PID}, ["track"])
+def kb_track_remove(track: str, pid: str = "") -> dict:
+    def fn(pr):
+        tid = _track(pr, track)["id"]
+        _tracks_op(pr, "remove", {"id": tid})
+        return tid
+    _, tid = mutate(pid, "Kanal silindi", fn)
+    return {"ok": True, "removed": tid, "summary": f"{tid} kaldırıldı."}
+
+
+@tool("kb_track_rename", "Kanalı yeniden adlandırır.", {"track": TRACK, "name": S_, "pid": PID}, ["track", "name"])
+def kb_track_rename(track: str, name: str, pid: str = "") -> dict:
+    def fn(pr):
+        tid = _track(pr, track)["id"]
+        _tracks_op(pr, "rename", {"id": tid, "name": name})
+        return tid
+    _, tid = mutate(pid, f"Kanal adı: {name}", fn)
+    return {"ok": True, "track_id": tid, "summary": "Ad değişti."}
+
+
+@tool("kb_track_reorder", "Kanal sırası: order = kanal kimlikleri listesi (eksikler sonda kalır) ya da track + index.", {
+    "order": {"type": "array", "items": {"type": "string"}}, "track": TRACK, "index": {"type": "integer"}, "pid": PID})
+def kb_track_reorder(order: list[str] | None = None, track: str = "", index: int | None = None, pid: str = "") -> dict:
+    def fn(pr):
+        if order:
+            _tracks_op(pr, "reorder", {"ids": [_track(pr, x)["id"] for x in order]})
+        elif track and index is not None:
+            _tracks_op(pr, "move", {"id": _track(pr, track)["id"], "index": int(index)})
+        else:
+            raise ToolError("order ya da track + index ver.")
+        return [t["id"] for t in pr["tracks"]]
+    _, ids = mutate(pid, "Kanal sırası değişti", fn)
+    return {"ok": True, "order": ids, "summary": " > ".join(ids)}
+
+
+@tool("kb_track_set", "Kanal ayarları: ses (dB, -60..+12), pan (-1 sol .. +1 sağ), mute, solo, send'ler (bus'a dB; -60 = kapalı). "
+      "Katman kanalında elle ayar otomatik yerleşimi kapatır.", {
+          "track": TRACK, "volume_db": N_, "pan": N_, "mute": B_, "solo": B_,
+          "sends": {"type": "object", "description": "{\"reverb\": -12, \"delay\": -18} (dB; -60 = kapalı)",
+                    "additionalProperties": {"type": "number"}},
+          "color": {"type": "string", "description": "#RRGGBB"}, "pid": PID}, ["track"])
+def kb_track_set(track: str, volume_db: float | None = None, pan: float | None = None, mute: bool | None = None,
+                 solo: bool | None = None, sends: dict[str, float] | None = None, color: str = "", pid: str = "") -> dict:
+    from app.core import beat_mixbus
+
+    def fn(pr):
+        tr = _track(pr, track)
+        ch = []
+        if volume_db is not None:
+            tr["volume_db"] = round(max(-60.0, min(12.0, float(volume_db))), 2)
+            ch.append(f"ses {tr['volume_db']:+.1f} dB")
+        if pan is not None:
+            tr["pan"] = round(max(-1.0, min(1.0, float(pan))), 3)
+            ch.append(f"pan {tr['pan']:+.2f}")
+        if (volume_db is not None or pan is not None) and tr.get("layer"):
+            tr["auto_place"] = False
+        if mute is not None:
+            tr["mute"] = bool(mute)
+            ch.append("mute" if mute else "mute kapalı")
+        if solo is not None:
+            tr["solo"] = bool(solo)
+            ch.append("solo" if solo else "solo kapalı")
+        if sends:
+            buses = {b["id"] for b in beat_mixbus.normalize_buses(pr.get("buses"))}
+            bad = [k for k in sends if k not in buses]
+            if bad:
+                raise ToolError(f"Bus yok: {', '.join(bad)}. Bus'lar: {', '.join(sorted(buses))}")
+            s = dict(tr.get("sends") or {})
+            for k, v in sends.items():
+                s[k] = round(max(-60.0, min(12.0, float(v))), 1)
+            tr["sends"] = s
+            ch.append("send " + ", ".join(f"{k} {v:+.0f} dB" for k, v in sends.items()))
+        if color:
+            _tracks_op(pr, "recolor", {"id": tr["id"], "color": color})
+        return tr["id"], ch
+    bits = [f"ses {float(volume_db):+.1f} dB" if volume_db is not None else "", f"pan {float(pan):+.2f}" if pan is not None else "",
+            ("mute" if mute else "mute kapalı") if mute is not None else "", ("solo" if solo else "solo kapalı") if solo is not None else "",
+            "send" if sends else ""]
+    _, (tid, ch) = mutate(pid, f"{track}: " + ", ".join(b for b in bits if b), fn)
+    return {"ok": True, "track_id": tid, "summary": f"{tid}: " + (", ".join(ch) or "değişiklik yok")}
+
+
+@tool("kb_layer_place", "Double / adlib / chant katmanı: ana vokale bağlı hedef kanalı seçer ya da oluşturur (ana vokalin "
+      "altına, katman önayarıyla), pan/sesi kurala göre dağıtır (double tek: +0.3 −6 dB; çift: L/R ±0.6; adlib dönüşümlü "
+      "±0.5; chant −0.7..+0.7). audio_path verilirse dosya o kanala start'tan eklenir. Double/chant için sonra "
+      "kb_layer_align_suggest ile hizala.", {
+          "kind": {"type": "string", "enum": ["double", "adlib", "chant"]},
+          "main_track": {"type": "string", "description": "Ana vokal kanalı (varsayılan vocal1)"},
+          "start": {"type": "number", "description": "Katman aralığı başı (sn)"},
+          "end": {"type": "number", "description": "Katman aralığı sonu (sn); boşsa dosya süresi"},
+          "audio_path": {"type": "string", "description": "Eklenecek katman kaydı (isteğe bağlı)"},
+          "label": S_, "pid": PID}, ["kind"])
+def kb_layer_place(kind: str, main_track: str = "vocal1", start: float = 0.0, end: float | None = None,
+                   audio_path: str = "", label: str = "", pid: str = "") -> dict:
+    from app.core import beat_clips, beat_layers
+    p = _audio_path(audio_path) if audio_path else ""
+    pr0 = load(pid)
+    main = _track(pr0, main_track, "vocal1")
+    t0 = max(0.0, float(start or 0.0))
+    t1 = float(end) if end is not None else t0 + (_bs().audio_duration(p) if p else 1.0)
+
+    def prep(pr):
+        r = beat_layers.prepare_layer(pr.get("tracks") or [], kind, main["id"], t0, t1, _seed(pr["id"]),
+                                      _bs().VOCAL_PRESETS, _pitch_ok())
+        if not r.get("ok"):
+            raise ToolError(_err_text(r.get("error")))
+        pr["tracks"] = r["tracks"]
+        return r
+    _, r = mutate(pr0["id"], f"{kind} kanalı hazır", prep)
+    tid = r["track_id"]
+    clip_id = ""
+    if p:
+        res = mutate_core(pr0["id"], f"{kind} kaydı eklendi", lambda p_: _bs().add_take_to_track(p_, tid, p, label=label or kind.capitalize(), start=t0))
+        clip_id = (res.get("clip") or {}).get("id") or ""
+
+    def lay(pr):
+        out = beat_layers.layout_layers(pr.get("tracks") or [], main["id"], _seed(pr["id"]), _pitch_ok())
+        pr["tracks"] = out
+        tr = _track(pr, tid)
+        delay = float((tr.get("chant_dev") or {}).get("delay_ms") or 0.0) if kind == "chant" else 0.0
+        if delay and clip_id:
+            tr["clips"] = [beat_clips.normalize(dict(c, start=max(0.0, float(c["start"]) + delay / 1000.0)))
+                           if c["id"] == clip_id else c for c in tr["clips"]]
+        return {"pan": tr.get("pan"), "volume_db": tr.get("volume_db"), "delay_ms": delay, "name": tr.get("name")}
+    _, info = mutate(pr0["id"], f"{kind} yerleştirildi", lay)
+    return {"ok": True, "track_id": tid, "created": bool(r.get("created")), "clip_id": clip_id, **info,
+            "summary": f"{kind} → {info['name']} (pan {info['pan']:+.2f}, {info['volume_db']:+.1f} dB)"
+                       + (f", klip {clip_id}" if clip_id else "") + "."}
+
+
+@tool("kb_layer_align_suggest", "Katman klibini (double/chant) ana vokale hizalama önerisi: sabit ofset ya da parçalı; "
+      "projeye yazmaz. Sonra kb_layer_align_apply.", {
+          "track": TRACK, "clip_id": CLIP, "main_track": S_,
+          "bias_ms": {"type": "number", "description": "Bilerek gecikme (chant için ms)"}, "pid": PID}, ["track", "clip_id"])
+def kb_layer_align_suggest(track: str, clip_id: str, main_track: str = "", bias_ms: float = 0.0, pid: str = "") -> dict:
+    from app.core import beat_layers
+    pr = load(pid)
+    tr = _track(pr, track)
+    r = beat_layers.propose_alignment(pr, tr["id"], clip_id, main_track and _track(pr, main_track)["id"] or "", float(bias_ms or 0))
+    if not r.get("ok"):
+        raise ToolError("Hizalanamadı: " + _err_text(r.get("error")))
+    segs = r.get("segments") or []
+    return {"ok": True, "offset_ms": r.get("offset_ms"), "split": bool(r.get("split")), "segments": len(segs),
+            "confidence": r.get("confidence", r.get("score")),
+            "summary": (f"Katman ana vokale göre {abs(float(r.get('offset_ms') or 0)):.0f} ms "
+                        f"{'geç' if float(r.get('offset_ms') or 0) > 0 else 'erken'}"
+                        + (f"; {len(segs)} parçalı hizalama önerildi" if r.get("split") else "") + ". Uygulamak için kb_layer_align_apply.")}
+
+
+@tool("kb_layer_align_apply", "Katman hizalama önerisini uygular (klip kaydırılır ya da parçalanıp ayrı ayrı kaydırılır).", {
+    "track": TRACK, "clip_id": CLIP, "main_track": S_, "bias_ms": N_, "pid": PID}, ["track", "clip_id"])
+def kb_layer_align_apply(track: str, clip_id: str, main_track: str = "", bias_ms: float = 0.0, pid: str = "") -> dict:
+    from app.core import beat_layers
+
+    def fn(pr):
+        tr = _track(pr, track)
+        r = beat_layers.propose_alignment(pr, tr["id"], clip_id, main_track and _track(pr, main_track)["id"] or "", float(bias_ms or 0))
+        if not r.get("ok"):
+            raise ToolError("Hizalanamadı: " + _err_text(r.get("error")))
+        before = {c["id"] for c in tr.get("clips") or []}
+        tr["clips"] = r["clips"]
+        return r, [c["id"] for c in tr["clips"] if c["id"] not in before]
+    _, (r, new) = mutate(pid, "Katman ana vokale hizalandı", fn)
+    return {"ok": True, "offset_ms": r.get("offset_ms"), "split": bool(r.get("split")), "new_clip_ids": new,
+            "summary": "Hizalandı."}
+
+
+# ================================================================ EFEKT
+def _fx_owner(pr: dict[str, Any], track: str = "", clip_id: str = "", bus: str = "") -> tuple[dict[str, Any], str, str]:
+    """(fx listesini tasiyan sozluk, seviye, ad). Tam olarak biri verilmeli."""
+    from app.core import beat_mixbus
+    given = [x for x in (track, clip_id, bus) if x]
+    if len(given) != 1:
+        raise ToolError("Hedef olarak tam olarak birini ver: track, clip_id ya da bus.")
+    if clip_id:
+        tr, c = _clip(pr, clip_id)
+        c.setdefault("fx", [])
+        return c, "clip", f"klip {clip_id} ({tr.get('name')})"
+    if bus:
+        pr["buses"] = beat_mixbus.normalize_buses(pr.get("buses"))
+        b = next((x for x in pr["buses"] if x["id"] == bus or x["name"].lower() == str(bus).lower()), None)
+        if b is None:
+            raise ToolError(f"Bus yok: {bus}. Bus'lar: {', '.join(x['id'] for x in pr['buses'])}")
+        return b, "bus", f"bus {b['name']}"
+    tr = _track(pr, track)
+    tr.setdefault("fx", [])
+    return tr, "track", f"kanal {tr.get('name')}"
+
+
+def _fx_view(fx: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for i, f in enumerate(fx or []):
+        if not isinstance(f, dict):
+            continue
+        d = {k: v for k, v in f.items() if k not in ("state_b64",)}
+        if f.get("state_b64"):
+            d["state"] = "eklenti penceresinden kayıtlı"
+        out.append({"index": i, **d})
+    return out
+
+
+def _make_fx(spec: dict[str, Any] | None, fx_type: str = "", params: dict[str, Any] | None = None) -> dict[str, Any]:
+    from app.core import beat_fx
+    spec = dict(spec or {})
+    t = str(spec.get("type") or fx_type or "").lower()
+    if not t:
+        raise ToolError("Efekt türü ver (kb_fx_schema).")
+    if t == "vst3":
+        path = str(spec.get("path") or (params or {}).get("path") or "")
+        if not path:
+            raise ToolError("VST3 için path gerekli (kb_vst_list).")
+        out = {"type": "vst3", "path": path, "name": spec.get("name") or os.path.splitext(os.path.basename(path))[0],
+               "params": {str(k): v for k, v in (spec.get("params") or {}).items()}}
+        return beat_fx.clamp_fx(out)
+    base = beat_fx.default_fx(t)
+    if base is None:
+        raise ToolError(f"Bilinmeyen efekt türü: {t}. Türler: {', '.join(beat_fx.FX_SCHEMA)}")
+    for k, v in {**{k: v for k, v in spec.items() if k != "type"}, **(params or {})}.items():
+        base[k] = v
+    return beat_fx.clamp_fx(base)
+
+
+def _mark_custom(owner: dict[str, Any], level: str) -> None:
+    """Elle fx degisikligi: arayuz onayar kartini 'Ozel' gostersin diye (style kalir, imza eskir)."""
+    if level == "track" and isinstance(owner.get("style"), dict):
+        owner["style"].pop("fx_mcp", None)
+
+
+@tool("kb_fx_schema", "Yerleşik efekt türleri ve parametreleri (anahtar, birim, aralık, varsayılan) + bu makinede pedalboard/VST durumu.", {})
+def kb_fx_schema() -> dict:
+    from app.core import beat_fx
+    sc = beat_fx.schema_public()
+    return {"ok": True, "available": beat_fx.available(), "types": {
+        k: {"label": v["label"], "group": v["group"],
+            "params": [f"{p['key']} ({p['unit'] or '-'}, {p['min']}..{p['max']}, vars. {p['default']})" for p in v["params"]]}
+        for k, v in sc.items()}}
+
+
+@tool("kb_fx_get", "Kanal / klip / bus efekt zincirini sırasıyla gösterir (index, tür, parametreler, bypass).", dict(TARGET_PROPS))
+def kb_fx_get(track: str = "", clip_id: str = "", bus: str = "", pid: str = "") -> dict:
+    pr = load(pid)
+    owner, level, nm = _fx_owner(pr, track, clip_id, bus)
+    out = {"ok": True, "level": level, "target": nm, "chain": _fx_view(owner.get("fx") or [])}
+    if level == "track":
+        out["style"] = owner.get("style")
+        out["denoise"] = bool(owner.get("denoise"))
+    return out
+
+
+@tool("kb_fx_set_chain", "Zinciri baştan kurar (liste sırası = işlem sırası).", {
+    **TARGET_PROPS, "chain": {"type": "array", "items": FX_T}}, ["chain"])
+def kb_fx_set_chain(chain: list[dict[str, Any]], track: str = "", clip_id: str = "", bus: str = "", pid: str = "") -> dict:
+    fx = [_make_fx(f) for f in chain or []]
+
+    def fn(pr):
+        owner, level, nm = _fx_owner(pr, track, clip_id, bus)
+        owner["fx"] = fx
+        _mark_custom(owner, level)
+        return nm
+    _, nm = mutate(pid, f"Efekt zinciri kuruldu ({len(fx)} modül)", fn)
+    return {"ok": True, "target": nm, "chain": _fx_view(fx), "summary": f"{nm}: {_fx_brief(fx)}"}
+
+
+@tool("kb_fx_add", "Zincire efekt ekler (index boş = sona).", {
+    **TARGET_PROPS, "fx": FX_T, "type": {"type": "string", "description": "fx yerine kısaca tür"},
+    "params": {"type": "object", "description": "Parametreler (tür ile birlikte)"}, "index": {"type": "integer"}})
+def kb_fx_add(fx: dict[str, Any] | None = None, type: str = "", params: dict[str, Any] | None = None, index: int | None = None,
+              track: str = "", clip_id: str = "", bus: str = "", pid: str = "") -> dict:
+    f = _make_fx(fx, type, params)
+
+    def fn(pr):
+        owner, level, nm = _fx_owner(pr, track, clip_id, bus)
+        lst = list(owner.get("fx") or [])
+        i = len(lst) if index is None or int(index) < 0 or int(index) > len(lst) else int(index)
+        lst.insert(i, f)
+        owner["fx"] = lst
+        _mark_custom(owner, level)
+        return nm, i, lst
+    _, (nm, i, lst) = mutate(pid, f"Efekt eklendi: {f.get('name') or f['type']}", fn)
+    return {"ok": True, "target": nm, "index": i, "summary": f"{nm}: {_fx_brief(lst)}"}
+
+
+def _fx_edit(pid: str, label: str, track: str, clip_id: str, bus: str, op: Callable[[list[dict[str, Any]]], Any]):
+    def fn(pr):
+        owner, level, nm = _fx_owner(pr, track, clip_id, bus)
+        lst = [dict(x) for x in owner.get("fx") or []]
+        extra = op(lst)
+        owner["fx"] = lst
+        _mark_custom(owner, level)
+        return nm, lst, extra
+    return mutate(pid, label, fn)[1]
+
+
+def _idx(lst: list[Any], index: int) -> int:
+    i = int(index)
+    if not 0 <= i < len(lst):
+        raise ToolError(f"index 0..{len(lst) - 1} olmalı (zincirde {len(lst)} modül).")
+    return i
+
+
+@tool("kb_fx_remove", "Zincirden index'teki efekti çıkarır.", {**TARGET_PROPS, "index": {"type": "integer"}}, ["index"])
+def kb_fx_remove(index: int, track: str = "", clip_id: str = "", bus: str = "", pid: str = "") -> dict:
+    nm, lst, rm = _fx_edit(pid, "Efekt çıkarıldı", track, clip_id, bus, lambda L: L.pop(_idx(L, index)))
+    return {"ok": True, "target": nm, "removed": rm.get("name") or rm.get("type"), "summary": f"{nm}: {_fx_brief(lst)}"}
+
+
+@tool("kb_fx_move", "Efektin sırasını değiştirir (index → to).", {**TARGET_PROPS, "index": {"type": "integer"}, "to": {"type": "integer"}}, ["index", "to"])
+def kb_fx_move(index: int, to: int, track: str = "", clip_id: str = "", bus: str = "", pid: str = "") -> dict:
+    def op(L):
+        f = L.pop(_idx(L, index))
+        L.insert(max(0, min(len(L), int(to))), f)
+    nm, lst, _ = _fx_edit(pid, "Efekt sırası değişti", track, clip_id, bus, op)
+    return {"ok": True, "target": nm, "summary": f"{nm}: {_fx_brief(lst)}"}
+
+
+@tool("kb_fx_bypass", "Efekti atla / geri aç (bypass).", {**TARGET_PROPS, "index": {"type": "integer"}, "bypass": B_}, ["index"])
+def kb_fx_bypass(index: int, bypass: bool = True, track: str = "", clip_id: str = "", bus: str = "", pid: str = "") -> dict:
+    def op(L):
+        i = _idx(L, index)
+        if bypass:
+            L[i]["bypass"] = True
+        else:
+            L[i].pop("bypass", None)
+    nm, lst, _ = _fx_edit(pid, "Efekt bypass" if bypass else "Efekt açıldı", track, clip_id, bus, op)
+    return {"ok": True, "target": nm, "summary": f"{nm}: {_fx_brief(lst)}"}
+
+
+@tool("kb_fx_set_param", "Efekt parametresi. Efekt index ya da tür adıyla (ilk eşleşen), parametre anahtarı ya da etiketiyle "
+      "(ör. 'threshold_db' / 'Eşik'). VST3'te param = eklenti parametre adı, değer 0..1.", {
+          **TARGET_PROPS, "index": {"type": "integer"}, "fx_type": {"type": "string", "description": "index yerine tür"},
+          "param": S_, "value": N_}, ["param", "value"])
+def kb_fx_set_param(param: str, value: float, index: int | None = None, fx_type: str = "", track: str = "",
+                    clip_id: str = "", bus: str = "", pid: str = "") -> dict:
+    from app.core import beat_fx
+
+    def op(L):
+        if index is not None:
+            i = _idx(L, index)
+        else:
+            i = next((k for k, f in enumerate(L) if str(f.get("type")).lower() == str(fx_type).lower()
+                      or str(f.get("name") or "").lower() == str(fx_type).lower()), -1)
+            if i < 0:
+                raise ToolError(f"Zincirde '{fx_type}' yok.")
+        f = L[i]
+        if str(f.get("type")) == "vst3":
+            f.setdefault("params", {})[str(param)] = max(0.0, min(1.0, float(value)))
+            return i, str(param), f["params"][str(param)]
+        sc = beat_fx.FX_SCHEMA.get(str(f.get("type")).lower()) or {"params": []}
+        p = next((x for x in sc["params"] if x["key"] == param or x["label"].lower() == str(param).lower()), None)
+        if p is None:
+            raise ToolError(f"{f.get('type')} için parametre yok: {param}. Olanlar: {', '.join(x['key'] for x in sc['params'])}")
+        f[p["key"]] = value
+        L[i] = beat_fx.clamp_fx(f)
+        return i, p["key"], L[i][p["key"]]
+    nm, lst, (i, key, v) = _fx_edit(pid, f"{param} = {value}", track, clip_id, bus, op)
+    return {"ok": True, "target": nm, "index": i, "param": key, "value": v,
+            "summary": f"{nm} #{i} {key} = {v}" + (" (aralığa sıkıştırıldı)" if float(v) != float(value) else "")}
+
+
+@tool("kb_styles", "Tarz önayarları (Temiz Trap, Karanlık Drill, Hyperpop, Boom Bap, Lo-fi, Phonk, Disstrack, Hard, Soft, "
+      "Storytelling, Sinematik, Telefon/Radyo + kullanıcınınkiler): açıklama, neden, kurulu eklenti oranı; adlib hızlı "
+      "efektleri ve atma türleri.", {})
+def kb_styles() -> dict:
+    from app.core import beat_style
+    r = beat_style.list_presets(_plugins())
+    cat = beat_style.catalog()
+    return {"ok": True, "presets": [{"id": p["id"], "name": p["name"], "genre": p["genre"], "kind": p["kind"],
+                                     "desc": p["desc"], "why": p.get("why", ""), "user": p.get("user", False),
+                                     "plugins": f"{p['vst_installed']}/{p['vst_total']}"} for p in r["presets"]],
+            "layer_variants": "Bir önayarın katman eşleniği: '<id>:double', '<id>:adlib', '<id>:chant'",
+            "adlib_fx": cat["adlib"], "throws": cat["throws"], "sync_notes": cat["sync"]}
+
+
+def _apply_sends(tr: dict[str, Any], r: dict[str, Any]) -> None:
+    """beat.js applySends ile ayni."""
+    if not r.get("use_sends"):
+        return
+    s = dict(tr.get("sends") or {})
+    s.update(r.get("sends") or {})
+    for b in ("reverb", "delay"):
+        if b not in (r.get("sends") or {}) and b in (tr.get("style_sends") or []):
+            s.pop(b, None)
+    tr["sends"] = s
+    tr["style_sends"] = list((r.get("sends") or {}).keys())
+
+
+def _apply_style_to_track(tr: dict[str, Any], r: dict[str, Any], preset_id: str, intensity: float) -> None:
+    """beat.js applyStyle (kanal seviyesi) ile ayni alanlar. fx_mcp: arayuz imzayi kendi JSON'uyla yeniden hesaplar."""
+    tr["fx"] = copy.deepcopy(r["fx"])
+    tr["style"] = {"id": preset_id, "name": r["name"], "intensity": float(intensity), "use_vst": bool(r.get("use_vst")),
+                   "fx_sig": "", "fx_mcp": copy.deepcopy(r["fx"])}
+    tr["preset"] = ""
+    tr.pop("preset_base", None)
+    tr["denoise"] = bool(r.get("denoise"))
+    _apply_sends(tr, r)
+
+
+@tool("kb_style_apply", "Tarz önayarını kanala (ya da yalnız bir klibe) uygular: zincir tek adımda kurulur. Kurulu VST3 "
+      "varsa o, yoksa yerleşik eşdeğer. use_sends: reverb/delay kanal sonunda değil bus send'i olur. "
+      "apply_to_layers: ana vokalin double/adlib/chant kanallarına eşlenik önayar.", {
+          "preset_id": {"type": "string", "description": "kb_styles'taki id (ör. 'hard', 'temiz_trap', 'hard:double')"},
+          "track": TRACK, "clip_id": {"type": "string", "description": "Yalnız bu klibe (kanal yerine)"},
+          "intensity": {"type": "number", "description": "0-100 (50 = tasarlanan)"},
+          "use_vst": {"type": "boolean", "description": "Kurulu eklentileri kullan (varsayılan true)"},
+          "use_sends": {"type": "boolean", "description": "Reverb/Delay'i bus send'ine çevir (varsayılan: bus varsa true)"},
+          "apply_to_layers": B_, "pid": PID}, ["preset_id"])
+def kb_style_apply(preset_id: str, track: str = "", clip_id: str = "", intensity: float = 50.0, use_vst: bool = True,
+                   use_sends: bool | None = None, apply_to_layers: bool = False, pid: str = "") -> dict:
+    from app.core import beat_style
+    pr0 = load(pid)
+    sends_ok = bool(pr0.get("buses")) if use_sends is None else bool(use_sends) and bool(pr0.get("buses"))
+    inten = max(0.0, min(100.0, float(intensity if intensity is not None else 50.0)))
+    bpm = float(pr0.get("bpm") or 0.0)
+    r = beat_style.resolve(str(preset_id), _plugins(), inten, bool(use_vst), bpm, use_sends=sends_ok and not clip_id)
+    if not r.get("ok"):
+        raise ToolError(f"Önayar bulunamadı: {preset_id} (kb_styles).")
+    if not track and not clip_id:
+        track = "vocal1"
+    extra_res = []
+    if apply_to_layers and not clip_id:
+        tid0 = _track(pr0, track)["id"]
+        for sg in beat_style.layer_suggestions(pr0.get("tracks") or [], tid0, str(preset_id)):
+            r2 = beat_style.resolve(sg["preset_id"], _plugins(), inten, bool(use_vst), bpm, use_sends=sends_ok)
+            if r2.get("ok"):
+                extra_res.append((sg, r2))
+
+    def fn(pr):
+        if clip_id:
+            _, c = _clip(pr, clip_id)
+            c["fx"] = copy.deepcopy(r["fx"])
+            return f"klip {clip_id}", []
+        tr = _track(pr, track)
+        _apply_style_to_track(tr, r, str(preset_id), inten)
+        done = []
+        for sg, r2 in extra_res:
+            t2 = next((t for t in pr["tracks"] if t.get("id") == sg["track_id"]), None)
+            if t2:
+                _apply_style_to_track(t2, r2, sg["preset_id"], inten)
+                done.append(f"{t2.get('name')} → {r2['name']}")
+        return tr.get("name"), done
+    _, (nm, done) = mutate(pr0["id"], f"Claude: {r['name']} uygulandı", fn)
+    notes = r.get("notes") or []
+    out = {"ok": True, "target": nm, "preset": r["name"], "modules": len(r["fx"]),
+           "plugins": f"{r.get('vst_installed', 0)}/{r.get('vst_total', 0)}", "chain": _fx_brief(r["fx"]),
+           "sends": r.get("sends") or {}, "why": r.get("why", ""), "notes": notes[:4],
+           "summary": f"{r['name']} → {nm} ({len(r['fx'])} modül"
+                      + (f", eklenti {r['vst_installed']}/{r['vst_total']}" if r.get("vst_total") else "") + ")."}
+    if done:
+        out["layers"] = done
+        out["summary"] += " Katmanlar: " + "; ".join(done) + "."
+    elif not clip_id and not apply_to_layers:
+        sg = beat_style.layer_suggestions(load(pr0["id"]).get("tracks") or [], _track(pr0, track)["id"], str(preset_id))
+        if sg:
+            out["layer_suggestions"] = [f"{x['track_name']} → {x['name']}" for x in sg]
+            out["summary"] += " Katmanlara eşlenik için apply_to_layers=true ile tekrar çağır."
+    return out
+
+
+@tool("kb_adlib_fx", "Adlib hızlı efekti: phone (telefon), high / low (±4 yarım ton), whisper (fısıltı), autopan "
+      "(dönüşümlü sol/sağ), echo_tail (son vuruşa BPM'li yankı). clip_ids boşsa kanalın tüm klipleri.", {
+          "kind": {"type": "string", "enum": ["phone", "high", "low", "whisper", "autopan", "echo_tail"]},
+          "track": {"type": "string", "description": "Adlib kanalı (varsayılan 'adlib')"},
+          "clip_ids": {"type": "array", "items": {"type": "string"}},
+          "note": {"type": "string", "enum": ["1/4", "1/8", "1/8d"], "description": "echo_tail delay notası"}, "pid": PID}, ["kind"])
+def kb_adlib_fx(kind: str, track: str = "adlib", clip_ids: list[str] | None = None, note: str = "1/8d", pid: str = "") -> dict:
+    from app.core import beat_clips, beat_style
+    pr0 = load(pid)
+    recipe = beat_style.quick_fx(str(kind), float(pr0.get("bpm") or 0.0), str(note or "1/8d"))
+    if not recipe.get("ok"):
+        raise ToolError(f"Bilinmeyen adlib efekti: {kind}")
+
+    def fn(pr):
+        tr = _track(pr, track, "adlib")
+        own = {c["id"] for c in tr.get("clips") or []}
+        ids = [i for i in (clip_ids or []) if i in own]
+        if clip_ids and not ids:
+            raise ToolError("Verilen klipler bu kanalda değil.")
+        if not ids:
+            ids = [c["id"] for c in (beat_clips.stack_view(tr.get("clips") or []) if recipe["mode"] == "echo_tail" else tr.get("clips") or [])]
+        if not ids:
+            raise ToolError(f"{tr.get('name')} kanalında klip yok.")
+        r = beat_style.apply_adlib(tr["clips"], ids, recipe)
+        tr["clips"] = r["clips"]
+        return tr.get("name"), r["ids"]
+    _, (nm, ids) = mutate(pr0["id"], f"Claude: adlib {recipe['label']}", fn)
+    return {"ok": True, "track": nm, "clip_ids": ids, "effect": recipe["label"],
+            "summary": f"{nm}: {recipe['label']} ({len(ids)} klip)."}
+
+
+@tool("kb_throw", "Efekt atma: [start, end) bölgesi ayrı klip olur, ona yankı (delay, BPM'li) / reverb / telefon / ters "
+      "reverb verilir; kuyruk klipten sonra taşar. clip_id boşsa kanalda start anındaki klip.", {
+          "kind": {"type": "string", "enum": ["delay", "reverb", "phone", "reverse"]},
+          "start": {"type": "number", "description": "Bölge başı (sn)"}, "end": {"type": "number", "description": "Bölge sonu (sn)"},
+          "track": TRACK, "clip_id": CLIP, "note": {"type": "string", "enum": ["1/4", "1/8", "1/8d"]}, "pid": PID},
+      ["kind", "start", "end"])
+def kb_throw(kind: str, start: float, end: float, track: str = "vocal1", clip_id: str = "", note: str = "1/8",
+             pid: str = "") -> dict:
+    from app.core import beat_style
+    pr0 = load(pid)
+    recipe = beat_style.quick_fx("throw_" + str(kind), float(pr0.get("bpm") or 0.0), str(note or "1/8"))
+    if not recipe.get("ok"):
+        raise ToolError(f"Bilinmeyen atma: {kind}")
+
+    def fn(pr):
+        if clip_id:
+            tr, c = _clip(pr, clip_id)
+        else:
+            tr = _track(pr, track, "vocal1")
+            c = _clip_at(tr, float(start))
+            if c is None:
+                raise ToolError(f"{tr.get('name')} kanalında {start} sn'de klip yok.")
+        r = beat_style.apply_throw(tr["clips"], c["id"], float(start), float(end), recipe)
+        if not r["mid_id"]:
+            raise ToolError("Bölge çok kısa ya da klibin dışında.")
+        tr["clips"] = r["clips"]
+        return tr.get("name"), r["mid_id"]
+    _, (nm, mid) = mutate(pr0["id"], f"Claude: {recipe['label']} ({_r(start, 2)}–{_r(end, 2)} sn)", fn)
+    return {"ok": True, "track": nm, "region_clip_id": mid, "effect": recipe["label"], "tail_sec": recipe.get("tail_sec"),
+            "summary": f"{recipe['label']}: {nm} {_r(start, 2)}–{_r(end, 2)} sn (klip {mid})."}
+
+
+@tool("kb_vst_list", "Bu bilgisayarda kurulu VST3 eklentileri (ad, kategori, yol).", {})
+def kb_vst_list() -> dict:
+    from app.core import beat_fx
+    return {"ok": True, "available": beat_fx.available(),
+            "plugins": [{"name": p.get("name"), "category": p.get("category"), "path": p.get("path")} for p in _plugins()]}
+
+
+# ================================================================ MIKS
+def _clean_targets(pr: dict[str, Any], track: str, clip_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    if clip_id:
+        tr, c = _clip(pr, clip_id)
+        return tr, [c] if c.get("path") else []
+    tr = _track(pr, track, "vocal1")
+    return tr, [c for c in tr.get("clips") or [] if c.get("path")]
+
+
+@tool("kb_clean_analyze", "Temizlik önerisi (yazmaz): gürültü tabanı, nefes sayısı/bölgeleri, ağız sesi (tık) sayısı, önerilen ayarlar.", {
+    "track": TRACK, "clip_id": CLIP, "wait": WAIT, "pid": PID})
+def kb_clean_analyze(track: str = "vocal1", clip_id: str = "", wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_clean
+    tr, clips = _clean_targets(load(pid), track, clip_id)
+    paths = list(dict.fromkeys(str(c["path"]) for c in clips))
+    if not paths:
+        raise ToolError(f"{tr.get('name')} kanalında temizlenecek klip yok.")
+
+    def run():
+        out = []
+        for p in paths:
+            r = beat_clean.analyze(p)
+            if not r.get("ok"):
+                out.append({"path": p, "error": _err_text(r.get("error"))})
+                continue
+            out.append({"file": os.path.basename(p), "noise_floor_db": r["noise"]["floor_db"], "noise": r["noise"]["why"],
+                        "breaths": len(r["breath"]["regions"]), "clicks": r["click"]["count"],
+                        "suggest": {"noise": r["noise"]["suggest"], "breath": r["breath"]["suggest"], "click": r["click"]["suggest"]}})
+        return {"ok": True, "track": tr.get("name"), "sources": out,
+                "summary": "; ".join(f"{x.get('file')}: {x.get('noise', x.get('error'))}, {x.get('breaths', 0)} nefes, "
+                                     f"{x.get('clicks', 0)} tık" for x in out)}
+    return start_job("clean_analyze", run, wait, beat_clean.progress)
+
+
+@tool("kb_clean_apply", "Otomatik temizlik (yıkıcı değil; ham dosya değişmez, temiz kopya üretilir ve kliplere bağlanır): "
+      "gürültü azaltma, nefes kısma (silmez; mode=remove ile siler), ağız sesi/tık giderme. Boş bırakılan ayarlar "
+      "analiz önerisinden gelir. Uzun sürebilir.", {
+          "track": TRACK, "clip_id": CLIP,
+          "noise": {"type": "boolean"}, "noise_strength": {"type": "number", "description": "0-100"},
+          "breath": {"type": "string", "enum": ["reduce", "remove", "off"]},
+          "breath_db": {"type": "number", "description": "Nefes kısma (dB, -18..-6)"},
+          "click": {"type": "boolean"}, "click_strength": {"type": "number", "description": "0-100"},
+          "wait": WAIT, "pid": PID})
+def kb_clean_apply(track: str = "vocal1", clip_id: str = "", noise: bool | None = None, noise_strength: float | None = None,
+                   breath: str = "", breath_db: float | None = None, click: bool | None = None,
+                   click_strength: float | None = None, wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_clean
+    pr0 = load(pid)
+    tr0, clips = _clean_targets(pr0, track, clip_id)
+    paths = list(dict.fromkeys(str(c["path"]) for c in clips))
+    if not paths:
+        raise ToolError(f"{tr0.get('name')} kanalında temizlenecek klip yok.")
+    tid, ids = tr0["id"], [c["id"] for c in clips]
+
+    def run():
+        results: dict[str, dict[str, Any]] = {}
+        infos = []
+        for p in paths:
+            a = beat_clean.analyze(p)
+            if not a.get("ok"):
+                continue
+            s = {"noise": {"on": a["noise"]["suggest"]["on"] if noise is None else bool(noise),
+                           "strength": a["noise"]["suggest"]["strength"] if noise_strength is None else float(noise_strength),
+                           "method": "auto"},
+                 "breath": {"on": bool(a["breath"]["regions"]) if not breath else breath != "off",
+                            "mode": "remove" if breath == "remove" else "reduce",
+                            "db": -10.0 if breath_db is None else float(breath_db), "regions": a["breath"]["regions"]},
+                 "click": {"on": a["click"]["count"] > 0 if click is None else bool(click),
+                           "strength": 50.0 if click_strength is None else float(click_strength)}}
+            r = beat_clean.apply(p, s)
+            if r.get("ok"):
+                results[p] = beat_clean.clip_clean_field(p, r.get("settings") or s, r)
+                infos.append({"file": os.path.basename(p), **(r.get("info") or {"cached": True})})
+            elif r.get("error") == "nothing_selected":
+                infos.append({"file": os.path.basename(p), "note": "temizlik gerekmedi / seçili işlem yok"})
+            else:
+                infos.append({"file": os.path.basename(p), "error": _err_text(r.get("error"))})
+        if not results:
+            return {"ok": True, "applied": 0, "sources": infos, "summary": "Temizlik uygulanmadı: " +
+                    "; ".join(i.get("note") or i.get("error") or "" for i in infos)}
+
+        def fn(pr):
+            tr = _track(pr, tid)
+            n = 0
+            for c in tr.get("clips") or []:
+                if c["id"] in ids and str(c.get("path")) in results:
+                    c["clean"] = copy.deepcopy(results[str(c["path"])])
+                    n += 1
+            return n
+        _, n = mutate(pr0["id"], f"Claude: temizlik uygulandı ({len(results)} kaynak)", fn)
+        br = sum(int(i.get("breaths") or 0) for i in infos)
+        ck = sum(int(i.get("clicks") or 0) for i in infos)
+        return {"ok": True, "applied": n, "sources": infos,
+                "summary": f"Temizlik {n} klibe bağlandı · {br} nefes kısıldı · {ck} tık giderildi."}
+    return start_job("clean", run, wait, beat_clean.progress)
+
+
+@tool("kb_clean_remove", "Temizliği kaldırır (klipler ham kayda döner; temiz dosya silinmez).", {"track": TRACK, "clip_id": CLIP, "pid": PID})
+def kb_clean_remove(track: str = "vocal1", clip_id: str = "", pid: str = "") -> dict:
+    def fn(pr):
+        tr, clips = _clean_targets(pr, track, clip_id)
+        n = 0
+        for c in clips:
+            if c.pop("clean", None) is not None:
+                n += 1
+        return n
+    _, n = mutate(pid, "Temizlik kaldırıldı", fn)
+    return {"ok": True, "clips": n, "summary": f"{n} klip ham kayda döndü."}
+
+
+@tool("kb_vocal_space", "Beat'te vokale yer aç: vokal varken beat'in vokal bandını (band) ya da tamamını (wide) dinamik kısar.", {
+    "track": {"type": "string", "description": "Beat kanalı (varsayılan 'beat')"}, "on": B_,
+    "mode": {"type": "string", "enum": ["band", "wide"]},
+    "center_hz": {"type": "number", "description": "Bant merkezi (Hz, 300-8000; varsayılan 2000)"},
+    "width_oct": {"type": "number", "description": "Genişlik (oktav, 0.5-4)"},
+    "depth_db": {"type": "number", "description": "En fazla kısma (dB; band 0-6, wide 0-3)"}, "pid": PID})
+def kb_vocal_space(track: str = "beat", on: bool = True, mode: str = "", center_hz: float | None = None,
+                   width_oct: float | None = None, depth_db: float | None = None, pid: str = "") -> dict:
+    from app.core import beat_mixbus
+
+    def fn(pr):
+        tr = _track(pr, track, "beat")
+        if tr.get("role") == "vocal":
+            raise ToolError("Vokale yer açma beat (vokal olmayan) kanalda çalışır.")
+        m = dict(beat_mixbus.normalize_make_room(tr.get("make_room")))
+        m["on"] = bool(on)
+        for k, v in (("mode", mode or None), ("center_hz", center_hz), ("width_oct", width_oct), ("depth_db", depth_db)):
+            if v is not None:
+                m[k] = v
+        tr["make_room"] = beat_mixbus.normalize_make_room(m)
+        return tr.get("name"), tr["make_room"]
+    _, (nm, m) = mutate(pid, "Claude: vokale yer açıldı" if on else "Vokale yer açma kapandı", fn)
+    return {"ok": True, "track": nm, "settings": m,
+            "summary": f"{nm}: vokale yer aç {'açık' if m['on'] else 'kapalı'} ({m['mode']}, {m['center_hz']:.0f} Hz, en fazla {m['depth_db']:.1f} dB)."}
+
+
+@tool("kb_automation_set", "Kanal ses/pan otomasyonu. points = [[sn, değer], ...] (ses: kanal sürgüsüne eklenen dB -40..+12; "
+      "pan -1..1, pan noktası varsa pan düğmesinin yerine geçer). mode: replace (şeridi yaz), add (noktaları ekle), clear (sil).", {
+          "track": TRACK, "param": {"type": "string", "enum": ["volume", "pan"]},
+          "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}},
+          "mode": {"type": "string", "enum": ["replace", "add", "clear"]}, "pid": PID}, ["track", "param"])
+def kb_automation_set(track: str, param: str, points: list[list[float]] | None = None, mode: str = "replace", pid: str = "") -> dict:
+    from app.core import beat_mixbus
+    if param not in ("volume", "pan"):
+        raise ToolError("param 'volume' ya da 'pan' olmalı.")
+
+    def fn(pr):
+        tr = _track(pr, track)
+        a = beat_mixbus.normalize_automation(tr.get("automation"))
+        if mode == "clear":
+            a[param] = []
+        elif mode == "add":
+            a[param] = (a[param] or []) + [list(p) for p in points or []]
+        else:
+            a[param] = [list(p) for p in points or []]
+        a = beat_mixbus.normalize_automation(a)
+        tr["automation"] = a
+        return tr.get("name"), a[param]
+    _, (nm, pts) = mutate(pid, f"Otomasyon ({param})", fn)
+    return {"ok": True, "track": nm, "param": param, "points": pts[:50], "count": len(pts),
+            "summary": f"{nm} {param} otomasyonu: {len(pts)} nokta."}
+
+
+@tool("kb_bus_set", "Bus (reverb / delay) ses (dB), mute; fx verilirse bus zinciri yeniden kurulur.", {
+    "bus": {"type": "string", "description": "'reverb' ya da 'delay'"}, "volume_db": N_, "mute": B_,
+    "fx": {"type": "array", "items": FX_T}, "pid": PID}, ["bus"])
+def kb_bus_set(bus: str, volume_db: float | None = None, mute: bool | None = None, fx: list[dict[str, Any]] | None = None,
+               pid: str = "") -> dict:
+    chain = [_make_fx(f) for f in fx] if fx is not None else None
+
+    def fn(pr):
+        b, _, nm = _fx_owner(pr, "", "", bus)
+        if volume_db is not None:
+            b["volume_db"] = max(-60.0, min(12.0, float(volume_db)))
+        if mute is not None:
+            b["mute"] = bool(mute)
+        if chain is not None:
+            b["fx"] = chain
+        pr.pop("buses_auto", None)
+        return dict(b)
+    _, b = mutate(pid, f"Bus {bus}", fn)
+    return {"ok": True, "bus": b["id"], "volume_db": b["volume_db"], "mute": b["mute"], "fx": _fx_brief(b["fx"]),
+            "summary": f"Bus {b['name']}: {b['volume_db']:+.1f} dB{' (mute)' if b['mute'] else ''}, {_fx_brief(b['fx'])}."}
+
+
+@tool("kb_reference_set", "Referans parçayı ayarlar (A/B için). match_level=true: miksle aynı algılanan seviyeye eşitler.", {
+    "path": {"type": "string", "description": "Referans ses dosyası (boş = referansı kaldır)"},
+    "start": {"type": "number", "description": "Referansta başlangıç (sn)"}, "gain_db": N_,
+    "match_level": B_, "wait": WAIT, "pid": PID})
+def kb_reference_set(path: str = "", start: float = 0.0, gain_db: float | None = None, match_level: bool = True,
+                     wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_reference
+    p = _audio_path(path) if path else ""
+    pid_ = cur_pid(pid)
+
+    def run():
+        g = float(gain_db or 0.0)
+        res: dict[str, Any] = {}
+        if p and match_level and gain_db is None:
+            res = beat_reference.analyze(pid_, p, float(start or 0.0))
+            if res.get("ok") and (res.get("match") or {}).get("ok"):
+                g = float(res["match"]["gain_db"])
+
+        def fn(pr):
+            pr["reference"] = {"path": p, "gain_db": g, "start": float(start or 0.0)} if p else {"path": "", "gain_db": 0.0, "start": 0.0}
+            pr["reference_path"] = p
+        mutate(pid_, "Referans ayarlandı" if p else "Referans kaldırıldı", fn)
+        out = {"ok": True, "path": p, "gain_db": g, "summary": (f"Referans: {os.path.basename(p)} ({g:+.1f} dB)" if p else "Referans kaldırıldı.")}
+        if res.get("ok"):
+            out.update(ref_lufs=res.get("ref_lufs"), mix_lufs=res.get("mix_lufs"), notes=[n["text"] for n in res.get("notes") or []])
+        return out
+    return start_job("reference", run, wait)
+
+
+@tool("kb_reference_compare", "Miksi referansla karşılaştırır: entegre LUFS farkı + 5 bant ton farkları (Türkçe maddeler).", {"wait": WAIT, "pid": PID})
+def kb_reference_compare(wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_reference
+    pr = load(pid)
+    ref = pr.get("reference") if isinstance(pr.get("reference"), dict) else {}
+    if not ref.get("path"):
+        raise ToolError("Referans yok: önce kb_reference_set.")
+
+    def run():
+        r = beat_reference.analyze(pr["id"], str(ref["path"]), float(ref.get("start") or 0.0))
+        if not r.get("ok"):
+            raise ToolError(_err_text(r.get("error")))
+        notes = [n["text"] for n in r.get("notes") or []]
+        return {"ok": True, "ref_lufs": r.get("ref_lufs"), "mix_lufs": r.get("mix_lufs"), "level": (r.get("match") or {}).get("text"),
+                "ref_bands": r.get("ref_bands"), "mix_bands": r.get("mix_bands"), "notes": notes,
+                "summary": " ".join([(r.get("match") or {}).get("text") or ""] + notes)}
+    return start_job("refcmp", run, wait)
+
+
+# ================================================================ ASISTAN / ANALIZ
+def _section(pr: dict[str, Any], section: str) -> dict[str, Any]:
+    secs = pr.get("sections") or []
+    key = str(section or "").strip()
+    s = next((x for x in secs if x.get("id") == key), None) or \
+        next((x for x in secs if str(x.get("name") or "").lower() == key.lower()), None)
+    if s is None:
+        raise ToolError(f"Bölüm bulunamadı: {key}. Bölümler: " + ", ".join(f"{x.get('name')} ({x.get('id')})" for x in secs))
+    return s
+
+
+@tool("kb_sections_analyze", "Beat'i analiz eder: BPM, ton, bölüm haritası (Intro/Verse/Nakarat/Köprü/Outro tahmini). "
+      "apply=true (varsayılan) sonucu projeye yazar.", {"apply": B_, "wait": WAIT, "pid": PID})
+def kb_sections_analyze(apply: bool = True, wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_sections
+    pid_ = cur_pid(pid)
+
+    def run():
+        r = beat_sections.analyze_project(pid_)
+        if not r.get("ok"):
+            raise ToolError("Analiz olmadı: " + _err_text(r.get("error")))
+        secs = [{"id": x["id"], "name": x["name"], "start": x["start"], "end": x["end"]} for x in r.get("sections") or []]
+        if apply:
+            def fn(pr):
+                if r.get("bpm", 0) > 0:
+                    pr["bpm"] = r["bpm"]
+                if r.get("key"):
+                    pr["key"] = r["key"]
+                pr["sections"] = secs
+            mutate(pid_, f"Claude: analiz — {len(secs)} bölüm", fn)
+        return {"ok": True, "applied": bool(apply), "bpm": r.get("bpm"), "key": r.get("key"), "camelot": r.get("camelot"),
+                "engine": r.get("engine"), "sections": [{"id": s["id"], "name": s["name"], "start": _r(s["start"], 2),
+                                                         "end": _r(s["end"], 2)} for s in secs],
+                "summary": f"{r.get('bpm') or '?'} BPM · {r.get('key') or 'ton ?'} · {len(secs)} bölüm (tahmini; "
+                           "kb_section_rename ile düzelt)."}
+    return start_job("sections", run, wait, beat_sections.get_progress)
+
+
+@tool("kb_section_rename", "Bölümü yeniden adlandırır (ör. Verse 1, Nakarat, Köprü).", {
+    "section": {"type": "string", "description": "Bölüm kimliği ya da adı"}, "name": S_, "pid": PID}, ["section", "name"])
+def kb_section_rename(section: str, name: str, pid: str = "") -> dict:
+    from app.core import beat_sections
+
+    def fn(pr):
+        s = _section(pr, section)
+        pr["sections"] = beat_sections.rename_section(pr["sections"], s["id"], name)
+        return s["id"]
+    _, sid = mutate(pid, f"Bölüm adı: {name}", fn)
+    return {"ok": True, "section_id": sid, "summary": f"Bölüm → {name}."}
+
+
+@tool("kb_section_split", "Bölümü t anına en yakın bar sınırından ikiye böler.", {
+    "section": S_, "t": {"type": "number", "description": "sn"}, "pid": PID}, ["section", "t"])
+def kb_section_split(section: str, t: float, pid: str = "") -> dict:
+    from app.core import beat_sections
+
+    def fn(pr):
+        s = _section(pr, section)
+        r = beat_sections.split_section(pr["sections"], s["id"], float(t), float(pr.get("bpm") or 120.0))
+        if not r["ok"]:
+            raise ToolError("Bölünemedi: t bölümün içinde (bar sınırında) olmalı.")
+        pr["sections"] = r["sections"]
+        return r
+    _, r = mutate(pid, "Bölüm bölündü", fn)
+    return {"ok": True, "new_section_id": r["new_id"], "at": r["at"], "summary": f"Bölündü ({r['at']} sn)."}
+
+
+@tool("kb_section_merge", "Bölümü bir öncekine katar.", {"section": S_, "pid": PID}, ["section"])
+def kb_section_merge(section: str, pid: str = "") -> dict:
+    from app.core import beat_sections
+
+    def fn(pr):
+        s = _section(pr, section)
+        r = beat_sections.merge_section_prev(pr["sections"], s["id"])
+        if not r["ok"]:
+            raise ToolError("İlk bölümün öncesi yok." if r.get("error") == "first_section" else "Bölüm bulunamadı.")
+        pr["sections"] = r["sections"]
+        return r["kept_id"]
+    _, kid = mutate(pid, "Bölüm birleştirildi", fn)
+    return {"ok": True, "kept_id": kid, "summary": "Birleştirildi."}
+
+
+@tool("kb_lyrics_set", "Söz metnini projeye yazar. METNİ DEĞİŞTİRMEZ: verilen metin harfiyen kaydedilir ([Nakarat] gibi "
+      "başlıklar bölüme bağlanır). bars_per_line verilirse satır başına bar.", {
+          "text": {"type": "string", "description": "Kullanıcının sözleri (olduğu gibi)"},
+          "bars_per_line": {"type": "number", "description": "Satır başına bar (varsayılan 1)"}, "pid": PID}, ["text"])
+def kb_lyrics_set(text: str, bars_per_line: float | None = None, pid: str = "") -> dict:
+    from app.core import beat_lyrics
+    raw = text if isinstance(text, str) else str(text)
+
+    def fn(pr):
+        pr["lyrics"] = raw
+        lt = pr.setdefault("lyric_times", {"bars_per_line": 1, "anchors": []})
+        if bars_per_line is not None and float(bars_per_line) > 0:
+            lt["bars_per_line"] = float(bars_per_line)
+    pr, _ = mutate(pid, "Claude: sözler güncellendi", fn)
+    p = beat_lyrics.parse_lyrics(pr.get("lyrics") or "")
+    sung = [x for x in p["lines"] if x["kind"] == "line"]
+    return {"ok": True, "lines": len(sung), "blocks": len(p["blocks"]), "chars": len(raw),
+            "summary": f"Sözler kaydedildi ({len(sung)} satır, metin değiştirilmedi)."}
+
+
+@tool("kb_lyrics_analyze", "Söz analizi: satır başına hece, kafiye grupları, BPM'e göre bar süresi (metni değiştirmez).", {
+    "text": {"type": "string", "description": "Boş = projedeki sözler"}, "pid": PID})
+def kb_lyrics_analyze(text: str = "", pid: str = "") -> dict:
+    try:
+        pr = load(pid)
+    except ToolError:
+        if not text:
+            raise
+        pr = {}
+    t = text or str(pr.get("lyrics") or "")
+    bpm = float(pr.get("bpm") or 0.0)
+    r = _bs().analyze_lyrics_bars(t, bpm)
+    lines = [x for x in r["lines"] if x["kind"] == "line"]
+    syl = [x["syllables"] for x in lines]
+    return {"ok": True, "total_lines": r["total_lines"], "total_syllables": r["total_syllables"],
+            "rhyme_groups": r["rhyme_groups"], "bar_seconds": round(240.0 / bpm, 3) if bpm else None,
+            "lines": [{"n": x["n"], "text": x["text"], "syllables": x["syllables"], "rhyme": x["rhyme_group"]} for x in lines[:120]],
+            "summary": (f"{r['total_lines']} satır, ort. {sum(syl) / len(syl):.1f} hece/satır, {r['rhyme_groups']} kafiye grubu."
+                        if syl else "Söz yok.")}
+
+
+@tool("kb_lyrics_start", "Sözlerin başlangıç işareti (sn). from_vocal=true: vokal kanalındaki ilk sesli an (yoksa ilk Verse). clear=true: kaldır.", {
+    "t": {"type": "number", "description": "sn"}, "from_vocal": B_, "clear": B_, "pid": PID})
+def kb_lyrics_start(t: float | None = None, from_vocal: bool = False, clear: bool = False, pid: str = "") -> dict:
+    from app.core import beat_lyrics, beat_sections
+    pr0 = load(pid)
+    src = "elle"
+    if clear:
+        val = None
+    elif from_vocal:
+        r = beat_sections.find_lyric_start(pr0)
+        if not r.get("ok"):
+            raise ToolError("Bulunamadı: " + _err_text(r.get("error")))
+        val, src = float(r["start"]), ("vokalden" if r.get("source") == "vocal" else "ilk Verse'ten")
+    elif t is not None:
+        val = beat_lyrics.lyric_start(t)
+        if val is None:
+            raise ToolError("t >= 0 olmalı.")
+    else:
+        raise ToolError("t, from_vocal ya da clear ver.")
+
+    def fn(pr):
+        lt = pr.setdefault("lyric_times", {"bars_per_line": 1, "anchors": []})
+        if val is None:
+            lt.pop("start", None)
+        else:
+            lt["start"] = beat_lyrics.lyric_start(val)
+    mutate(pr0["id"], "Söz başlangıcı" if val is not None else "Söz başlangıcı kaldırıldı", fn)
+    return {"ok": True, "start": val, "source": src,
+            "summary": "Söz başlangıç işareti kaldırıldı." if val is None else f"Sözler {_r(val, 2)} sn'de başlıyor ({src})."}
+
+
+def _settings():
+    from app.core.settings import Settings
+    return Settings()
+
+
+@tool("kb_latency_get", "Kayıt gecikmesi: genel ayar, proje değeri, etkin değer ve kaynağı (ms).", {"pid": PID})
+def kb_latency_get(pid: str = "") -> dict:
+    bs = _bs()
+    try:
+        g = float(_settings().get("beat_latency_ms", 0.0) or 0.0)
+    except Exception:
+        g = 0.0
+    bs.set_global_latency_getter(lambda: g)
+    pr = load(pid)
+    eff = bs.effective_latency(pr)
+    return {"ok": True, "global_ms": g, "project_ms": float(pr.get("latency_ms") or 0.0), "effective_ms": eff["ms"],
+            "source": eff["source"], "summary": f"Etkin gecikme {eff['ms']} ms ({'proje' if eff['source'] == 'project' else 'genel ayar'})."}
+
+
+@tool("kb_latency_set", "Kayıt gecikmesini ayarlar (ms, -500..500; pozitif = kayıt o kadar erkene kaydırılır). scope: project "
+      "(bu proje) ya da global (Kami ayarı; Kami açıksa Ayarlar'dan da doğrula).", {
+          "ms": N_, "scope": {"type": "string", "enum": ["project", "global"]}, "pid": PID}, ["ms"])
+def kb_latency_set(ms: float, scope: str = "project", pid: str = "") -> dict:
+    v = max(-500.0, min(500.0, float(ms)))
+    if scope == "global":
+        st = _settings()
+        st.set("beat_latency_ms", v)
+        return {"ok": True, "global_ms": st.get("beat_latency_ms"), "summary": f"Genel gecikme {v:.1f} ms (yeni kayıtlara uygulanır)."}
+
+    def fn(pr):
+        pr["latency_ms"] = v
+    mutate(pid, f"Proje gecikmesi {v:.1f} ms", fn)
+    return {"ok": True, "project_ms": v, "summary": f"Proje gecikmesi {v:.1f} ms (0 = genel ayar kullanılır)."}
+
+
+# ================================================================ "DINLEME" (sayisal geri bildirim)
+@tool("kb_analyze_mix", "Miksi 'dinler' (sayılarla): master ve kanallar için entegre LUFS, kısa dönem tepe, gerçek tepe/"
+      "clipping, RMS, 5 bant ton dengesi, stereo genişlik/korelasyon; bölüm bölüm LUFS, vokal/beat oranı (dB), 1-4 kHz "
+      "maskeleme, vokal gürültü tabanı + 2-5 maddelik Türkçe yorum. Değişiklikten sonra tekrar çağırıp karşılaştır.", {
+          "tracks": {"type": "boolean", "description": "Kanal kanal ölçüm de (varsayılan true)"}, "wait": WAIT, "pid": PID})
+def kb_analyze_mix(tracks: bool = True, wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_analysis
+    pr = load(pid)
+
+    def run():
+        r = beat_analysis.analyze_mix(pr, bool(tracks))
+        if not r.get("ok"):
+            raise ToolError(_err_text(r.get("error")))
+        r["summary"] = " ".join(r.get("comments") or [])
+        return r
+    return start_job("analyze", run, wait)
+
+
+@tool("kb_analyze_track", "Tek kanalı ölçer (post-fader varsayılan): LUFS, tepe, clipping, gürültü tabanı, bantlar, stereo, bölüm bölüm seviye + yorum.", {
+    "track": TRACK, "post_fader": B_, "wait": WAIT, "pid": PID}, ["track"])
+def kb_analyze_track(track: str, post_fader: bool = True, wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_analysis
+    pr = load(pid)
+    tid = _track(pr, track)["id"]
+
+    def run():
+        r = beat_analysis.analyze_track(pr, tid, bool(post_fader))
+        if not r.get("ok"):
+            raise ToolError(_err_text(r.get("error")))
+        r["summary"] = " ".join(r.get("comments") or [])
+        return r
+    return start_job("analyze_track", run, wait)
+
+
+@tool("kb_compare_takes", "Destedeki take'leri karşılaştırır: seviye, gürültü tabanı, SNR, clipping, hece başlangıçlarının beat "
+      "ızgarasından (1/16) sapması (ms) ve take'ler arası tutarlılık -> puan + en iyi take. stack_id ya da destedeki bir clip_id ver.", {
+          "track": TRACK, "stack_id": S_, "clip_id": CLIP, "wait": WAIT, "pid": PID})
+def kb_compare_takes(track: str = "", stack_id: str = "", clip_id: str = "", wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_analysis
+    pr = load(pid)
+    if clip_id:
+        tr, c = _clip(pr, clip_id)
+        if not c.get("stack_id"):
+            raise ToolError("Bu klip bir destede değil.")
+        stack_id = c["stack_id"]
+    elif stack_id:
+        tr = next((t for t in pr.get("tracks") or [] if any(c.get("stack_id") == stack_id for c in t.get("clips") or [])), None)
+        if tr is None:
+            raise ToolError(f"Deste bulunamadı: {stack_id}")
+    else:
+        tr = _track(pr, track, "vocal1")
+        sids = [c["stack_id"] for c in tr.get("clips") or [] if c.get("stack_id")]
+        if not sids:
+            raise ToolError(f"{tr.get('name')} kanalında deste yok (kb_stack_list).")
+        stack_id = sids[-1]
+
+    def run():
+        r = beat_analysis.compare_takes(pr, tr["id"], stack_id)
+        if not r.get("ok"):
+            raise ToolError(_err_text(r.get("error")))
+        r["summary"] = " ".join(r.get("comments") or [])
+        return r
+    return start_job("takes", run, wait)
+
+
+# ================================================================ CIKTI
+def _preview_dir() -> Path:
+    d = _bs().recordings_dir() / "_mcp_preview"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+@tool("kb_preview", "Bölgeyi efektleriyle render edip kısa dosya yapar (master ya da tek kanal) — kullanıcıya 'şunu dinle' "
+      "diyebilmek için yol döner. En fazla 120 sn.", {
+          "start": {"type": "number", "description": "sn (varsayılan 0)"}, "dur": {"type": "number", "description": "sn (varsayılan 20)"},
+          "track": {"type": "string", "description": "Boş = tüm miks"}, "format": {"type": "string", "enum": ["wav", "mp3"]},
+          "wait": WAIT, "pid": PID})
+def kb_preview(start: float = 0.0, dur: float = 20.0, track: str = "", format: str = "wav", wait: float = JOB_WAIT,
+               pid: str = "") -> dict:
+    import numpy as np
+    from app.core import beat_mixbus
+    pr = load(pid)
+    t0 = max(0.0, float(start or 0.0))
+    d = max(0.5, min(120.0, float(dur or 20.0)))
+    tr = _track(pr, track) if track else None
+    sr = 48000
+
+    def run():
+        info: dict[str, Any] = {}
+        if tr is None:
+            mix = _bs().mix_array(pr, sr, info)
+            if mix is None:
+                raise ToolError("Miks boş.")
+            seg = mix[int(t0 * sr): int((t0 + d) * sr)]
+        else:
+            data = _bs().render_track_audio(tr, sr, {}, t0, t0 + d, info=info)
+            seg = beat_mixbus.apply_fader(data, tr, sr, int(t0 * sr)) if len(data) else data
+        if not len(seg):
+            raise ToolError("Bu aralıkta ses yok.")
+        seg = np.asarray(seg, dtype="float32")
+        pk = float(np.max(np.abs(seg)))
+        if pk > 0.999:
+            seg = seg * (0.98 / pk)
+        name = f"{pr['id']}_{'master' if tr is None else tr['id']}_{int(t0 * 1000)}_{int(d * 1000)}_{uuid.uuid4().hex[:4]}"
+        out = _preview_dir() / f"{name}.{'mp3' if format == 'mp3' else 'wav'}"
+        _bs()._write_wav_np(str(out), seg, sr)
+        old = sorted(_preview_dir().glob("*.*"), key=lambda p: p.stat().st_mtime)
+        for f in old[:-12]:
+            f.unlink(missing_ok=True)
+        return {"ok": True, "path": str(out), "start": t0, "dur": round(len(seg) / sr, 2),
+                "target": "master" if tr is None else tr.get("name"), "fx_skipped": sorted(set(info.get("skipped") or [])),
+                "summary": f"Önizleme hazır: {out}"}
+    return start_job("preview", run, wait)
+
+
+@tool("kb_bounce", "Final miks dosyası (tüm efektler, bus'lar, otomasyon; hedef LUFS + -1 dBTP limiter). Lisans uyarılarını "
+      "(raftan beat: ticari kullanım/kredi) döner.", {
+          "target_lufs": {"type": "number", "description": "Varsayılan -14 (yayın)"},
+          "path": {"type": "string", "description": "Çıktı yolu (.wav/.mp3; boş = Kami kayıt klasörü)"}, "wait": WAIT, "pid": PID})
+def kb_bounce(target_lufs: float = -14.0, path: str = "", wait: float = JOB_WAIT, pid: str = "") -> dict:
+    pid_ = cur_pid(pid)
+    out = ""
+    if path:
+        out = os.path.abspath(os.path.expanduser(str(path).strip().strip('"')))
+        if not out.lower().endswith((".wav", ".mp3", ".flac")):
+            raise ToolError("Çıktı .wav, .mp3 ya da .flac olmalı.")
+        if not os.path.isdir(os.path.dirname(out)):
+            raise ToolError(f"Klasör yok: {os.path.dirname(out)}")
+    tl = max(-30.0, min(-6.0, float(target_lufs if target_lufs is not None else -14.0)))
+
+    def run():
+        holder: dict[str, Any] = {}
+
+        def core(p_):
+            r = _bs().bounce(p_, out_path=out, target_lufs=tl)
+            holder.update(r)
+            return r
+        mutate_core(pid_, "Claude: bounce alındı", core)
+        r = holder
+        warn = [w.get("message") or str(w) for w in r.get("release_warnings") or [] if w.get("level") != "info"]
+        return {"ok": True, "path": r.get("path"), "lufs": r.get("lufs"), "peak_db": r.get("peak_db"), "duration": r.get("duration"),
+                "fx_skipped": r.get("fx_skipped") or [], "release_warnings": r.get("release_warnings") or [],
+                "summary": f"Bounce: {r.get('path')} ({r.get('lufs')} LUFS, tepe {r.get('peak_db')} dBTP)"
+                           + (". Uyarı: " + "; ".join(warn) if warn else ".")}
+    return start_job("bounce", run, wait)
+
+
+# ================================================================ GERI AL
+@tool("kb_history", "Claude'un bu projede yaptığı son değişiklikler (geri alınabilir olanlar).", {"limit": {"type": "integer"}, "pid": PID})
+def kb_history(limit: int = 15, pid: str = "") -> dict:
+    pid_ = cur_pid(pid)
+    d = _sync().read_mcp_log(_pdir(), pid_)
+    ents = list(reversed(d.get("entries") or []))[: max(1, int(limit or 15))]
+    return {"ok": True, "entries": [{"id": e["id"], "label": e["label"], "undone": e.get("undone", False), "kind": e.get("kind"),
+                                     "rev": e.get("rev_after"), "when": time.strftime("%H:%M:%S", time.localtime(e.get("t", 0)))}
+                                    for e in ents]}
+
+
+@tool("kb_undo", "Claude'un son değişikliğini (steps kadar) geri alır: proje o değişiklikten önceki hale döner. Arayüzde "
+      "sonradan elle değişiklik yapıldıysa onlar da gider; bu durumda force=true istenir.", {
+          "steps": {"type": "integer", "description": "Kaç değişiklik (varsayılan 1)"}, "force": B_, "pid": PID})
+def kb_undo(steps: int = 1, force: bool = False, pid: str = "") -> dict:
+    S = _sync()
+    pid_ = cur_pid(pid)
+    d = S.read_mcp_log(_pdir(), pid_)
+    live = [e for e in d.get("entries") or [] if not e.get("undone") and e.get("kind") != "undo"]
+    if not live:
+        raise ToolError("Geri alınacak Claude değişikliği yok.")
+    n = max(1, min(int(steps or 1), len(live)))
+    target = live[-n:]
+    cur = load(pid_)
+    if S.rev_of(cur) != int(target[-1].get("rev_after") or 0) and not force:
+        raise ToolError("Son Claude değişikliğinden sonra projede başka değişiklik var (arayüz). Geri alırsam onlar da "
+                        "gider; emin olursan force=true ile tekrar çağır.")
+    pre = S.read_pre_snapshot(_pdir(), pid_, target[0]["pre"])
+    if pre is None:
+        raise ToolError("Anlık görüntü bulunamadı (çok eski).")
+    _busy(pid_, True, "geri al")
+    try:
+        before_name = S.write_pre_snapshot(_pdir(), pid_, cur)
+        pre["rev"] = S.rev_of(cur)          # dogrudan yazilsin (birlestirme degil)
+        res = _bs().save_project(pre)
+        if not res.get("ok"):
+            raise ToolError("Kaydedilemedi.")
+        with _LOG_LOCK:
+            d = S.read_mcp_log(_pdir(), pid_)
+            ids = {e["id"] for e in target}
+            for e in d.get("entries") or []:
+                if e["id"] in ids:
+                    e["undone"] = True
+            lbl = "Geri alındı: " + ", ".join(e["label"] for e in target)
+            d["entries"].append({"id": uuid.uuid4().hex[:8], "label": lbl, "pre": before_name, "rev_before": S.rev_of(cur),
+                                 "rev_after": int(pre["rev"]), "t": time.time(), "kind": "undo", "undone": False})
+            d["last"] = {"label": lbl, "rev": int(pre["rev"]), "t": time.time()}
+            d["busy"] = False
+            S.write_mcp_log(_pdir(), pid_, d)
+    finally:
+        _busy(pid_, False)
+    return {"ok": True, "undone": [e["label"] for e in target], "summary": "Geri alındı: " + "; ".join(e["label"] for e in target)}
+
+
+# ================================================================ protokol
+INSTRUCTIONS = (
+    "Kami Beat MCP: kullanıcının (Türkçe konuşur) vokal/beat projesini konuşarak miksler. Önce kb_summary ile projeye bak; "
+    "kimlikleri (kanal id, klip id, deste id) oradan al. Kulakla duyamazsın: değişiklikten önce ve sonra kb_analyze_mix / "
+    "kb_analyze_track / kb_compare_takes ile sayısal ölç ve yorumla; kullanıcıya dinlemesi için kb_preview yolu ver. "
+    "Sözleri (kb_lyrics_set) asla değiştirme, olduğu gibi yaz. Her değişiklik Kami Beat penceresine 1 sn içinde yansır ve "
+    "kb_undo ile geri alınır. Uzun işlerde job_id gelirse kb_job_status ile sor. Süreler saniye, seviyeler dB, pan -1..1.")
+
+
+def _io():
+    """Pencereli (PyInstaller) Kami.exe'de sys.stdin/stdout None olur: devralinan boru tutamaclarini ac."""
+    if sys.stdin is not None and sys.stdout is not None:
+        return sys.stdin.buffer, sys.stdout.buffer
+    import ctypes
+    import msvcrt
+    k = ctypes.windll.kernel32
+    fi = msvcrt.open_osfhandle(k.GetStdHandle(-10), os.O_RDONLY)
+    fo = msvcrt.open_osfhandle(k.GetStdHandle(-11), 0)
+    return os.fdopen(fi, "rb", buffering=0), os.fdopen(fo, "wb", buffering=0)
+
+
+def call_tool(name: str, args: dict[str, Any] | None) -> dict[str, Any]:
+    """Araci calistirir; MCP 'content' sonucunu dondurur (hata -> isError)."""
+    t = TOOLS.get(name)
+    if not t:
+        return {"isError": True, "content": [{"type": "text", "text": f"Bilinmeyen araç: {name}"}]}
+    try:
+        res = t["fn"](**(args or {}))
+        return {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False, separators=(",", ":"), default=str)}]}
+    except ToolError as exc:
+        return {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
+    except TypeError as exc:
+        return {"isError": True, "content": [{"type": "text", "text": f"Parametre hatası: {exc}"}]}
+    except Exception as exc:
+        return {"isError": True, "content": [{"type": "text", "text": f"{type(exc).__name__}: {exc}"[:600]}]}
+
+
+def handle(msg: dict) -> dict | None:
+    mid, method = msg.get("id"), msg.get("method", "")
+    if mid is None:
+        return None
+    if method == "initialize":
+        return {"jsonrpc": "2.0", "id": mid, "result": {
+            "protocolVersion": (msg.get("params") or {}).get("protocolVersion") or PROTO,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "kami-beat", "version": "1.0"},
+            "instructions": INSTRUCTIONS}}
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": mid, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": mid, "result": {"tools": [t["schema"] for t in TOOLS.values()]}}
+    if method == "tools/call":
+        prm = msg.get("params") or {}
+        if prm.get("name", "") not in TOOLS:
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "bilinmeyen araç"}}
+        return {"jsonrpc": "2.0", "id": mid, "result": call_tool(prm.get("name", ""), prm.get("arguments") or {})}
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"yok: {method}"}}
+
+
+def main() -> int:
+    try:
+        from app import paths
+        paths.ensure_dirs()
+    except Exception:
+        pass
+    fin, fout = _io()
+    for raw in iter(fin.readline, b""):
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            continue
+        try:
+            out = handle(msg)
+        except Exception:
+            out = {"jsonrpc": "2.0", "id": msg.get("id"), "error": {"code": -32603, "message": traceback.format_exc()[-400:]}}
+        if out is not None:
+            fout.write((json.dumps(out, ensure_ascii=False) + "\n").encode("utf-8"))
+            fout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

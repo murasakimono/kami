@@ -1,83 +1,98 @@
-"""Kami Beat MCP / AI Miks Koprusu: dogal dil veya JSON direktifiyle vokal/beat miksleme."""
+"""Kami Beat "AI miks" cubugu (arayuz): dogal dil direktifini B1 MCP araclarina yonlendirir.
+
+Eskiden anahtar kelimeyle FX zinciri yazan kucuk bir fonksiyondu; artik ayni ifadeleri gercek cekirdek araclara
+(beat_mcp_server: kb_style_apply, kb_track_set, kb_fx_*, kb_vocal_space, kb_clean_apply) cevirir. Boylece arayuz
+cubugu da Claude'un MCP uzerinden yaptigiyla AYNI isi yapar (ayni gunluk, kb_undo ile geri alinir).
+Gercek MCP sunucusu: app/core/beat_mcp_server.py (`Kami.exe --beat-mcp`).
+"""
 from __future__ import annotations
 
 from typing import Any
 
-from app.core import beat_studio
+# (anahtar kelimeler, tarz onayari) — ilk eslesen uygulanir
+_STYLE_KEYS: list[tuple[tuple[str, ...], str]] = [
+    (("drill",), "karanlik_drill"),
+    (("hyperpop",), "hyperpop"),
+    (("phonk",), "phonk"),
+    (("boom bap", "boombap", "90"), "boom_bap"),
+    (("lofi", "lo-fi", "duygusal", "sıcak", "sicak"), "lofi"),
+    (("sinematik", "dramatik", "nf "), "sinematik"),
+    (("telefon", "radyo"), "telefon_radyo"),
+    (("diss",), "disstrack"),
+    (("hard", "rage", "sert", "agresif"), "hard"),
+    (("soft", "yumuşak", "yumusak", "r&b", "rnb"), "soft"),
+    (("trap", "melodik", "parlak"), "temiz_trap"),
+    (("hikaye", "hikâye", "storytelling", "temiz rap", "kuru", "dry", "punch"), "storytelling"),
+]
+
+
+def _has(inst: str, keys: tuple[str, ...]) -> bool:
+    return any(k in inst for k in keys)
 
 
 def apply_ai_mix_instruction(project_id: str, instruction: str, track_id: str = "vocal1") -> dict[str, Any]:
-    """Kullanici veya AI (Claude/Antigravity) direktifini kanal FX zincirine cevirip uygular."""
-    loaded = beat_studio.load_project(project_id)
-    if not loaded.get("ok"):
-        return loaded
-    proj = loaded["project"]
-    tr = next((t for t in proj.get("tracks", []) if t.get("id") == track_id), None)
-    if tr is None:
-        return {"ok": False, "error": "track_not_found"}
-
-    inst = str(instruction or "").lower()
+    """Kullanici (AI miks cubugu) direktifini MCP araclariyla uygular. Donus: {ok, actions, project}."""
+    from app.core import beat_mcp_server as M
+    try:
+        proj = M.load(project_id)
+        tr = M._track(proj, track_id, "vocal1")
+    except M.ToolError as exc:
+        return {"ok": False, "error": str(exc)}
+    pid, tid = proj["id"], tr["id"]
+    inst = " " + str(instruction or "").lower() + " "
     actions: list[str] = []
 
-    if any(k in inst for k in ("atk", "gürültü", "gurultu", "temizle", "denoise", "iphone")):
-        p = beat_studio.VOCAL_PRESETS["atk_n9_cleanup"]
-        tr["preset"] = "atk_n9_cleanup"
-        tr["denoise"] = True
-        tr["fx"] = list(p["fx"])
-        actions.append("ATK N9 / AI gürültü temizleme + HPF + De-Esser uygulandı")
-    elif any(k in inst for k in ("trap", "melodik", "parlak", "geniş", "genis")):
-        p = beat_studio.VOCAL_PRESETS["melodic_trap"]
-        tr["preset"] = "melodic_trap"
-        tr["fx"] = list(p["fx"])
-        actions.append("Melodik / Trap şablonu yüklendi")
-    elif any(k in inst for k in ("lofi", "lo-fi", "duygusal", "sıcak", "sicak")):
-        p = beat_studio.VOCAL_PRESETS["lofi_emotional"]
-        tr["preset"] = "lofi_emotional"
-        tr["fx"] = list(p["fx"])
-        actions.append("Lo-Fi / Duygusal şablonu yüklendi")
-    elif any(k in inst for k in ("temiz rap", "kuru", "dry", "punch")):
-        p = beat_studio.VOCAL_PRESETS["clean_rap"]
-        tr["preset"] = "clean_rap"
-        tr["fx"] = list(p["fx"])
-        actions.append("Temiz Rap (Dry & Punchy) şablonu yüklendi")
+    def run(fn, *a, **kw):
+        try:
+            r = fn(*a, pid=pid, **kw)
+            actions.append(str(r.get("summary") or "tamam"))
+            return r
+        except M.ToolError as exc:
+            actions.append(f"Yapılamadı: {exc}")
+            return None
 
-    fx = tr.setdefault("fx", [])
-    if any(k in inst for k in ("öne çıkar", "one cikar", "vokal ses", "vokal yükselt", "vokal art")):
-        tr["volume_db"] = round(min(6.0, float(tr.get("volume_db") or 0.0) + 2.0), 1)
-        actions.append(f"Vokal seviyesi {tr['volume_db']} dB yapıldı")
-    if any(k in inst for k in ("beat kıs", "beat kis", "altyapı kıs", "altyapi kis")):
-        for bt in proj.get("tracks", []):
-            if bt.get("role") == "beat":
-                bt["volume_db"] = round(max(-12.0, float(bt.get("volume_db") or 0.0) - 2.0), 1)
-                actions.append(f"Beat seviyesi {bt['volume_db']} dB yapıldı")
-    if "reverb" in inst and any(k in inst for k in ("azalt", "kıs", "kis", "kuru")):
-        for node in fx:
-            if node.get("type") == "reverb":
-                node["wet_level"] = max(0.03, round(float(node.get("wet_level", 0.15)) * 0.5, 2))
-        actions.append("Reverb wet seviyesi düşürüldü")
-    elif "reverb" in inst and any(k in inst for k in ("art", "ekle", "büyüt", "buyut")):
-        rev = next((n for n in fx if n.get("type") == "reverb"), None)
-        if rev:
-            rev["wet_level"] = min(0.45, round(float(rev.get("wet_level", 0.12)) + 0.1, 2))
+    if _has(inst, ("atk", "gürültü", "gurultu", "temizle", "denoise", "iphone", "nefes")):
+        run(M.kb_clean_apply, track=tid, wait=55)
+    style = next((sid for keys, sid in _STYLE_KEYS if _has(inst, keys)), "")
+    if style:
+        run(M.kb_style_apply, style, track=tid)
+    if _has(inst, ("öne çıkar", "one cikar", "vokal ses", "vokal yükselt", "vokal yukselt", "vokal art", "vokali aç", "vokali ac")):
+        run(M.kb_track_set, tid, volume_db=min(6.0, float(tr.get("volume_db") or 0.0) + 2.0))
+    if _has(inst, ("beat kıs", "beat kis", "altyapı kıs", "altyapi kis", "beati kıs", "beati kis")):
+        b = next((t for t in proj.get("tracks") or [] if t.get("role") == "beat"), None)
+        if b:
+            run(M.kb_track_set, b["id"], volume_db=max(-24.0, float(b.get("volume_db") or 0.0) - 2.0))
+    if _has(inst, ("yer aç", "yer ac", "maskel")):
+        run(M.kb_vocal_space, on=True)
+    cur = M.load(pid)
+    trc = M._track(cur, tid)
+    sends = dict(trc.get("sends") or {})
+    has_bus = bool(cur.get("buses"))
+    if "reverb" in inst and _has(inst, ("azalt", "kıs", "kis", "kuru")):
+        if has_bus and "reverb" in sends:
+            run(M.kb_track_set, tid, sends={"reverb": max(-60.0, float(sends["reverb"]) - 6.0)})
         else:
-            fx.append({"type": "reverb", "room_size": 0.45, "wet_level": 0.2, "dry_level": 0.88})
-        actions.append("Reverb artırıldı")
-    if "delay" in inst and any(k in inst for k in ("ekle", "art", "aç", "ac")):
-        if not any(n.get("type") == "delay" for n in fx):
-            fx.append({"type": "delay", "delay_seconds": 0.25, "feedback": 0.2, "mix": 0.15})
-        actions.append("Delay eklendi")
-    if "sert" in inst or "agresif" in inst or "saturasyon" in inst:
-        dist = next((n for n in fx if n.get("type") == "distortion"), None)
-        if dist:
-            dist["drive_db"] = min(10.0, float(dist.get("drive_db", 3.0)) + 2.5)
+            idx = next((i for i, f in enumerate(trc.get("fx") or []) if f.get("type") == "reverb"), None)
+            if idx is not None:
+                w = float((trc["fx"][idx]).get("wet_level", 0.15))
+                run(M.kb_fx_set_param, "wet_level", max(0.03, round(w * 0.5, 2)), index=idx, track=tid)
+    elif "reverb" in inst and _has(inst, ("art", "ekle", "büyüt", "buyut", "aç", " ac")):
+        if has_bus:
+            run(M.kb_track_set, tid, sends={"reverb": min(0.0, float(sends.get("reverb", -24.0)) + 6.0)})
         else:
-            fx.append({"type": "distortion", "drive_db": 4.5})
-        actions.append("Harmonik saturasyon artırıldı")
-
+            run(M.kb_fx_add, type="reverb", params={"room_size": 0.45, "wet_level": 0.2, "dry_level": 0.88}, track=tid)
+    if "delay" in inst and _has(inst, ("ekle", "art", "aç", " ac")):
+        if has_bus:
+            run(M.kb_track_set, tid, sends={"delay": min(0.0, float(sends.get("delay", -24.0)) + 6.0)})
+        else:
+            run(M.kb_fx_add, type="delay", params={"delay_seconds": 0.25, "feedback": 0.2, "mix": 0.15}, track=tid)
+    if _has(inst, ("saturasyon", "kirli", "distortion")) and not style:
+        idx = next((i for i, f in enumerate(trc.get("fx") or []) if f.get("type") == "distortion"), None)
+        if idx is not None:
+            run(M.kb_fx_set_param, "drive_db", min(10.0, float(trc["fx"][idx].get("drive_db", 3.0)) + 2.5), index=idx, track=tid)
+        else:
+            run(M.kb_fx_add, type="distortion", params={"drive_db": 4.5}, track=tid)
     if not actions:
-        # Varsayilan iyilestirme
-        tr["fx"] = list(beat_studio.VOCAL_PRESETS["clean_rap"]["fx"])
-        actions.append("Varsayılan Temiz Rap vokal zinciri uygulandı")
-
-    beat_studio.save_project(proj)
-    return {"ok": True, "actions": actions, "project": proj}
+        run(M.kb_style_apply, "storytelling", track=tid)     # varsayilan: net, kuru, anlasilir vokal zinciri
+    out = M.load(pid)
+    return {"ok": True, "actions": actions, "project": out}

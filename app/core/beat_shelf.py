@@ -261,12 +261,54 @@ def fetch_info(url: str) -> dict[str, Any]:
 
 
 def download_audio(url: str, engine: Any = None, on_progress: Callable[..., None] | None = None) -> str:
-    """Kami'nin medya isi (MediaJob) ile yalniz ses (mp3 320) -> beats/. Son dosya yolu."""
+    """Kami'nin medya isi (MediaJob) ile yalniz ses (mp3 320) -> beats/. Son dosya yolu.
+    B1: engine yoksa (MCP sureci: aria2 calismiyor) yt-dlp'nin kendi indiricisi + ffmpeg mp3 donusumu."""
     from app.engines import ytdlp_engine as yt
+    if engine is None:
+        return _download_audio_native(url, on_progress)
     job = yt.MediaJob(0, url, str(beats_dir()),
                       {"format": "mp3", "audio_kbps": 320, "embed": False, "sponsorblock": "off", "no_playlist": True,
                        "subs": False}, engine, on_progress=on_progress or (lambda **kw: None))
     return job.run()
+
+
+def _download_audio_native(url: str, on_progress: Callable[..., None] | None = None) -> str:
+    """aria2'siz yol (MCP): yt-dlp bestaudio -> FFmpegExtractAudio mp3 320 -> beats/."""
+    from app.engines import ytdlp_engine as yt
+    yt_dlp = yt._ytdlp()
+    cb = on_progress or (lambda **kw: None)
+    final: list[str] = []
+
+    def hook(d: dict[str, Any]) -> None:
+        if d.get("status") == "downloading":
+            cb(phase="downloading", downloaded=int(d.get("downloaded_bytes") or 0),
+               size=int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0))
+        elif d.get("status") == "finished":
+            cb(phase="processing")
+
+    def pp_hook(d: dict[str, Any]) -> None:
+        if d.get("status") == "finished" and (d.get("info_dict") or {}).get("filepath"):
+            final.append(str(d["info_dict"]["filepath"]))
+    opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "logger": yt._YdlLogger(), "socket_timeout": 30,
+            "format": "bestaudio/best", "outtmpl": str(beats_dir() / "%(title).150B.%(ext)s"),
+            "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "320"}],
+            "progress_hooks": [hook], "postprocessor_hooks": [pp_hook]}
+    ff = yt.find_ffmpeg()
+    if ff:
+        opts["ffmpeg_location"] = ff
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True) or {}
+    if final and os.path.isfile(final[-1]):
+        return final[-1]
+    for k in ("filepath", "_filename"):
+        p = str((info.get("requested_downloads") or [{}])[-1].get(k) or info.get(k) or "")
+        if p:
+            mp3 = os.path.splitext(p)[0] + ".mp3"
+            if os.path.isfile(mp3):
+                return mp3
+            if os.path.isfile(p):
+                return p
+    return ""
 
 
 def add_from_url(url: str, engine: Any = None, info_fn=None, download_fn=None, analyze: bool = True) -> dict[str, Any]:

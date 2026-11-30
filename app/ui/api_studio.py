@@ -996,36 +996,21 @@ class StudioMixin:
         return {"ok": True, "job": jid}
 
     def studio_mcp_info(self) -> dict[str, Any]:
-        """Claude baglantisi: claude_desktop_config.json'a eklenecek komut."""
-        import sys
-        from app import paths
-        if paths.FROZEN:
-            cmd = {"command": sys.executable, "args": ["--studio-mcp"]}
-        else:
-            cmd = {"command": str(Path(sys.executable)), "args": ["-m", "app.core.studio_mcp"], "cwd": str(paths.ROOT)}
-        cfg = Path(os.environ.get("APPDATA", "")) / "Claude" / "claude_desktop_config.json"
-        return {"server": cmd, "config": str(cfg), "installed": self._mcp_installed(cfg)}
-
-    def _mcp_installed(self, cfg: Path) -> bool:
-        try:
-            return "kami-studio" in (json.loads(cfg.read_text("utf-8")).get("mcpServers") or {})
-        except (OSError, ValueError):
-            return False
+        """Claude baglantisi: claude_desktop_config.json'a eklenecek komut (B1: ortak mcp_connect; MSIX yolu dahil)."""
+        from app.core import mcp_connect
+        st = mcp_connect.status()
+        frozen, exe, root = mcp_connect._runtime()
+        cmd = mcp_connect.server_entries(frozen, exe, root, ["kami-studio"])["kami-studio"]
+        return {"server": cmd, "config": st["config"], "installed": st["servers"]["kami-studio"]["registered"]}
 
     def studio_mcp_install(self) -> dict[str, Any]:
-        """Claude masaustu yapilandirmasina kami-studio sunucusunu ekler (diger sunuculara dokunmaz)."""
-        info = self.studio_mcp_info()
-        cfg = Path(info["config"])
+        """Claude masaustu yapilandirmasina kami-studio sunucusunu ekler (yedek alir, diger sunuculara dokunmaz)."""
+        from app.core import mcp_connect
         try:
-            data = json.loads(cfg.read_text("utf-8")) if cfg.is_file() else {}
-        except ValueError:
-            return {"ok": False, "error": "Yapılandırma dosyası bozuk, elle düzelt"}
-        data.setdefault("mcpServers", {})["kami-studio"] = info["server"]
-        cfg.parent.mkdir(parents=True, exist_ok=True)
-        if cfg.is_file():
-            cfg.with_suffix(".json.bak").write_text(cfg.read_text("utf-8"), "utf-8")
-        cfg.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
-        return {"ok": True, "config": str(cfg)}
+            r = mcp_connect.connect(["kami-studio"])
+        except OSError as exc:
+            return {"ok": False, "error": str(exc)[:200]}
+        return r if r.get("ok") else {"ok": False, "error": r.get("error") or "Yapılandırma dosyası bozuk, elle düzelt"}
 
 
     # =================================================================================================================

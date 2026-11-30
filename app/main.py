@@ -243,6 +243,9 @@ def main() -> int:
         except (AttributeError, OSError, ValueError):
             pass
         return 0 if rec.get("out") else 1
+    if "--beat-mcp" in sys.argv[1:]:   # Claude masaustu: Kami Beat MCP sunucusu (stdio, pencere yok) - B1
+        from app.core import beat_mcp_server
+        return beat_mcp_server.main()
     if "--picture-mcp" in sys.argv[1:]:   # Claude/Antigravity: Kami Picture Pro MCP sunucusu (stdio)
         from app.core import picture_mcp
         return picture_mcp.main()
