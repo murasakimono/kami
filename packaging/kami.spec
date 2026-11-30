@@ -21,6 +21,7 @@ hidden += ["Cryptodome.Cipher.AES", "Cryptodome.Util.Counter", "pystray._win32",
 
 datas = [(ROOT + "\\app\\ui\\web", "app\\ui\\web"),
          (ROOT + "\\app\\assets\\sfx", "app\\assets\\sfx"),
+         (ROOT + "\\app\\core\\data", "app\\core\\data"),     # B2: VST parametre referansi (vst_params_ref.json)
          # alt surec betikleri (Whisper/UVR/selftest) DUZ dosya: araclar ortaminin Python'u calistirir
          (ROOT + "\\app\\__init__.py", "toolsrc\\app"),
          (ROOT + "\\app\\tools", "toolsrc\\app\\tools")]

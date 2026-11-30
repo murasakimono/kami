@@ -6,6 +6,7 @@ dist/
 *.spec
 !packaging/kami.spec
 data/
+!app/core/data/
 bin/*.exe
 bin/*.dll
 *.log

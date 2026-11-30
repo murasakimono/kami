@@ -1,0 +1,4973 @@
+{
+"Auburn Sounds Graillon 3": {
+"bypass": {
+"value": "No",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"preset": {
+"value": "Default",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Default",
+"Pop Standard",
+"Hard Tune",
+"Voice Cleanup",
+"Simple Octaver",
+"Sub Quint",
+"Youth",
+"Graillon 2 Init",
+"C Major",
+"C Minor",
+"Harmonic Minor",
+"Tuner Doubler"
+]
+},
+"wet_mix_db": {
+"value": "-0.0",
+"range": [
+-Infinity,
+6.0,
+null
+]
+},
+"2nd_sub_oct_mix_db": {
+"value": "-inf",
+"range": [
+-Infinity,
+-0.0,
+null
+]
+},
+"2nd_sub_5th_mix_db": {
+"value": "-inf",
+"range": [
+-Infinity,
+-0.0,
+null
+]
+},
+"1st_sub_oct_mix_db": {
+"value": "-inf",
+"range": [
+-Infinity,
+-0.0,
+null
+]
+},
+"1st_sub_5th_mix_db": {
+"value": "-inf",
+"range": [
+-Infinity,
+-0.0,
+null
+]
+},
+"global_amount": {
+"value": "100",
+"range": [
+0.0,
+100.0,
+1.0
+]
+},
+"dry_mix_db": {
+"value": "-inf",
+"range": [
+-Infinity,
+6.0,
+null
+]
+},
+"low_cut": {
+"value": "20.00",
+"range": [
+20.0,
+900.0,
+null
+]
+},
+"output_gain_db": {
+"value": "-0.0",
+"range": [
+-Infinity,
+6.0,
+null
+]
+},
+"placebo": {
+"value": "no",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"reduce": {
+"value": " 0",
+"range": [
+0.0,
+100.0,
+1.0
+]
+},
+"quantize": {
+"value": " 0",
+"range": [
+0.0,
+100.0,
+1.0
+]
+},
+"ptm": {
+"value": "Freq-shift",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Bode-shift",
+"Freq-shift"
+]
+},
+"mod_octave_oct": {
+"value": "0",
+"range": [
+-1.0,
+1.0,
+1.0
+],
+"choices": [
+"-1.0",
+"0.0",
+"1.0"
+]
+},
+"deleted_param": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"pitch_shift_st": {
+"value": "0.00",
+"range": [
+-12.0,
+12.0,
+null
+]
+},
+"formant_amount": {
+"value": "100",
+"range": [
+0.0,
+100.0,
+1.0
+]
+},
+"corr_amount": {
+"value": "100",
+"range": [
+0.0,
+100.0,
+1.0
+]
+},
+"smooth": {
+"value": "5.0",
+"range": [
+1.0,
+50.0,
+null
+]
+},
+"snap_max_st": {
+"value": "8.00",
+"range": [
+0.1,
+8.0,
+null
+]
+},
+"reference_hz": {
+"value": "440",
+"range": [
+415.0,
+466.0,
+1.0
+]
+},
+"inertia": {
+"value": "20",
+"range": [
+0.0,
+100.0,
+1.0
+]
+},
+"allow_c": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"allow_c_sharp": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"allow_d": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"allow_d_sharp": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"allow_e": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"allow_f": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"allow_f_sharp": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"allow_g": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"allow_g_sharp": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"allow_a": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"allow_a_sharp": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"allow_b": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"bend_c_ct": {
+"value": "0.00",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"bend_c_sharp_ct": {
+"value": "0.00",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"bend_d_ct": {
+"value": "0.00",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"bend_d_sharp_ct": {
+"value": "0.00",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"bend_e_ct": {
+"value": "0.00",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"bend_f_ct": {
+"value": "0.00",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"bend_f_sharp_ct": {
+"value": "0.00",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"bend_g_ct": {
+"value": "0.00",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"bend_g_sharp_ct": {
+"value": "0.00",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"bend_a_ct": {
+"value": "0.00",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"bend_a_sharp_ct": {
+"value": "0.00",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"bend_b_ct": {
+"value": "0.00",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"inv_2nd_sub_octave": {
+"value": "no",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"inv_2nd_sub_quint": {
+"value": "no",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"inv_1st_sub_octave_sharp": {
+"value": "no",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"inv_1st_sub_quint": {
+"value": "no",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"pitch_lr_link": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"formant_shift_st": {
+"value": "0.00",
+"range": [
+-12.0,
+12.0,
+null
+]
+},
+"pitch_engine": {
+"value": "Graillon3",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Inner2",
+"Graillon3",
+"Graillon2"
+]
+},
+"preamp": {
+"value": "no",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"midi_in_enabled": {
+"value": "no",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"compressor": {
+"value": " 0",
+"range": [
+0.0,
+100.0,
+1.0
+]
+},
+"gate_db": {
+"value": "-60.0",
+"range": [
+-60.0,
+0.0,
+0.1
+]
+},
+"chorus": {
+"value": "no",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"doubler": {
+"value": "0.00",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"snap_min_st": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"fx_enabled": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"ptm_enabled": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"correction": {
+"value": "yes",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"formant": {
+"value": "no",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"tune_keyboard": {
+"value": "no",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+}
+},
+"TDR Nova": {
+"band_1_selected": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"band_1_active": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"band_1_gain_db": {
+"value": "0.0",
+"range": [
+-18.0,
+18.0,
+0.1
+]
+},
+"band_1_q": {
+"value": "0.40",
+"range": [
+0.1,
+6.0,
+null
+]
+},
+"band_1_frequency_hz": {
+"value": "80",
+"range": [
+10.0,
+40000.0,
+null
+]
+},
+"band_1_type": {
+"value": "Bell",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Low S",
+"Bell",
+"High S"
+]
+},
+"band_1_dyn": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Off",
+"On",
+"Sticky"
+]
+},
+"band_1_threshold_db": {
+"value": "0.0",
+"range": [
+-50.0,
+0.0,
+0.1
+]
+},
+"band_1_ratio": {
+"value": "2.0",
+"range": [
+0.5,
+Infinity,
+null
+]
+},
+"band_1_split": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"band_1_attack_ms": {
+"value": "20",
+"range": [
+0.1,
+500.0,
+null
+]
+},
+"band_1_release_ms": {
+"value": "200",
+"range": [
+10.0,
+3000.0,
+null
+]
+},
+"band_2_selected": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"band_2_active": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"band_2_gain_db": {
+"value": "0.0",
+"range": [
+-18.0,
+18.0,
+0.1
+]
+},
+"band_2_q": {
+"value": "0.60",
+"range": [
+0.1,
+6.0,
+null
+]
+},
+"band_2_frequency_hz": {
+"value": "400",
+"range": [
+10.0,
+40000.0,
+null
+]
+},
+"band_2_type": {
+"value": "Bell",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Low S",
+"Bell",
+"High S"
+]
+},
+"band_2_dyn": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Off",
+"On",
+"Sticky"
+]
+},
+"band_2_threshold_db": {
+"value": "0.0",
+"range": [
+-50.0,
+0.0,
+0.1
+]
+},
+"band_2_ratio": {
+"value": "2.0",
+"range": [
+0.5,
+Infinity,
+null
+]
+},
+"band_2_split": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"band_2_attack_ms": {
+"value": "10.0",
+"range": [
+0.1,
+500.0,
+null
+]
+},
+"band_2_release_ms": {
+"value": "180",
+"range": [
+10.0,
+3000.0,
+null
+]
+},
+"band_3_selected": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"band_3_active": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"band_3_gain_db": {
+"value": "0.0",
+"range": [
+-18.0,
+18.0,
+0.1
+]
+},
+"band_3_q": {
+"value": "0.50",
+"range": [
+0.1,
+6.0,
+null
+]
+},
+"band_3_frequency_hz": {
+"value": "2200",
+"range": [
+10.0,
+40000.0,
+null
+]
+},
+"band_3_type": {
+"value": "Bell",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Low S",
+"Bell",
+"High S"
+]
+},
+"band_3_dyn": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Off",
+"On",
+"Sticky"
+]
+},
+"band_3_threshold_db": {
+"value": "0.0",
+"range": [
+-50.0,
+0.0,
+0.1
+]
+},
+"band_3_ratio": {
+"value": "2.0",
+"range": [
+0.5,
+Infinity,
+null
+]
+},
+"band_3_split": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"band_3_attack_ms": {
+"value": "5.0",
+"range": [
+0.1,
+500.0,
+null
+]
+},
+"band_3_release_ms": {
+"value": "160",
+"range": [
+10.0,
+3000.0,
+null
+]
+},
+"band_4_selected": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"band_4_active": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"band_4_gain_db": {
+"value": "0.0",
+"range": [
+-18.0,
+18.0,
+0.1
+]
+},
+"band_4_q": {
+"value": "0.60",
+"range": [
+0.1,
+6.0,
+null
+]
+},
+"band_4_frequency_hz": {
+"value": "6000",
+"range": [
+10.0,
+40000.0,
+null
+]
+},
+"band_4_type": {
+"value": "High S",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Low S",
+"Bell",
+"High S"
+]
+},
+"band_4_dyn": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Off",
+"On",
+"Sticky"
+]
+},
+"band_4_threshold_db": {
+"value": "0.0",
+"range": [
+-50.0,
+0.0,
+0.1
+]
+},
+"band_4_ratio": {
+"value": "2.0",
+"range": [
+0.5,
+Infinity,
+null
+]
+},
+"band_4_split": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"band_4_attack_ms": {
+"value": "4.0",
+"range": [
+0.1,
+500.0,
+null
+]
+},
+"band_4_release_ms": {
+"value": "23",
+"range": [
+10.0,
+3000.0,
+null
+]
+},
+"hp_selected": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"hp_active": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"hp_frequency_hz": {
+"value": "15",
+"range": [
+10.0,
+40000.0,
+null
+]
+},
+"hp_type": {
+"value": "24dB/oct",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"6dB/oct",
+"12dB/oct",
+"24dB/oct",
+"72dB/oct"
+]
+},
+"lp_selected": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"lp_active": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"lp_frequency_hz": {
+"value": "30000",
+"range": [
+10.0,
+40000.0,
+null
+]
+},
+"lp_type": {
+"value": "24dB/oct",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"6dB/oct",
+"12dB/oct",
+"24dB/oct",
+"72dB/oct"
+]
+},
+"wide_band_gain_db": {
+"value": "0.0",
+"range": [
+-18.0,
+18.0,
+0.1
+]
+},
+"wide_band_dyn": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"wide_band_threshold_db": {
+"value": "0.0",
+"range": [
+-50.0,
+0.0,
+0.1
+]
+},
+"wide_band_ratio": {
+"value": "1.5",
+"range": [
+0.5,
+Infinity,
+null
+]
+},
+"wide_band_attack_ms": {
+"value": "8.0",
+"range": [
+0.1,
+500.0,
+null
+]
+},
+"wide_band_release_ms": {
+"value": "200",
+"range": [
+10.0,
+3000.0,
+null
+]
+},
+"master_bypass": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"dynamic_delta": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"dry_mix": {
+"value": "0.0",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"output_gain_db": {
+"value": "0.0",
+"range": [
+-20.0,
+20.0,
+0.1
+]
+},
+"eq_auto_gain": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"quality": {
+"value": "Precise-",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Eco",
+"Precise",
+"Precise-"
+]
+},
+"channels": {
+"value": "Stereo",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Mono",
+"Stereo",
+"Sum",
+"Diff",
+"Left",
+"Right",
+"Dual Mono"
+]
+},
+"analyzer_mode": {
+"value": "Analyzer: In",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Analyzer: In",
+"Analyzer: Out",
+"Analyzer: SC",
+"Analyzer: Off",
+"Display: Hidden"
+]
+},
+"display_eq_range": {
+"value": "-/+ 12 dB",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"-/+ 12 dB",
+"-/+ 24 dB"
+]
+},
+"display_fft_floor": {
+"value": "48 dB",
+"range": [
+48.0,
+96.0,
+48.0
+],
+"choices": [
+"48.0",
+"96.0"
+]
+},
+"sidechain_mode": {
+"value": "Int SC",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Int SC",
+"Ext SC",
+"Int SC (Flat)"
+]
+},
+"analyzer_speed": {
+"value": "Normal",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Fast",
+"Normal",
+"Original"
+]
+},
+"solo": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"program": {
+"value": "Default",
+"range": [
+null,
+null,
+null
+]
+}
+},
+"TDR Kotelnikov": {
+"threshold_db": {
+"value": "0.0",
+"range": [
+-50.0,
+0.0,
+0.1
+]
+},
+"peak_crest_db": {
+"value": "3.0",
+"range": [
+null,
+null,
+null
+]
+},
+"soft_knee_db": {
+"value": "1.0",
+"range": [
+0.0,
+16.0,
+0.1
+]
+},
+"ratio": {
+"value": "2.0",
+"range": [
+1.1,
+7.0,
+0.1
+]
+},
+"attack_ms": {
+"value": "6.0",
+"range": [
+0.02,
+250.0,
+null
+]
+},
+"release_peak_ms": {
+"value": "80",
+"range": [
+10.0,
+2000.0,
+null
+]
+},
+"release_rms_ms": {
+"value": "220",
+"range": [
+20.0,
+2000.0,
+null
+]
+},
+"makeup_db": {
+"value": "0.0",
+"range": [
+-60.0,
+18.0,
+null
+]
+},
+"dry_mix_db": {
+"value": "off",
+"range": [
+null,
+null,
+null
+]
+},
+"dry_wet": {
+"value": "0.0",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"dry_mix_mode": {
+"value": "Dry Mix",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Dry Mix",
+"Dry Wet"
+]
+},
+"out_gain_db": {
+"value": "0.0",
+"range": [
+-20.0,
+20.0,
+0.1
+]
+},
+"sc_hp_freq_hz": {
+"value": "100",
+"range": [
+25.0,
+500.0,
+null
+]
+},
+"sc_hp_slope": {
+"value": "3dB/oct",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Flat",
+"3dB/oct",
+"6dB/Oct",
+"12dB/Oct"
+]
+},
+"sc_stereo_diff": {
+"value": "80",
+"range": [
+0.0,
+100.0,
+1.0
+]
+},
+"delta": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"quality": {
+"value": "Precise",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Eco",
+"Precise"
+]
+},
+"mode": {
+"value": "Stereo",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Mono",
+"Stereo",
+"Sum",
+"Diff",
+"Left",
+"Right"
+]
+},
+"gr_disp_scale": {
+"value": "0",
+"range": [
+0.0,
+6.0,
+1.0
+],
+"choices": [
+"0.0",
+"1.0",
+"2.0",
+"3.0",
+"4.0",
+"5.0",
+"6.0"
+]
+},
+"gr_disp_mode": {
+"value": "Gain Reduction",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Gain Reduction",
+"Total Gain"
+]
+},
+"program": {
+"value": "Default",
+"range": [
+null,
+null,
+null
+]
+}
+},
+"MJUCjr": {
+"compress": {
+"value": "0.0 dB",
+"range": [
+0.0,
+48.0,
+0.1
+]
+},
+"makeup": {
+"value": "0.0 dB",
+"range": [
+-12.0,
+36.0,
+0.1
+]
+},
+"timing": {
+"value": "slow",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"fast",
+"slow",
+"auto"
+]
+},
+"vumode": {
+"value": "GR",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"GR",
+"VU"
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+}
+},
+"IVGI2": {
+"trim": {
+"value": "0.0 dB",
+"range": [
+-20.0,
+20.0,
+0.1
+]
+},
+"drive": {
+"value": "0.00",
+"range": [
+0.0,
+10.0,
+0.01
+]
+},
+"output": {
+"value": "0.0 dB",
+"range": [
+-20.0,
+20.0,
+0.1
+]
+},
+"asymmetry": {
+"value": "5.00",
+"range": [
+0.0,
+10.0,
+0.01
+]
+},
+"freqresponse": {
+"value": "0.0",
+"range": [
+-10.0,
+10.0,
+0.1
+]
+},
+"crosstalklevel": {
+"value": "-90.0 dB",
+"range": [
+-120.0,
+-60.0,
+1.0
+]
+},
+"relaxed": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"vumode": {
+"value": "Input",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Input",
+"Output",
+"RMS Difference Out-In"
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+}
+},
+"T-Saturator": {
+"on": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"saturation": {
+"value": "50.0",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"smash": {
+"value": "+50",
+"range": [
+-100.0,
+100.0,
+1.0
+]
+},
+"crunch": {
+"value": "25",
+"range": [
+0.0,
+100.0,
+1.0
+]
+},
+"type": {
+"value": "Tube",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Tube",
+"Tape",
+"Clip",
+"Fold"
+]
+},
+"mix": {
+"value": "100.0",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"min_frequency": {
+"value": "10 Hz",
+"range": [
+10.0,
+20000.0,
+null
+]
+},
+"max_frequency": {
+"value": "20 kHz",
+"range": [
+10.0,
+20000.0,
+null
+]
+},
+"quality": {
+"value": "good",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"standard",
+"good",
+"great",
+"ultra"
+]
+},
+"make_up_db": {
+"value": "0.0",
+"range": [
+-12.0,
+12.0,
+0.1
+]
+},
+"auto": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"enable_mid_side": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"stereo_balance": {
+"value": "0",
+"range": [
+-100.0,
+100.0,
+1.0
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+}
+},
+"T-De-Esser 2": {
+"on": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"processing_db": {
+"value": "-20.0",
+"range": [
+-60.0,
+0.0,
+0.1
+]
+},
+"intensity": {
+"value": "4.0:1",
+"range": [
+null,
+null,
+null
+]
+},
+"sharpness_db": {
+"value": "10",
+"range": [
+0.0,
+20.0,
+1.0
+]
+},
+"frequency_range": {
+"value": "High",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Low-Hi",
+"Mid-Hi",
+"High",
+"Hi-End"
+]
+},
+"quality": {
+"value": "good",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"standard",
+"good",
+"great",
+"ultra"
+]
+},
+"mix": {
+"value": "100.0",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"make_up_db": {
+"value": "0.0",
+"range": [
+-10.0,
+20.0,
+0.1
+]
+},
+"output_mode": {
+"value": "normal",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"normal",
+"diff",
+"filter"
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+}
+},
+"ValhallaSupermassive": {
+"mix": {
+"value": "50.0 %",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"delaysync": {
+"value": "Msec",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Msec",
+"Note",
+"Dotted",
+"Triplet"
+]
+},
+"delaynote": {
+"value": "1/16",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"1/64T",
+"1/32T",
+"1/16T",
+"1/8T",
+"1/4T",
+"2/4T",
+"4/4T"
+]
+},
+"delay_ms": {
+"value": "300.0 ms",
+"range": [
+0.0,
+2000.0,
+null
+]
+},
+"delaywarp": {
+"value": "0.0 %",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"clear": {
+"value": "Cleared",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"ClearedAgain ",
+"Cleared"
+]
+},
+"feedback": {
+"value": "50.0 %",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"density": {
+"value": "0.0 %",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"width": {
+"value": "100.0 %",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"lowcut": {
+"value": "10 Hz",
+"range": [
+10.0,
+2000.0,
+10.0
+]
+},
+"highcut": {
+"value": "20000 Hz",
+"range": [
+200.0,
+20000.0,
+null
+]
+},
+"modrate": {
+"value": "0.50 Hz",
+"range": [
+0.01,
+10.0,
+null
+]
+},
+"moddepth": {
+"value": "50.0 %",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"mode": {
+"value": "Gemini",
+"range": [
+null,
+null,
+null
+]
+},
+"reserved1": {
+"value": "0.0",
+"range": [
+0.0,
+1.0,
+0.1
+],
+"choices": [
+"0.0",
+"0.1",
+"0.2",
+"0.3",
+"0.4",
+"0.5",
+"0.6",
+"0.7",
+"0.8",
+"0.9",
+"1.0"
+]
+},
+"reserved2": {
+"value": "0.0 %",
+"range": [
+0.0,
+1.0,
+0.1
+],
+"choices": [
+"0.0",
+"0.1",
+"0.2",
+"0.3",
+"0.4",
+"0.5",
+"0.6",
+"0.7",
+"0.8",
+"0.9",
+"1.0"
+]
+},
+"reserved3": {
+"value": "0.0",
+"range": [
+0.0,
+1.0,
+0.1
+],
+"choices": [
+"0.0",
+"0.1",
+"0.2",
+"0.3",
+"0.4",
+"0.5",
+"0.6",
+"0.7",
+"0.8",
+"0.9",
+"1.0"
+]
+},
+"reserved4": {
+"value": "0.0",
+"range": [
+0.0,
+1.0,
+0.1
+],
+"choices": [
+"0.0",
+"0.1",
+"0.2",
+"0.3",
+"0.4",
+"0.5",
+"0.6",
+"0.7",
+"0.8",
+"0.9",
+"1.0"
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+}
+},
+"Techivation Tilt EQ": {
+"on": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"gain_db": {
+"value": "0.0",
+"range": [
+-12.0,
+12.0,
+0.1
+]
+},
+"min_frequency": {
+"value": "20 Hz",
+"range": [
+20.0,
+20000.0,
+null
+]
+},
+"max_frequency": {
+"value": "20.0 kHz",
+"range": [
+20.0,
+20000.0,
+null
+]
+},
+"drive": {
+"value": "50",
+"range": [
+0.0,
+100.0,
+1.0
+]
+},
+"enable_mid_side": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"stereo_balance": {
+"value": "0",
+"range": [
+-100.0,
+100.0,
+1.0
+]
+},
+"enable_low_cut": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"low_cut_cutoff": {
+"value": "15.0 Hz",
+"range": [
+15.0,
+2000.0,
+null
+]
+},
+"low_cut_slope_db": {
+"value": "24.0",
+"range": [
+6.0,
+36.0,
+0.1
+]
+},
+"enable_high_cut": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"high_cut_cutoff": {
+"value": "26.0 kHz",
+"range": [
+200.0,
+26000.0,
+null
+]
+},
+"high_cut_slope_db": {
+"value": "24.0",
+"range": [
+6.0,
+36.0,
+0.1
+]
+},
+"drive_quality": {
+"value": "Good (2x)",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Standard (1x)",
+"Good (2x)",
+"Great (4x)",
+"Ultra (8x)"
+]
+},
+"output_db": {
+"value": "0.0",
+"range": [
+-12.0,
+12.0,
+0.1
+]
+},
+"gain_compensation": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+}
+},
+"Wider": {
+"amount_wider": {
+"value": "0%",
+"range": [
+0.0,
+200.0,
+0.2
+]
+},
+"lowbypass_frequency": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+]
+},
+"power_power": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"mono_mono": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+}
+},
+"OTT": {
+"depth": {
+"value": "100",
+"range": [
+0.0,
+100.0,
+1.0
+]
+},
+"time": {
+"value": "100",
+"range": [
+0.0,
+1000.0,
+null
+]
+},
+"in_gain_db": {
+"value": "0.0",
+"range": [
+-54.0,
+19.1,
+null
+]
+},
+"out_gain_db": {
+"value": "0.0",
+"range": [
+-54.0,
+19.1,
+null
+]
+},
+"clean_xov": {
+"value": "OFF",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"thresh_l": {
+"value": "100",
+"range": [
+0.0,
+200.0,
+1.0
+]
+},
+"thresh_m": {
+"value": "100",
+"range": [
+0.0,
+200.0,
+1.0
+]
+},
+"thresh_h": {
+"value": "100",
+"range": [
+0.0,
+200.0,
+1.0
+]
+},
+"gain_l_db": {
+"value": "0.0",
+"range": [
+-Infinity,
+6.0,
+null
+]
+},
+"gain_m_db": {
+"value": "0.0",
+"range": [
+-Infinity,
+6.0,
+null
+]
+},
+"gain_h_db": {
+"value": "0.0",
+"range": [
+-Infinity,
+6.0,
+null
+]
+},
+"byp_upwd_l": {
+"value": "--",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"--",
+"BYPASS"
+]
+},
+"byp_upwd_m": {
+"value": "--",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"--",
+"BYPASS"
+]
+},
+"byp_upwd_h": {
+"value": "--",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"--",
+"BYPASS"
+]
+},
+"byp_dnwd_l": {
+"value": "--",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"--"
+]
+},
+"byp_dnwd_m": {
+"value": "--",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"--"
+]
+},
+"byp_dnwd_h": {
+"value": "--",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"--"
+]
+},
+"upwd_strgth": {
+"value": "100",
+"range": [
+0.0,
+200.0,
+1.0
+]
+},
+"dnwd_strgth": {
+"value": "100",
+"range": [
+0.0,
+200.0,
+1.0
+]
+},
+"bypass": {
+"value": "--",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"--",
+"BYPASS"
+]
+},
+"program": {
+"value": "1",
+"range": [
+1.0,
+2.0,
+1.0
+],
+"choices": [
+"1.0",
+"2.0"
+]
+}
+},
+"LoudMax": {
+"thresh_db": {
+"value": "0.0",
+"range": [
+-30.0,
+-0.0,
+null
+]
+},
+"output_db": {
+"value": "0.0",
+"range": [
+-30.0,
+-0.0,
+null
+]
+},
+"fader_link": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"isp_detection": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"large_gui": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+}
+},
+"Vocal Doubler": {
+"amount": {
+"value": "100,00",
+"range": [
+null,
+null,
+null
+]
+},
+"separation": {
+"value": "50,00",
+"range": [
+null,
+null,
+null
+]
+},
+"variation": {
+"value": "0,00",
+"range": [
+null,
+null,
+null
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"effect_only": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+}
+},
+"MCompressor": {
+"gain": {
+"value": "0.00 dB",
+"range": [
+-24.0,
+24.0,
+null
+]
+},
+"output_gain": {
+"value": "0.00 dB",
+"range": [
+-24.0,
+24.0,
+null
+]
+},
+"attack": {
+"value": "10.0 ms",
+"range": [
+0.0,
+1000.0,
+null
+]
+},
+"release": {
+"value": "50 ms",
+"range": [
+0.0,
+1000.0,
+null
+]
+},
+"rms_length": {
+"value": "1.0 ms",
+"range": [
+null,
+null,
+null
+]
+},
+"threshold": {
+"value": "-12.0 dB",
+"range": [
+-80.0,
+0.0,
+null
+]
+},
+"ratio": {
+"value": "1.80 : 1",
+"range": [
+null,
+null,
+null
+]
+},
+"knee_mode": {
+"value": "Hard",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Hard",
+"Linear",
+"Soft"
+]
+},
+"knee_size": {
+"value": "25.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"link_channels": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"maximize_to_0db": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"custom_shape": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"param_1": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_2": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_3": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_4": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"previous_preset_trigger": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"next_preset_trigger": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Off"
+]
+},
+"program": {
+"value": "0.0000",
+"range": [
+0.0,
+1.0,
+0.001
+]
+}
+},
+"MEqualizer": {
+"dry_wet": {
+"value": "100.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"gain": {
+"value": "0.00 dB",
+"range": [
+-24.0,
+24.0,
+null
+]
+},
+"soft_saturation": {
+"value": "0.00%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"enable_1_eq_1": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"frequency_1_eq_1": {
+"value": "53.65 Hz",
+"range": [
+20.0,
+20000.0,
+null
+]
+},
+"gain_1_eq_1": {
+"value": "0.00 dB",
+"range": [
+-24.0,
+24.0,
+null
+]
+},
+"q_1_eq_1": {
+"value": "0.71",
+"range": [
+0.05,
+20.0,
+null
+]
+},
+"type_1_eq_1": {
+"value": "LowShelf",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Peak",
+"PeakAnalog",
+"LowShelf",
+"HighShelf",
+"LowPass",
+"HighPass",
+"LowPass6",
+"HighPass6",
+"BandPass",
+"Notch"
+]
+},
+"harmonics_1_eq_1": {
+"value": "0.00%",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"harmonics_semitones_1_eq_1": {
+"value": "12.00",
+"range": [
+1.0,
+48.0,
+null
+]
+},
+"enable_2_eq_2": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"frequency_2_eq_2": {
+"value": "143.9 Hz",
+"range": [
+20.0,
+20000.0,
+null
+]
+},
+"gain_2_eq_2": {
+"value": "0.00 dB",
+"range": [
+-24.0,
+24.0,
+null
+]
+},
+"q_2_eq_2": {
+"value": "0.71",
+"range": [
+0.05,
+20.0,
+null
+]
+},
+"type_2_eq_2": {
+"value": "Peak",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Peak",
+"PeakAnalog",
+"LowShelf",
+"HighShelf",
+"LowPass",
+"HighPass",
+"LowPass6",
+"HighPass6",
+"BandPass",
+"Notch"
+]
+},
+"harmonics_2_eq_2": {
+"value": "0.00%",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"harmonics_semitones_2_eq_2": {
+"value": "12.00",
+"range": [
+1.0,
+48.0,
+null
+]
+},
+"enable_3_eq_3": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"frequency_3_eq_3": {
+"value": "386.1 Hz",
+"range": [
+20.0,
+20000.0,
+null
+]
+},
+"gain_3_eq_3": {
+"value": "0.00 dB",
+"range": [
+-24.0,
+24.0,
+null
+]
+},
+"q_3_eq_3": {
+"value": "0.71",
+"range": [
+0.05,
+20.0,
+null
+]
+},
+"type_3_eq_3": {
+"value": "Peak",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Peak",
+"PeakAnalog",
+"LowShelf",
+"HighShelf",
+"LowPass",
+"HighPass",
+"LowPass6",
+"HighPass6",
+"BandPass",
+"Notch"
+]
+},
+"harmonics_3_eq_3": {
+"value": "0.00%",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"harmonics_semitones_3_eq_3": {
+"value": "12.00",
+"range": [
+1.0,
+48.0,
+null
+]
+},
+"enable_4_eq_4": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"frequency_4_eq_4": {
+"value": "1036 Hz",
+"range": [
+20.0,
+20000.0,
+null
+]
+},
+"gain_4_eq_4": {
+"value": "0.00 dB",
+"range": [
+-24.0,
+24.0,
+null
+]
+},
+"q_4_eq_4": {
+"value": "0.71",
+"range": [
+0.05,
+20.0,
+null
+]
+},
+"type_4_eq_4": {
+"value": "Peak",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Peak",
+"PeakAnalog",
+"LowShelf",
+"HighShelf",
+"LowPass",
+"HighPass",
+"LowPass6",
+"HighPass6",
+"BandPass",
+"Notch"
+]
+},
+"harmonics_4_eq_4": {
+"value": "0.00%",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"harmonics_semitones_4_eq_4": {
+"value": "12.00",
+"range": [
+1.0,
+48.0,
+null
+]
+},
+"enable_5_eq_5": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"frequency_5_eq_5": {
+"value": "2779 Hz",
+"range": [
+20.0,
+20000.0,
+null
+]
+},
+"gain_5_eq_5": {
+"value": "0.00 dB",
+"range": [
+-24.0,
+24.0,
+null
+]
+},
+"q_5_eq_5": {
+"value": "0.71",
+"range": [
+0.05,
+20.0,
+null
+]
+},
+"type_5_eq_5": {
+"value": "Peak",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Peak",
+"PeakAnalog",
+"LowShelf",
+"HighShelf",
+"LowPass",
+"HighPass",
+"LowPass6",
+"HighPass6",
+"BandPass",
+"Notch"
+]
+},
+"harmonics_5_eq_5": {
+"value": "0.00%",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"harmonics_semitones_5_eq_5": {
+"value": "12.00",
+"range": [
+1.0,
+48.0,
+null
+]
+},
+"enable_6_eq_6": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"frequency_6_eq_6": {
+"value": "7455 Hz",
+"range": [
+20.0,
+20000.0,
+null
+]
+},
+"gain_6_eq_6": {
+"value": "0.00 dB",
+"range": [
+-24.0,
+24.0,
+null
+]
+},
+"q_6_eq_6": {
+"value": "0.71",
+"range": [
+0.05,
+20.0,
+null
+]
+},
+"type_6_eq_6": {
+"value": "HighShelf",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Peak",
+"PeakAnalog",
+"LowShelf",
+"HighShelf",
+"LowPass",
+"HighPass",
+"LowPass6",
+"HighPass6",
+"BandPass",
+"Notch"
+]
+},
+"harmonics_6_eq_6": {
+"value": "0.00%",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"harmonics_semitones_6_eq_6": {
+"value": "12.00",
+"range": [
+1.0,
+48.0,
+null
+]
+},
+"param_1": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_2": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_3": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_4": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"previous_preset_trigger": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"next_preset_trigger": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"shift": {
+"value": "0",
+"range": [
+-24.0,
+24.0,
+null
+]
+},
+"nonlinear_gain": {
+"value": "0.00%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Off"
+]
+},
+"program": {
+"value": "0.0000",
+"range": [
+0.0,
+1.0,
+0.001
+]
+}
+},
+"MDelay": {
+"dry": {
+"value": "0.00 dB",
+"range": [
+null,
+null,
+null
+]
+},
+"delay_mode": {
+"value": "Parallel",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Parallel",
+"Serial"
+]
+},
+"filter_mode": {
+"value": "Input filter",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Input filter",
+"Feedback filter"
+]
+},
+"min_frequency": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+]
+},
+"max_frequency": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+]
+},
+"resonance": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"saturation": {
+"value": "0.00%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"tap_1_tap_1": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"feedback_tap_1": {
+"value": "-15.9 dB",
+"range": [
+null,
+null,
+null
+]
+},
+"gain_tap_1": {
+"value": "-6.02 dB",
+"range": [
+null,
+null,
+null
+]
+},
+"panorama_tap_1": {
+"value": "center",
+"range": [
+null,
+null,
+null
+]
+},
+"delay_tap_1": {
+"value": "100 ms",
+"range": [
+0.0,
+10000.0,
+null
+]
+},
+"left_offset_tap_1": {
+"value": "0 ms",
+"range": [
+-100.0,
+100.0,
+null
+]
+},
+"right_offset_tap_1": {
+"value": "0 ms",
+"range": [
+-100.0,
+100.0,
+null
+]
+},
+"mode_tap_1": {
+"value": "Classic",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Default",
+"Classic",
+"PingPong"
+]
+},
+"freeze_tap_1": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"tap_2_tap_2": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"feedback_tap_2": {
+"value": "-15.9 dB",
+"range": [
+null,
+null,
+null
+]
+},
+"gain_tap_2": {
+"value": "-6.02 dB",
+"range": [
+null,
+null,
+null
+]
+},
+"panorama_tap_2": {
+"value": "center",
+"range": [
+null,
+null,
+null
+]
+},
+"delay_tap_2": {
+"value": "100 ms",
+"range": [
+0.0,
+10000.0,
+null
+]
+},
+"left_offset_tap_2": {
+"value": "0 ms",
+"range": [
+-100.0,
+100.0,
+null
+]
+},
+"right_offset_tap_2": {
+"value": "0 ms",
+"range": [
+-100.0,
+100.0,
+null
+]
+},
+"mode_tap_2": {
+"value": "Classic",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Default",
+"Classic",
+"PingPong"
+]
+},
+"freeze_tap_2": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"synchronization_1_synchronization_1": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"length_synchronization_1": {
+"value": "1 / 8",
+"range": [
+null,
+null,
+null
+]
+},
+"type_synchronization_1": {
+"value": "Straight",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Straight",
+"Triplets",
+"Dotted",
+"Tuplets"
+]
+},
+"synchronization_2_synchronization_2": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"length_synchronization_2": {
+"value": "1 / 8",
+"range": [
+null,
+null,
+null
+]
+},
+"type_synchronization_2": {
+"value": "Straight",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Straight",
+"Triplets",
+"Dotted",
+"Tuplets"
+]
+},
+"param_1": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_2": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_3": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_4": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"previous_preset_trigger": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"next_preset_trigger": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"shuffle_tap_1": {
+"value": "0.00%",
+"range": [
+-200.0,
+200.0,
+0.4
+]
+},
+"shuffle_tap_2": {
+"value": "0.00%",
+"range": [
+-200.0,
+200.0,
+0.4
+]
+},
+"modify_synchronization_1": {
+"value": "100.0%",
+"range": [
+50.0,
+150.0,
+null
+]
+},
+"count_synchronization_1": {
+"value": "1",
+"range": [
+1.0,
+64.0,
+1.0
+]
+},
+"modify_synchronization_2": {
+"value": "100.0%",
+"range": [
+50.0,
+150.0,
+null
+]
+},
+"count_synchronization_2": {
+"value": "1",
+"range": [
+1.0,
+64.0,
+1.0
+]
+},
+"algorithm_tap_1": {
+"value": "Tape",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Tape",
+"Modern"
+]
+},
+"algorithm_tap_2": {
+"value": "Tape",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Tape",
+"Modern"
+]
+},
+"silence_tap_1": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"silence_tap_2": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"set_delay_by_sync_tap_1": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"set_delay_by_sync_tap_2": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Off"
+]
+},
+"program": {
+"value": "0.0000",
+"range": [
+0.0,
+1.0,
+0.001
+]
+}
+},
+"MCharmVerb": {
+"param_1": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_2": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_3": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_4": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"dry_wet_globals": {
+"value": "25.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"length_globals": {
+"value": "2000 ms",
+"range": [
+100.0,
+60000.0,
+null
+]
+},
+"size_globals": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"low_cut_globals": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+]
+},
+"high_cut_globals": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+]
+},
+"predelay_globals": {
+"value": "0 ms",
+"range": [
+0.0,
+1000.0,
+null
+]
+},
+"gain_globals": {
+"value": "0.00 dB",
+"range": [
+-24.0,
+24.0,
+null
+]
+},
+"widening_globals": {
+"value": "0.00%",
+"range": [
+null,
+null,
+null
+]
+},
+"damp_low_globals_damp_low": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"frequency_globals_damp_low": {
+"value": "200.0 Hz",
+"range": [
+20.0,
+20000.0,
+null
+]
+},
+"gain_globals_damp_low": {
+"value": "-3.00 dB",
+"range": [
+-20.0,
+0.0,
+0.02
+]
+},
+"q_globals_damp_low": {
+"value": "0.40",
+"range": [
+0.05,
+0.71,
+0.01
+]
+},
+"damp_high_globals_damp_high": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"frequency_globals_damp_high": {
+"value": "8000 Hz",
+"range": [
+20.0,
+20000.0,
+null
+]
+},
+"gain_globals_damp_high": {
+"value": "-3.00 dB",
+"range": [
+-20.0,
+0.0,
+0.02
+]
+},
+"q_globals_damp_high": {
+"value": "0.40",
+"range": [
+0.05,
+0.71,
+0.01
+]
+},
+"complexity_globals_designer": {
+"value": "8",
+"range": [
+1.0,
+64.0,
+1.0
+]
+},
+"modulation_globals_designer": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+]
+},
+"seed_globals_designer": {
+"value": "12345678",
+"range": [
+0.0,
+2147483647.0,
+null
+]
+},
+"delay_min_globals_designer": {
+"value": "5.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"delay_max_globals_designer": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"delay_focus_globals_designer": {
+"value": "-100.0%",
+"range": [
+-400.0,
+400.0,
+0.8
+]
+},
+"delay_width_globals_designer": {
+"value": "20.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"delay_order_globals_designer": {
+"value": "Random",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Random",
+"Up",
+"Up (2 sets)",
+"Up (3 sets)",
+"Up (4 sets)",
+"Down",
+"Down (2 sets)",
+"Down (3 sets)",
+"Down (4 sets)"
+]
+},
+"modulation_rate_globals_designer": {
+"value": "0.2000 Hz",
+"range": [
+0.01,
+10.0,
+null
+]
+},
+"previous_preset_trigger": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"next_preset_trigger": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Off"
+]
+},
+"program": {
+"value": "0.0000",
+"range": [
+0.0,
+1.0,
+0.001
+]
+}
+},
+"MAutoPitch": {
+"depth_automatic_tuning": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"speed_automatic_tuning": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"detune_automatic_tuning": {
+"value": "0.0 cents",
+"range": [
+null,
+null,
+null
+]
+},
+"dry_wet_effects": {
+"value": "100% wet, 0% dry",
+"range": [
+null,
+null,
+null
+]
+},
+"width_effects": {
+"value": "0.0 cents",
+"range": [
+null,
+null,
+null
+]
+},
+"keep_formants_effects": {
+"value": "100.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"formant_shift_effects": {
+"value": "0.00",
+"range": [
+-12.0,
+12.0,
+null
+]
+},
+"threshold_detector": {
+"value": "silence",
+"range": [
+null,
+null,
+null
+]
+},
+"stabilization_detector": {
+"value": "0 ms",
+"range": [
+0.0,
+1000.0,
+1.0
+]
+},
+"min_frequency_detector": {
+"value": "20.00 Hz",
+"range": [
+20.0,
+20000.0,
+null
+]
+},
+"max_frequency_detector": {
+"value": "1000 Hz",
+"range": [
+20.0,
+20000.0,
+null
+]
+},
+"c": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"c_sharp": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"d": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"d_sharp": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"e": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"f": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"f_sharp": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"g": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"g_sharp": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"a": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"a_sharp": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"b": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"previous_preset_trigger": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"next_preset_trigger": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"base_frequency_automatic_tuning": {
+"value": "440.00 Hz",
+"range": [
+400.0,
+480.0,
+0.08
+]
+},
+"pitch_detection_mode_detector": {
+"value": "Robust",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Robust",
+"Spectrum",
+"Loudest frequency"
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Off"
+]
+},
+"program": {
+"value": "0.0000",
+"range": [
+0.0,
+1.0,
+0.001
+]
+}
+},
+"MSaturator": {
+"gain": {
+"value": "0.00 dB",
+"range": [
+-24.0,
+24.0,
+null
+]
+},
+"output_gain": {
+"value": "0.00 dB",
+"range": [
+-24.0,
+24.0,
+null
+]
+},
+"dry_wet": {
+"value": "100.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"threshold": {
+"value": "silence",
+"range": [
+null,
+null,
+null
+]
+},
+"even_harmonics": {
+"value": "50.0%",
+"range": [
+0.0,
+500.0,
+0.5
+]
+},
+"mode": {
+"value": "Soft 1",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Soft 1",
+"Soft 2",
+"Soft 3",
+"Soft 4",
+"Clip 1",
+"Clip 2",
+"Clip 3",
+"Folder 1",
+"Folder 2",
+"Disabled"
+]
+},
+"enable_clipping": {
+"value": "On",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"harmonics_harmonics": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"gain_harmonics": {
+"value": "0.00 dB",
+"range": [
+-24.0,
+24.0,
+null
+]
+},
+"2nd_harmonics": {
+"value": "0.00%",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"3rd_harmonics": {
+"value": "0.00%",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"4th_harmonics": {
+"value": "0.00%",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"5th_harmonics": {
+"value": "0.00%",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"previous_preset_trigger": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"next_preset_trigger": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"compander_compander": {
+"value": "Off",
+"range": [
+false,
+true,
+1
+],
+"choices": [
+"False",
+"True"
+]
+},
+"dry_wet_compander": {
+"value": "100.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"output_compander": {
+"value": "0.00 dB",
+"range": [
+-20.0,
+20.0,
+0.04
+]
+},
+"threshold_compander": {
+"value": "-40.0 dB",
+"range": [
+-80.0,
+0.0,
+null
+]
+},
+"ratio_compander": {
+"value": "Infinity",
+"range": [
+null,
+null,
+null
+]
+},
+"attack_compander": {
+"value": "10.0 ms",
+"range": [
+0.0,
+1000.0,
+null
+]
+},
+"release_compander": {
+"value": "100 ms",
+"range": [
+1.0,
+10000.0,
+null
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Off"
+]
+},
+"program": {
+"value": "0.0000",
+"range": [
+0.0,
+1.0,
+0.001
+]
+}
+},
+"MStereoExpander": {
+"depth": {
+"value": "0.00%",
+"range": [
+-100.0,
+100.0,
+0.2
+]
+},
+"high_pass_frequency": {
+"value": "20.00 Hz",
+"range": [
+20.0,
+20000.0,
+null
+]
+},
+"low_pass_frequency": {
+"value": "20.0 kHz",
+"range": [
+20.0,
+20000.0,
+null
+]
+},
+"resonance": {
+"value": "0.00%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"delay": {
+"value": "2.0 ms",
+"range": [
+0.0,
+10.0,
+null
+]
+},
+"delay_depth": {
+"value": "0.00%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_1": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_2": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_3": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"param_4": {
+"value": "50.0%",
+"range": [
+0.0,
+100.0,
+0.1
+]
+},
+"previous_preset_trigger": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"next_preset_trigger": {
+"value": "0.00",
+"range": [
+0.0,
+1.0,
+0.01
+]
+},
+"bypass": {
+"value": "Off",
+"range": [
+null,
+null,
+null
+],
+"choices": [
+"Off"
+]
+},
+"program": {
+"value": "0.0000",
+"range": [
+0.0,
+1.0,
+0.001
+]
+}
+}
+}
