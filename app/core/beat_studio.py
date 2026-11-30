@@ -609,15 +609,37 @@ def _atomic_write(fp: Path, text: str) -> None:
 
 
 def save_project(proj: dict[str, Any]) -> dict[str, Any]:
-    """Atomik kayit (.tmp + os.replace) + son HISTORY_KEEP kaydin doner tamponu (<id>.history/)."""
+    """Atomik kayit (.tmp + os.replace) + son HISTORY_KEEP kaydin doner tamponu (<id>.history/).
+    B1: `rev` surum sayaci (beat_sync). Gelen rev diskteki rev'den eskiyse (arada MCP ya da arayuz yazmis)
+    reddetmeden 3 yollu birlestirilir; sonuc `merged=True` + `project` ile doner. proj yerinde guncellenir
+    (rev / updated_at; birlestirmede tum alanlar)."""
+    from app.core import beat_sync
     pid = str(proj.get("id") or "")
     if not pid:
         return {"ok": False, "error": "missing_id"}
-    proj["updated_at"] = time.time()
+    pdir = projects_dir()
     fp = _proj_file(pid)
+    safe = fp.name[: -len(".kbeat.json")]
     fp.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(proj, ensure_ascii=False, indent=2)
-    _atomic_write(fp, text)
+    merged = False
+    with beat_sync.project_lock(pdir, safe):
+        disk = beat_sync.read_disk_head(fp) if fp.is_file() else None
+        disk_rev = beat_sync.rev_of(disk)
+        has_rev = "rev" in proj and proj.get("rev") is not None
+        my_rev = beat_sync.rev_of(proj)
+        if has_rev and disk is not None and my_rev < disk_rev:
+            base = beat_sync.read_rev_snapshot(pdir, safe, my_rev) if my_rev > 0 else None
+            if base is None:
+                log.warning("Beat: %s icin rev %s tabani yok, son yazan kazanir", pid, my_rev)
+            out = beat_sync.merge_projects(base, proj, disk)
+            proj.clear()
+            proj.update(out)
+            merged = base is not None
+        proj["rev"] = max(disk_rev, my_rev) + 1
+        proj["updated_at"] = time.time()
+        text = json.dumps(proj, ensure_ascii=False, indent=2)
+        _atomic_write(fp, text)
+        beat_sync.write_rev_snapshot(pdir, safe, proj["rev"], text)
     try:
         hd = _history_dir(pid)
         hd.mkdir(parents=True, exist_ok=True)
@@ -627,7 +649,10 @@ def save_project(proj: dict[str, Any]) -> dict[str, Any]:
             old.unlink(missing_ok=True)
     except OSError:
         log.debug("Beat: history yazilamadi", exc_info=True)
-    return {"ok": True, "path": str(fp)}
+    res: dict[str, Any] = {"ok": True, "path": str(fp), "rev": proj["rev"]}
+    if merged:
+        res.update(merged=True, project=proj)
+    return res
 
 
 def audio_duration(path: str) -> float:
@@ -1437,8 +1462,17 @@ def apply_recording(pid: str, track_id: str, audio_path: str, plan: dict[str, An
 def mix_array(proj: dict[str, Any], sr: int = 48000, fx_info: dict[str, Any] | None = None, pid: str = ""):
     """Projedeki aktif kanallari (mute/solo kurali) efektleriyle isleyip ses seviyesi/pan ile toplar.
     Ses seviyesi normalizasyonu YOK (arayuzde duyulan ham miks). Dondurur (N,2) float32 ya da None (calinacak yok).
-    2a: referans A/B seviye eslemesi ayni diziyi olcer; render_mixdown bunun ustune hedef LUFS + limiter uygular."""
-    import numpy as np
+    2a: referans A/B seviye eslemesi ayni diziyi olcer; render_mixdown bunun ustune hedef LUFS + limiter uygular.
+    B1: iki adim (render_stems + mix_stems); MCP analiz araclari kanal kanal olcmek icin ayni adimlari kullanir."""
+    fx_info = {} if fx_info is None else fx_info
+    rendered_tracks, max_len = render_stems(proj, sr, fx_info, pid)
+    if not rendered_tracks or max_len == 0:
+        return None
+    return mix_stems(proj, rendered_tracks, max_len, sr, fx_info)
+
+
+def render_stems(proj: dict[str, Any], sr: int = 48000, fx_info: dict[str, Any] | None = None, pid: str = ""):
+    """Duyulan kanallarin fx'li (pre-fader) dizileri + vokale yer acma. Dondurur ([(data, {offset, tr})], max_len)."""
     tracks = proj.get("tracks", [])
     has_solo = any(t.get("solo") for t in tracks)
     pid = pid or str(proj.get("id") or "mix")
@@ -1485,11 +1519,19 @@ def mix_array(proj: dict[str, Any], sr: int = 48000, fx_info: dict[str, Any] | N
         rendered_tracks.append((data, {"offset": offset_samples, "tr": tr}))
 
     if not rendered_tracks or max_len == 0:
-        return None
+        return [], 0
 
     # 2b: beat'te vokale yer acma (anahtar = vokal kanallarinin post-fader toplami)
     rendered_tracks = [(apply_make_room(data, meta["tr"], rendered_tracks, sr, meta["offset"]), meta)
                        for data, meta in rendered_tracks]
+    return rendered_tracks, max_len
+
+
+def mix_stems(proj: dict[str, Any], rendered_tracks: list, max_len: int, sr: int = 48000,
+              fx_info: dict[str, Any] | None = None):
+    """render_stems ciktisini surgu/pan/otomasyon + post-fader send -> bus ile toplar (master, normalizasyonsuz)."""
+    import numpy as np
+    fx_info = {} if fx_info is None else fx_info
     buses = proj.get("buses") if isinstance(proj.get("buses"), list) else []
     sends_any = any(beat_mixbus.active_sends(meta["tr"], buses) for _, meta in rendered_tracks)
     total_len = max_len + (int(beat_mixbus.BUS_TAIL * sr) if sends_any else 0)

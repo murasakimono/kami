@@ -418,3 +418,41 @@ def find_lyric_start(proj: dict[str, Any], max_scan_s: float = 90.0, sr: int = 1
         v = min(verses, key=lambda s: float(s.get("start") or 0.0))
         return {"ok": True, "start": round(float(v.get("start") or 0.0), 6), "source": "verse", "section_id": v.get("id")}
     return {"ok": False, "error": "no_vocal_or_verse"}
+
+
+# ---------------- B1: bolum duzenleme (arayuzdeki beat-timeline.js splitSectionAt / mergeSectionPrev ile ayni) ----
+def rename_section(sections: list[dict[str, Any]], sid: str, name: str) -> list[dict[str, Any]]:
+    """Yeni liste; ad 1..40 karakter. Bulunamazsa ayni liste."""
+    nm = str(name or "").strip()[:40]
+    return [dict(s, name=nm) if s.get("id") == sid and nm else dict(s) for s in sections or []]
+
+
+def split_section(sections: list[dict[str, Any]], sid: str, t: float, bpm: float,
+                  beats_per_bar: int = 4) -> dict[str, Any]:
+    """t'ye en yakin bar sinirindan ikiye boler (arayuzdeki gibi). {ok, sections, new_id} ya da {ok: False}."""
+    out = [dict(s) for s in sections or []]
+    i = next((k for k, s in enumerate(out) if s.get("id") == sid), -1)
+    if i < 0:
+        return {"ok": False, "error": "section_not_found", "sections": out}
+    bar = 60.0 / (float(bpm or 0) or 120.0) * max(1, int(beats_per_bar or 4))
+    tb = round(round(float(t) / bar) * bar, 6)
+    a = out[i]
+    if tb <= float(a.get("start") or 0) + 1e-6 or tb >= float(a.get("end") or 0) - 1e-6:
+        return {"ok": False, "error": "not_inside_section", "sections": out}
+    b = dict(a, id="s_" + uuid.uuid4().hex[:8], start=tb)
+    a["end"] = tb
+    out.insert(i + 1, b)
+    return {"ok": True, "sections": out, "new_id": b["id"], "at": tb}
+
+
+def merge_section_prev(sections: list[dict[str, Any]], sid: str) -> dict[str, Any]:
+    """Bolumu bir oncekine katar (onceki bolumun adi kalir)."""
+    out = [dict(s) for s in sections or []]
+    i = next((k for k, s in enumerate(out) if s.get("id") == sid), -1)
+    if i < 0:
+        return {"ok": False, "error": "section_not_found", "sections": out}
+    if i == 0:
+        return {"ok": False, "error": "first_section", "sections": out}
+    out[i - 1]["end"] = out[i].get("end")
+    out.pop(i)
+    return {"ok": True, "sections": out, "kept_id": out[i - 1]["id"]}
