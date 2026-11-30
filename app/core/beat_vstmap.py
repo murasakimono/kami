@@ -276,16 +276,39 @@ def raw_search(prm: Any, target: Any, steps: int = 200) -> float | None:
     return best_r
 
 
-def set_param(plugin: Any, name: str, value: Any, ref: dict[str, Any] | None = None) -> dict[str, Any]:
+_RAW_MEMO: dict[tuple, float] = {}       # (eklenti, ad, deger) -> dogrulanmis ham deger (onizlemede her islemede arama yok)
+
+
+def _memo_raw(prm: Any, mk: tuple | None, target: Any) -> float | None:
+    """Onceden dogrulanmis ham degeri dene; metin hala tutuyorsa onu dondur, yoksa ara ve (dogrulanirsa) sakla."""
+    if mk is not None and mk in _RAW_MEMO:
+        r = _RAW_MEMO[mk]
+        txt = _text_for_raw(prm, r)
+        tv = parse_number(target) if not isinstance(target, bool) else None
+        if (tv is not None and _close(parse_number(txt), tv)) or (tv is None and _norm(txt) == _norm(target)):
+            return r
+    r = raw_search(prm, target)
+    if r is not None and mk is not None:
+        if len(_RAW_MEMO) > 4096:
+            _RAW_MEMO.clear()
+        _RAW_MEMO[mk] = r
+    return r
+
+
+def set_param(plugin: Any, name: str, value: Any, ref: dict[str, Any] | None = None,
+              table: dict[str, Any] | None = None, memo: str = "") -> dict[str, Any]:
     """pedalboard eklentisine FIZIKSEL deger atar ve geri okur. Dondurur:
     {ok, name, want, set (atanan), text (geri okunan string_value), kind, how, error?}. Hicbir durumda
-    istisna firlatmaz (atanamazsa ok=False + log)."""
+    istisna firlatmaz (atanamazsa ok=False + log). table: plugin.parameters onceden alinmissa (pedalboard her
+    erisimde sozluk kurar); memo: eklenti adi verilirse ham deger aramasi sonucu saklanir."""
     res: dict[str, Any] = {"ok": False, "name": name, "want": value, "set": None, "text": "", "kind": "?", "how": ""}
     try:
-        table = getattr(plugin, "parameters", None) or {}
+        if table is None:
+            table = getattr(plugin, "parameters", None) or {}
         prm = table.get(name) if hasattr(table, "get") else None
     except Exception:
         prm = None
+    mk = (memo, name, repr(value)) if memo else None
     if prm is None:
         res["error"] = "param_missing"
         log.info("VST parametresi yok: %s", name)
@@ -341,7 +364,7 @@ def set_param(plugin: Any, name: str, value: Any, ref: dict[str, Any] | None = N
                 except Exception:
                     log.debug("setattr basarisiz, ham arama: %s=%s", name, v, exc_info=True)
             if not done:
-                r = raw_search(prm, v)
+                r = _memo_raw(prm, mk, v)
                 if r is None:
                     if math.isfinite(lo) and math.isfinite(hi) and hi > lo:
                         r = (v - lo) / (hi - lo)
@@ -352,7 +375,7 @@ def set_param(plugin: Any, name: str, value: Any, ref: dict[str, Any] | None = N
             rb = parse_number(_g(prm, "string_value", ""))
             res["ok"] = _close(rb, v, lo, hi, step)
         else:   # text: araligi okunamayan (orn. '4.0:1', '-15.9 dB', '100,00') -> ham deger aranir
-            r = raw_search(prm, value)
+            r = _memo_raw(prm, mk, value)
             if r is None:
                 raise ValueError(f"metinle eslesmedi: {value!r}")
             prm.raw_value = max(0.0, min(1.0, float(r)))
@@ -374,8 +397,13 @@ def set_param(plugin: Any, name: str, value: Any, ref: dict[str, Any] | None = N
 def apply_values(plugin: Any, values: dict[str, Any] | None, plugin_ref: str = "") -> list[dict[str, Any]]:
     """{gercek_ad: fiziksel} sirayla atanir (sira onemli: orn. 'correction' acilip sonra 'corr_amount')."""
     out = []
+    try:
+        table = getattr(plugin, "parameters", None) or {}
+    except Exception:
+        table = {}
     for k, v in (values or {}).items():
-        out.append(set_param(plugin, str(k), v, ref_param(plugin_ref, str(k)) if plugin_ref else None))
+        out.append(set_param(plugin, str(k), v, ref_param(plugin_ref, str(k)) if plugin_ref else None, table,
+                             plugin_ref or ""))
     return out
 
 
