@@ -1579,6 +1579,57 @@ def apply_make_room(data, tr: dict[str, Any], rendered: list[tuple[Any, dict[str
     return beat_mixbus.duck(data, key, sr, tr.get("make_room"), abs_start=off, key_abs_start=0)
 
 
+TP_CEILING_DB = -1.0   # yayin standardi: -1 dBTP (Spotify/YouTube); MP3/AAC donusumunde tasma olmasin
+
+
+def master_to_target(mix, sr: int, target_lufs: float = -14.0, ceiling_db: float = TP_CEILING_DB):
+    """30.11 (Windows'ta gercek pedalboard ile bulundu): eski yol yalniz ORNEK tepesini -1 dBFS'e kisiyordu;
+    -14 LUFS'te ara ornek tepesi +1.3 dBTP'ye cikiyordu (tasma). Yeni yol:
+      1) entegre LUFS'i hedefe getir,
+      2) gercek tepe (4x ust ornekleme) tavani asiyorsa sinirlayici esigini tasma kadar indirip tekrar dene
+         (en fazla 4 tur), her turda LUFS'i yeniden hedefe tasi,
+      3) son guvenlik: gercek tepe hala tavanin ustundeyse duz kazancla tavana indir (LUFS hedefin biraz altinda
+         kalabilir; bu durumda dogru davranis budur).
+    pedalboard yoksa 2. adim atlanir, 3. adim yine calisir."""
+    import numpy as np
+    from app.core import beat_analysis as ba
+    mix = np.asarray(mix, dtype="float32")
+    if mix.size == 0 or float(np.max(np.abs(mix))) < 1e-6:
+        return mix
+
+    def _lufs(x):
+        v = ba.loudness(x).get("integrated")
+        return None if v is None else float(v)
+
+    def _to_target(x):
+        cur = _lufs(x)
+        if target_lufs >= 0 or cur is None:
+            return x
+        return x * np.float32(10.0 ** (max(-24.0, min(24.0, target_lufs - cur)) / 20.0))
+
+    out = _to_target(mix)
+    try:
+        import pedalboard as pb
+    except Exception:
+        pb = None
+    if pb is not None:
+        thr = ceiling_db - 0.3
+        for _ in range(4):
+            tp = ba.true_peak_db(out)
+            if tp <= ceiling_db:
+                break
+            lim = pb.Pedalboard([pb.Limiter(threshold_db=float(thr), release_ms=120.0)])
+            # JUCE Limiter cikisi esik kadar yukseltir (makeup): once esige gore kazanci geri al
+            y = lim(out.T.astype("float32"), sr).T * np.float32(10.0 ** (thr / 20.0))
+            out = _to_target(y)
+            thr -= max(0.5, ba.true_peak_db(out) - ceiling_db)
+            thr = max(thr, -24.0)
+    tp = ba.true_peak_db(out)
+    if tp > ceiling_db:
+        out = out * np.float32(10.0 ** ((ceiling_db - 0.05 - tp) / 20.0))
+    return out.astype("float32")
+
+
 def render_mixdown(pid: str, out_path: str = "", target_lufs: float = -14.0) -> dict[str, Any]:
     """Projedeki aktif kanallari efektleriyle isleyip tek WAV/MP3 dosyasinda birlestirir."""
     import numpy as np
@@ -1597,30 +1648,7 @@ def render_mixdown(pid: str, out_path: str = "", target_lufs: float = -14.0) -> 
         safe_name = re.sub(r'[<>:"/\\|?*]', "_", str(proj.get("name") or pid)).strip() or pid
         out_path = str(recordings_dir() / f"{safe_name}_mixdown.wav")
 
-    # v2.5.3: Hedef LUFS dengeleme gercek EBU R128 olcumuyle (eskiden RMS-0.691 tahmini birkac dB sapiyordu),
-    # ardindan -1 dBTP tepe sinirlayici (pedalboard Limiter; yoksa dogrusal tepe korumasi).
-    if target_lufs < 0 and float(np.max(np.abs(mix))) > 1e-6:
-        _write_wav_np(out_path, mix, sr)
-        eb = _ebur128(out_path)
-        if eb and eb.get("i") is not None:
-            cur_lufs = float(eb["i"])
-        else:
-            cur_lufs = 20.0 * math.log10(max(float(np.sqrt(np.mean(mix ** 2))), 1e-7)) - 0.691
-        mix *= (10.0 ** (max(-18.0, min(18.0, target_lufs - cur_lufs)) / 20.0))
-    if float(np.max(np.abs(mix))) > 0.891:   # yalniz tepe -1 dBFS'i asarsa sinirlayici
-        try:
-            import pedalboard as pb
-            mix = pb.Pedalboard([pb.Limiter(threshold_db=-1.0, release_ms=120.0)])(mix.T.astype("float32"), sr).T
-            # JUCE Limiter cikisi esik kadar yukseltir; hedefe geri ayarla
-            _write_wav_np(out_path, mix, sr)
-            eb2 = _ebur128(out_path)
-            if eb2 and eb2.get("i") is not None and target_lufs < 0:
-                mix *= (10.0 ** (max(-12.0, min(0.0, target_lufs - float(eb2["i"]))) / 20.0))
-        except Exception:
-            log.debug("Limiter yok, dogrusal tepe korumasi", exc_info=True)
-    peak = float(np.max(np.abs(mix)))
-    if peak > 0.891:   # -1 dBFS
-        mix *= (0.891 / peak)
+    mix = master_to_target(mix, sr, target_lufs)
     _write_wav_np(out_path, mix, sr)
     proj["last_mixdown"] = out_path
     save_project(proj)

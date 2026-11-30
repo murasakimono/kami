@@ -580,3 +580,18 @@ def test_ai_mix_bar_routes_to_mcp_tools(M):
     r = beat_mcp.apply_ai_mix_instruction(pid, "anlamsız bir şey", "vocal1")
     assert r["ok"] and by["vocal1"]["style"]["id"] == "hard"
     assert beat_studio.load_project(pid)["project"]["tracks"][1]["style"]["id"] == "storytelling"
+
+
+def test_master_to_target_true_peak_ceiling():
+    """30.11: -14 LUFS'te gercek tepe -1 dBTP'yi asmamali (Windows'ta +1.3 dBTP tasma bulundu)."""
+    import numpy as np
+    from app.core import beat_studio, beat_analysis as ba
+    sr = 48000
+    t = np.arange(sr * 8) / sr
+    # ara ornek tepesi yuksek, yogun bir sinyal (kare dalgaya yakin + yuksek frekans)
+    x = np.sign(np.sin(2 * np.pi * 997 * t)) * 0.5 + 0.3 * np.sin(2 * np.pi * 11025.3 * t)
+    mix = np.stack([x, x], axis=1).astype("float32")
+    out = beat_studio.master_to_target(mix, sr, -14.0)
+    assert ba.true_peak_db(out) <= -0.95
+    lu = ba.loudness(out)["integrated"]
+    assert lu is not None and lu <= -13.5

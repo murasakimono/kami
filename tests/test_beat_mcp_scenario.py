@@ -201,7 +201,7 @@ def test_scenario_conversation_only_mcp(world):
     # 13) bounce
     bo = srv.tool("kb_bounce", target_lufs=-14)
     assert os.path.isfile(bo["path"]) and abs(bo["duration"] - 32.0) < 3.5
-    assert bo["lufs"] is not None and -30 < bo["lufs"] < -8 and bo["peak_db"] <= 0.0
+    assert bo["lufs"] is not None and -30 < bo["lufs"] < -8 and bo["peak_db"] <= -0.9   # 30.11: gercek tepe -1 dBTP tavani
     _, proj = check("bounce")
     assert proj["last_mixdown"] == bo["path"]
     hist = srv.tool("kb_history", limit=40)["entries"]
