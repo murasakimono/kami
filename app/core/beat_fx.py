@@ -10,6 +10,8 @@ eklentinin kendi penceresi.
   (CUSTOM_FX: ters reverb) zinciri bolumlere ayirir ve her makinede numpy ile islenir.
 - VST3: load_plugin onbellekli havuz (ayni eklenti iki is parcaciginda ayni anda kullanilmaz), durum
   (state_b64 = plugin.raw_state) veya parametre degerleri (params = {ad: raw 0..1}) her islemede uygulanir.
+  B2: values = {gercek_ad: fiziksel deger} (tarz onayarlari, 'Ana ayarlar') beat_vstmap.set_param ile atanir;
+  state_b64'suz modulde havuzdaki ornek once eklentinin ilk durumuna doner (onceki kanalin ayari tasinmaz).
 - vst_params(path): eklentinin parametre listesi (onbellekli; onemli ilk 24 + arama).
 - open_editor(path, state_b64): plugin.show_editor() bloklar -> ayri SURECTE (python -m app.core.beat_fx
   --vst-editor / Kami.exe --vst-editor) calisir, pencere kapaninca durum JSON dosyasindan geri okunur.
