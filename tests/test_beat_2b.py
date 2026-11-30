@@ -529,7 +529,7 @@ def test_default_buses_prefer_vst_else_builtin(mb, bs):
     look = {"/vst/ValhallaSupermassive.vst3": ["mix", "feedback"], "/vst/MDelay.vst3": ["dry_wet", "time"]}
     v = mb.default_buses(plugins, 120, param_lookup=lambda p: look.get(p))
     assert v[0]["fx"][0]["type"] == "vst3" and v[0]["fx"][0]["params"] == {"mix": 1.0} and v[0]["engine"] == "vst"
-    assert v[1]["fx"][0]["name"] == "MDelay" and v[1]["fx"][0]["params"] == {"dry_wet": 1.0}
+    assert v[1]["fx"][0].get("type") == "delay" and v[1]["fx"][0].get("sync") == "1/4"   # 30.11: delay bus BPM kilitli yerlesik
     # BPM degisince yerlesik delay yeniden kilitlenir
     assert mb.bus_chain(b[1], 140.0)[0]["delay_seconds"] == pytest.approx(60 / 140.0)
 

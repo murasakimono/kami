@@ -559,7 +559,7 @@
         for (let px = 0; px < w; px++) {
           const tl0 = x2t(v0 + px), tl1 = x2t(v0 + px + 1);
           const src0 = c.src_in + (tl0 - s), src1 = c.src_in + (tl1 - s);
-          const p = peakAt(c.path, rate, Math.floor(src0 * rate), Math.max(Math.floor(src0 * rate), Math.ceil(src1 * rate) - 1));
+          const p = peakAt(srcOf(c), rate, Math.floor(src0 * rate), Math.max(Math.floor(src0 * rate), Math.ceil(src1 * rate) - 1));
           if (p < 0) continue;
           const rel = tl0 - s;
           let env = gain;

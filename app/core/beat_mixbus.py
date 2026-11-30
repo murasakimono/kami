@@ -160,13 +160,15 @@ def _bus_steps():
 
 def default_buses(plugins: list[dict[str, Any]] | None = None, bpm: float = 0.0, use_vst: bool = True,
                   param_lookup=None) -> list[dict[str, Any]]:
-    """Varsayilan iki bus: Reverb (Supermassive tercih, yoksa yerlesik %100 islak) ve Delay (MDelay tercih, yoksa
-    yerlesik BPM'e kilitli 1/4)."""
+    """Varsayilan iki bus: Reverb (Supermassive tercih, yoksa yerlesik %100 islak) ve Delay (yerlesik, BPM'e kilitli
+    1/4; MDelay BPM alamadigi icin varsayilan degil)."""
     from app.core import beat_style as bst
     verb, dly = _bus_steps()
     out = []
     for bid, name, st in (("reverb", "Reverb", verb), ("delay", "Delay", dly)):
-        r = bst.resolve_steps([st], plugins, use_vst, bpm, param_lookup)
+        # 30.11: MDelay'e proje BPM'i aktarilamiyor (parametre adi/senkron bilinmiyor) -> Delay bus'i varsayilan
+        # olarak BPM'e kilitli yerlesik delay kullanir; MDelay istenirse bus zincirine elle eklenebilir.
+        r = bst.resolve_steps([st], plugins, use_vst and bid != "delay", bpm, param_lookup)
         fx = r["fx"]
         for f in fx:
             f.pop("style_role", None)
