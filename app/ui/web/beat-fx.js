@@ -295,11 +295,13 @@
   // ---- 2b: send/bus + vokale yer acma (Python beat_mixbus ile ayni kurallar) ----
   const SEND_OFF_DB = -60;
   function activeSends(tr, buses) {
-    const s = tr?.sends;
-    if (!s || typeof s !== "object") return {};
+    const s = tr?.sends && typeof tr.sends === "object" ? tr.sends : {};
+    if (!Object.keys(s).length && !(Array.isArray(tr?.throws) && tr.throws.length)) return {};
     const live = new Set((buses || []).filter((b) => b && !b.mute).map((b) => b.id));
     const out = {};
     for (const [k, v] of Object.entries(s)) if (live.has(k) && v !== null && Number(v) > SEND_OFF_DB) out[k] = Number(v);
+    // B3: yalniz efekt atmasi olan bus da aktif (Python active_sends ile ayni; zarf sunucuda render edilir)
+    for (const t of Array.isArray(tr?.throws) ? tr.throws : []) if (t && live.has(t.bus) && !(t.bus in out)) out[t.bus] = SEND_OFF_DB;
     return out;
   }
   function makeRoomOn(tr) {
@@ -325,14 +327,14 @@
     const cl = c.clean && c.clean.file && !c.clean.off && ab !== "raw" ? c.clean.file : "";
     return [c.id, c.path, c.src_in, c.src_out, c.start, c.gain_db, c.fade_in, c.fade_out,
       !!c.muted, c.stack_id || "", !!c.stack_active, c.fx || null, !!c.skip_track_fx,
-      Number(c.pan) || 0, Number(c.tail_sec) || 0, Number(c.head_sec) || 0, cl];       // 2a: klip pan'i + kuyruk
+      Number(c.pan) || 0, Number(c.tail_sec) || 0, Number(c.head_sec) || 0, cl, c.comp || null];   // 2a: pan + kuyruk; B3: comp
   }
   function trackSig(tr, P, ab) {
     const clips = (tr.clips || []).map((c) => clipSig(c, ab));
     const extra = [];
     if (P) {
       const sends = activeSends(tr, P.buses);
-      if (Object.keys(sends).length) extra.push(["s", sends, Number(tr.volume_db) || 0, tr.automation?.volume || [],
+      if (Object.keys(sends).length) extra.push(["s", sends, Number(tr.volume_db) || 0, tr.automation?.volume || [], tr.throws || [],
         (P.buses || []).filter((b) => b.id in sends), Number(P.bpm) || 120]);
       if (makeRoomOn(tr)) extra.push(["m", tr.make_room, vocalKeys(P, tr.id).map((k) => [k.id, Number(k.volume_db) || 0,
         k.automation?.volume || [], (k.fx || []), (k.clips || []).map((c) => clipSig(c, ab))])]);

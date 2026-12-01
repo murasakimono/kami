@@ -79,6 +79,10 @@
     // 2a: klip pan'i (-1..1) ve klip fx kuyrugu / on-kabarmasi (sn); alan yoksa eklenmez (Python ile ayni)
     if ("pan" in c) c.pan = r6(Math.max(-1, Math.min(1, num(c.pan))));
     for (const k of ["tail_sec", "head_sec"]) if (k in c) c[k] = r6(Math.max(0, Math.min(TAIL_MAX, num(c[k]))));
+    if ("comp" in c) {                // B3: akilli comping parcalari (Python normalize ile ayni)
+      const cp = normComp(c.comp);
+      if (cp.length) c.comp = cp; else delete c.comp;
+    }
     return clampFades(c);
   }
 
@@ -197,7 +201,9 @@
   function isAudibleMember(clips, clip) {
     return !clip.stack_id || stackActiveId(clips, clip.stack_id) === clip.id;
   }
-  function stackView(clips) {
+  /** B3: noExpand=false (varsayilan) iken comp'lu destenin aktif uyesi yerine comp'un sanal klipleri (calma);
+      noExpand=true: ham aktif uye (cizim, kimlikle islemler). Python stack_view(clips, expand) ile ayni. */
+  function stackView(clips, noExpand) {
     const act = new Map();
     const out = [];
     for (const c of clips) {
@@ -205,10 +211,158 @@
       if (sid) {
         if (!act.has(sid)) act.set(sid, stackActiveId(clips, sid));
         if (act.get(sid) !== c.id) continue;
+        if (!noExpand && Array.isArray(c.comp) && c.comp.length) {
+          out.push(...compExpand(clips.filter((x) => x.stack_id === sid), c));
+          continue;
+        }
       }
       out.push(copy(c));
     }
     return out;
+  }
+
+  // ---------------- B3: akilli comping (app/core/beat_clips.py ile birebir) ----------------
+  const COMP_MAX = 4000;
+  function normComp(comp) {
+    const out = [];
+    for (const g of Array.isArray(comp) ? comp : []) {
+      if (!g || typeof g !== "object" || Array.isArray(g)) continue;
+      const s0 = num(g.s0, -1), s1 = num(g.s1, -1);
+      const cid = String(g.clip || "");
+      if (s0 < 0 || s1 - s0 < MIN_LEN || !cid) continue;
+      out.push({ s0: r6(s0), s1: r6(s1), clip: cid, take: String(g.take || "") });
+    }
+    out.sort((a, b) => (a.s0 - b.s0) || (a.s1 - b.s1));
+    return out.slice(0, COMP_MAX);
+  }
+  function compMember(members, holder, g) {
+    for (const m of members) if (m.id === g.clip) return m;
+    if (g.take) for (const m of members) if (m.take_id === g.take && m.id !== holder.id) return m;
+    return holder;
+  }
+  function compPieces(members, holder) {
+    const [hs, he] = clipBounds(holder);
+    const off = num(holder.start) - num(holder.src_in);
+    const raw = [];
+    for (const g of normComp(holder.comp)) {
+      const a = r6(Math.max(hs, off + g.s0));
+      const b = r6(Math.min(he, off + g.s1));
+      if (b - a >= MIN_LEN) raw.push([a, b, compMember(members, holder, g)]);
+    }
+    const pieces = [];
+    const push = (a, b, m) => {
+      if (b - a < 1e-9) return;
+      const last = pieces[pieces.length - 1];
+      if (last && last[2] === m && Math.abs(last[1] - a) < 1e-9) last[1] = b;
+      else pieces.push([a, b, m]);
+    };
+    let cur = hs;
+    for (let [a, b, m] of raw) {
+      a = Math.max(a, cur);
+      if (b - a < MIN_LEN) continue;
+      if (a - cur < MIN_LEN) a = cur;
+      push(cur, a, holder);
+      const [ms, me] = clipBounds(m);
+      let ca = Math.max(a, ms), cb = Math.min(b, me);
+      if (m === holder || cb - ca < MIN_LEN) push(a, b, holder);
+      else {
+        if (ca - a < MIN_LEN) ca = a;
+        if (b - cb < MIN_LEN) cb = b;
+        push(a, ca, holder);
+        push(ca, cb, m);
+        push(cb, b, holder);
+      }
+      cur = b;
+    }
+    if (he - cur >= MIN_LEN || !pieces.length) push(cur, he, holder);
+    else pieces[pieces.length - 1][1] = he;
+    return pieces.map(([a, b, m]) => [r6(a), r6(b), m]);
+  }
+  function compExpand(members, holder, xfade = XFADE) {
+    const pieces = compPieces(members, holder);
+    if (pieces.length === 1 && pieces[0][2] === holder) return [copy(holder)];
+    const xf = Math.max(0, num(xfade));
+    const h = xf / 2;
+    const hid = String(holder.id);
+    return pieces.map(([a, b, m], k) => {
+      const lb = k > 0, rb = k < pieces.length - 1;
+      const [ms, me] = clipBounds(m);
+      const lo = lb ? Math.max(ms, a - h) : a;
+      const hi = rb ? Math.min(me, b + h) : b;
+      let c = trimStart(trimEnd(copy(m), hi), lo);
+      c = withFx(setFade(c, lb ? xf : num(holder.fade_in), rb ? xf : num(holder.fade_out)));
+      delete c.comp;
+      c.id = `${hid}~${k}`;
+      c.comp_of = hid;
+      c.comp_src = String(m.id);
+      if (holder.stack_id) { c.stack_id = holder.stack_id; c.stack_active = true; }
+      return c;
+    });
+  }
+  function compHolder(clips, sid) {
+    const aid = stackActiveId(clips, sid);
+    return aid ? clips.find((c) => c.id === aid) || null : null;
+  }
+  function compTimeline(clips, sid) {
+    const holder = compHolder(clips, sid);
+    if (!holder) return [];
+    const mem = clips.filter((c) => c.stack_id === sid);
+    return compPieces(mem, holder).map(([a, b, m]) => ({ t0: a, t1: b, clip_id: String(m.id), take_id: String(m.take_id || "") }));
+  }
+  function compSet(clips, sid, t0, t1, clipId) {
+    const out = clips.map(copy);
+    const holder = compHolder(out, sid);
+    const m = out.find((c) => c.stack_id === sid && c.id === clipId);
+    if (!holder || !m) return out;
+    const off = num(holder.start) - num(holder.src_in);
+    const a = r6(num(t0) - off), b = r6(num(t1) - off);
+    if (b - a < MIN_LEN) return out;
+    const segs = [];
+    for (const g of normComp(holder.comp)) {
+      if (g.s1 <= a || g.s0 >= b) { segs.push(g); continue; }
+      if (g.s0 < a && a - g.s0 >= MIN_LEN) segs.push(Object.assign({}, g, { s1: a }));
+      if (g.s1 > b && g.s1 - b >= MIN_LEN) segs.push(Object.assign({}, g, { s0: b }));
+    }
+    if (m.id !== holder.id) segs.push({ s0: a, s1: b, clip: String(m.id), take: String(m.take_id || "") });
+    segs.sort((x, y) => (x.s0 - y.s0) || (x.s1 - y.s1));
+    const merged = [];
+    for (const g of segs) {
+      const last = merged[merged.length - 1];
+      if (last && last.clip === g.clip && Math.abs(last.s1 - g.s0) < 1e-6) merged[merged.length - 1] = Object.assign({}, last, { s1: g.s1 });
+      else merged.push(Object.assign({}, g));
+    }
+    const i = find(out, holder.id);
+    if (merged.length) out[i].comp = normComp(merged); else delete out[i].comp;
+    return out;
+  }
+  function compClear(clips, sid) {
+    const out = clips.map(copy);
+    for (const c of out) if (c.stack_id === sid) delete c.comp;
+    return out;
+  }
+  function compSetMany(clips, sid, parts) {
+    let out = compClear(clips, sid);
+    for (const p of parts || []) out = compSet(out, sid, num(p.t0), num(p.t1), String(p.clip_id || ""));
+    return out;
+  }
+  function hasComp(clips, sid) {
+    const h = sid ? compHolder(clips, sid) : null;
+    return !!(h && normComp(h.comp).length);
+  }
+  function compFlatten(clips, sid, ids) {
+    const gen = typeof ids === "function" ? ids : (Array.isArray(ids) ? (() => ids.shift() || newId()) : () => newId());
+    const holder = compHolder(clips, sid);
+    if (!holder) return clips.map(copy);
+    const mem = clips.filter((c) => c.stack_id === sid);
+    const flat = compExpand(mem, holder).map((v) => {
+      const c = copy(v);
+      for (const k of ["comp_of", "comp_src", "stack_id", "stack_active", "comp"]) delete c[k];
+      c.id = gen("c");
+      return c;
+    });
+    const first = Math.min(...mem.map((c) => find(clips, c.id)));
+    const rest = clips.filter((c) => c.stack_id !== sid).map(copy);
+    return rest.slice(0, first).concat(flat, rest.slice(first));
   }
   function dissolveSingletons(out) {
     const counts = new Map();
@@ -327,5 +481,9 @@
     trim_end: trimEnd, set_fade: setFade, track_end: trackEnd,
     // R4
     hasClipFx, regionSplit, applyFxToStack, has_clip_fx: hasClipFx, region_split: regionSplit, apply_fx_to_stack: applyFxToStack,
+    // B3: comping
+    normComp, compPieces, compExpand, compHolder, compTimeline, compSet, compSetMany, compClear, hasComp, compFlatten,
+    norm_comp: normComp, comp_expand: compExpand, comp_timeline: compTimeline, comp_set: compSet, comp_set_many: compSetMany,
+    comp_clear: compClear, has_comp: hasComp, comp_flatten: compFlatten,
   };
 })(typeof window !== "undefined" ? window : globalThis);

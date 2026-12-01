@@ -100,7 +100,7 @@
       const lanes = trs.map((tr, ti) => {
         const col = trackColor(tr, trs.filter((x, i) => i < ti && x.role !== "beat").length);
         const all = tr.clips || [];
-        const clips = BC.stackView(all).map((c) => clipHtml(tr, c, col, all)).join("");
+        const clips = BC.stackView(all, true).map((c) => clipHtml(tr, c, col, all)).join("");
         const empty = !(tr.clips || []).length
           ? `<div class="kb-lane-empty">Boş kanal — "📂 Ses" ile ekle veya buraya çift tıkla</div>` : "";
         return `<div class="kb-tl-lane ${tr.id === opts.selTid() ? "sel" : ""} ${tr.mute ? "muted" : ""}" data-lane="${esc(tr.id)}" style="--tc:${col}">${empty}${clips}</div>` + autoLaneHtml(tr, col);
@@ -1207,7 +1207,7 @@
       let targets = [...S.sel];
       if (!targets.length) {   // secim yoksa: secili kanalda calma cizgisinin altindaki klip
         const tr = tracks().find((x) => x.id === opts.selTid());
-        targets = BC.stackView(tr?.clips || []).filter((c) => { const [s, e] = BC.clipBounds(c); return t > s && t < e; }).map((c) => c.id);
+        targets = BC.stackView(tr?.clips || [], true).filter((c) => { const [s, e] = BC.clipBounds(c); return t > s && t < e; }).map((c) => c.id);
       }
       if (!targets.length) { opts.onStatus?.("Çalma çizgisinin altında bölünecek klip yok."); return; }
       opts.edit("Böl", () => {

@@ -193,19 +193,77 @@ def normalize_buses(buses: Any) -> list[dict[str, Any]]:
 
 
 def active_sends(tr: dict[str, Any], buses: list[dict[str, Any]] | None) -> dict[str, float]:
-    """{bus_id: dogrusal kazanc} — bus'i olmayan, mute'lu ya da -60 dB alti send'ler haric."""
+    """{bus_id: dogrusal kazanc} — bus'i olmayan, mute'lu ya da -60 dB alti send'ler haric.
+    B3: yalniz efekt atmasi (throws) olan bus da 0.0 sabit kazancla listelenir (zarf send_env'de)."""
     s = tr.get("sends")
-    if not isinstance(s, dict) or not s:
+    th = normalize_throws(tr.get("throws"))
+    if (not isinstance(s, dict) or not s) and not th:
         return {}
     live = {b["id"] for b in normalize_buses(buses) if not b["mute"]}
     out = {}
-    for bid, db in s.items():
+    for bid, db in (s.items() if isinstance(s, dict) else []):
         if bid not in live or db is None:
             continue
         d = _num(db, SEND_OFF_DB)
         if d > SEND_OFF_DB:
             out[str(bid)] = 10.0 ** (min(12.0, d) / 20.0)
+    for t in th:
+        if t["bus"] in live and t["bus"] not in out:
+            out[t["bus"]] = 0.0
     return out
+
+
+# ---------------- B3: efekt atma (kelimeye send patlamasi) ----------------
+THROW_RAMP = 0.02             # sn: patlama giris/cikis rampasi (15-30 ms)
+THROW_MAX = 500
+
+
+def normalize_throws(th: Any) -> list[dict[str, Any]]:
+    """[{id, t0, t1, bus, db}] — gecersizler atilir, t0'a gore sirali."""
+    out = []
+    seen = set()
+    for x in th if isinstance(th, list) else []:
+        if not isinstance(x, dict):
+            continue
+        t0, t1 = _num(x.get("t0"), -1.0), _num(x.get("t1"), -1.0)
+        bus = str(x.get("bus") or "").strip()[:24]
+        tid = str(x.get("id") or "").strip()[:24]
+        if t0 < 0 or t1 - t0 < 0.01 or not bus or not tid or tid in seen:
+            continue
+        seen.add(tid)
+        out.append({"id": tid, "t0": round(t0, 6), "t1": round(t1, 6), "bus": bus,
+                    "db": round(max(-30.0, min(6.0, _num(x.get("db"), -3.0))), 2)})
+    out.sort(key=lambda x: (x["t0"], x["id"]))
+    return out[:THROW_MAX]
+
+
+def send_env(tr: dict[str, Any], bus_id: str, const: float, start_sample: int, n: int, sr: int):
+    """Send kazanci: sabit send ile atma patlamalarinin BUYUGU (dogrusal). Atma yoksa skaler `const` doner
+    (eski yol birebir). Patlama [t0, t1] tam kazanc, oncesinde/sonrasinda THROW_RAMP dogrusal rampa."""
+    import numpy as np
+    th = [t for t in normalize_throws(tr.get("throws")) if t["bus"] == bus_id]
+    if not th:
+        return const
+    t_lo, t_hi = start_sample / sr, (start_sample + n) / sr
+    th = [t for t in th if t["t1"] + THROW_RAMP > t_lo and t["t0"] - THROW_RAMP < t_hi]
+    if not th:
+        return const
+    env = np.full(n, float(const), dtype="float64")
+    tt = (start_sample + np.arange(n, dtype="float64")) / sr
+    for t in th:
+        g = 10.0 ** (t["db"] / 20.0)
+        r = THROW_RAMP
+        e = np.interp(tt, [t["t0"] - r, t["t0"], t["t1"], t["t1"] + r], [0.0, g, g, 0.0], left=0.0, right=0.0)
+        np.maximum(env, e, out=env)
+    return env
+
+
+def apply_send(data, tr: dict[str, Any], bus_id: str, const: float, sr: int, start_sample: int = 0):
+    """post-fader kaynak * send kazanci (skaler ya da zarf)."""
+    g = send_env(tr, bus_id, const, start_sample, len(data), sr)
+    if isinstance(g, float) or getattr(g, "ndim", 0) == 0:
+        return (data * g).astype("float32")
+    return (data * g[:, None]).astype("float32")
 
 
 def bus_chain(bus: dict[str, Any], bpm: float) -> list[dict[str, Any]]:

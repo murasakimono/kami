@@ -1235,6 +1235,7 @@ def _preview_ctx_sig(tr: dict[str, Any], ctx: dict[str, Any], t0: float, t1: flo
         bl = [b for b in beat_mixbus.normalize_buses(buses) if b["id"] in sends]
         out.append(["s", sorted((k, round(v, 6)) for k, v in sends.items()), tr.get("volume_db"),
                     beat_mixbus.normalize_automation(tr.get("automation"))["volume"],
+                    beat_mixbus.normalize_throws(tr.get("throws")),
                     [[b["id"], beat_fx.chain_hash(b["fx"]), b["volume_db"]] for b in bl], float(ctx.get("bpm") or 120.0)])
     if beat_mixbus.make_room_active(tr):
         keys = [[k.get("id"), preview_key(k, max(0.0, t0 - beat_mixbus.DUCK_PAD), t1, sr), k.get("volume_db"),
@@ -1286,7 +1287,7 @@ def render_track_preview(tr: dict[str, Any], ctx: dict[str, Any], t0: float, t1:
         acc = {}
         src = beat_mixbus.post_fader(data, tr, sr, a0)
         for bid, g in sends.items():
-            acc[bid] = (src * g).astype("float32")
+            acc[bid] = beat_mixbus.apply_send(src, tr, bid, g, sr, a0)      # B3: atma patlamalari
         out = beat_mixbus.render_buses(acc, buses, sr, float(ctx.get("bpm") or 120.0), info)
         if out is not None:
             bus_ret = np.ascontiguousarray(out[w:w + len(main)], dtype="float32")
@@ -1466,7 +1467,7 @@ def apply_recording(pid: str, track_id: str, audio_path: str, plan: dict[str, An
             return {"ok": False, "error": "no_complete_lap"}
         xf = beat_clips.XFADE
         sid = ""
-        for c in beat_clips.stack_view(clips):
+        for c in beat_clips.stack_view(clips, expand=False):
             if _same_span(c, laps[0]["start"], laps[0]["src_out"] - laps[0]["src_in"]):
                 sid = c.get("stack_id") or ""
                 if not sid:                         # ayni araliktaki tek klip desteye donusur
@@ -1596,7 +1597,7 @@ def mix_stems(proj: dict[str, Any], rendered_tracks: list, max_len: int, sr: int
             a = acc.get(bid)
             if a is None:
                 a = acc[bid] = np.zeros((total_len, 2), dtype="float32")
-            a[off:end] += beat_mixbus.post_fader(data, tr, sr, off) * g
+            a[off:end] += beat_mixbus.apply_send(beat_mixbus.post_fader(data, tr, sr, off), tr, bid, g, sr, off)
     if acc:
         bus_out = beat_mixbus.render_buses(acc, buses, sr, float(proj.get("bpm") or 120.0), fx_info)
         if bus_out is not None:

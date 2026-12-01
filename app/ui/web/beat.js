@@ -1867,7 +1867,7 @@
     const own = new Set((tr.clips || []).map((x) => x.id));
     let ids = [...(TL?.selection() || [])].filter((id) => own.has(id));
     const scope = ids.length ? `${ids.length} klip` : "tüm klipler";
-    if (!ids.length) ids = (recipe.mode === "echo_tail" ? BeatClips.stackView(tr.clips) : tr.clips).map((x) => x.id);
+    if (!ids.length) ids = (recipe.mode === "echo_tail" ? BeatClips.stackView(tr.clips, true) : tr.clips).map((x) => x.id);
     let made = [];
     edit(`Adlib: ${recipe.label} (${scope})`, () => {
       const r = BeatStyle.applyAdlib(tr.clips, ids, recipe);
@@ -2646,7 +2646,7 @@
     for (const tr of PROJ?.tracks || []) {
       if (tr.role === "beat") continue;
       const created = new Map((tr.takes || []).map((t) => [t.id, Number(t.created_at) || 0]));
-      for (const c of BeatClips.stackView(tr.clips || [])) {
+      for (const c of BeatClips.stackView(tr.clips || [], true)) {
         if (!isRecPath(c.path) || c.muted) continue;
         const ts = created.get(c.take_id) || 0;
         if (!best || ts > best.ts || (ts === best.ts && Number(c.start) > Number(best.clip.start))) best = { tr, clip: c, ts };

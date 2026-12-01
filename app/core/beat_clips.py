@@ -102,6 +102,12 @@ def normalize(clip: dict[str, Any]) -> dict[str, Any]:
     for k in ("tail_sec", "head_sec"):
         if k in c:
             c[k] = r6(max(0.0, min(TAIL_MAX, _num(c.get(k)))))
+    if "comp" in c:                    # B3: akilli comping parcalari (yalniz destenin aktif uyesinde anlamli)
+        cp = norm_comp(c.get("comp"))
+        if cp:
+            c["comp"] = cp
+        else:
+            c.pop("comp", None)
     return _clamp_fades(c)
 
 
@@ -267,8 +273,10 @@ def is_audible_member(clips: list[dict[str, Any]], clip: dict[str, Any]) -> bool
     return not sid or stack_active_id(clips, sid) == clip.get("id")
 
 
-def stack_view(clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Duyulan/cizilen klipler: destesiz klipler + her destenin aktif uyesi (liste sirasi korunur)."""
+def stack_view(clips: list[dict[str, Any]], expand: bool = True) -> list[dict[str, Any]]:
+    """Duyulan/cizilen klipler: destesiz klipler + her destenin aktif uyesi (liste sirasi korunur).
+    B3: aktif uyede comp varsa (expand=True) onun yerine comp'un SANAL klipleri gelir (comp_expand); boylece render,
+    analiz, MCP ve bolumler comp'u kendiliginden duyar. expand=False: ham aktif uye (cizim / kimlikle islem)."""
     act: dict[str, str] = {}
     out = []
     for c in clips:
@@ -277,6 +285,9 @@ def stack_view(clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if sid not in act:
                 act[sid] = stack_active_id(clips, sid)
             if act[sid] != c.get("id"):
+                continue
+            if expand and c.get("comp"):
+                out.extend(comp_expand([x for x in clips if x.get("stack_id") == sid], c))
                 continue
         out.append(dict(c))
     return out
@@ -512,3 +523,215 @@ def apply_fx_to_stack(clips: list[dict[str, Any]], clip_id: str) -> list[dict[st
             c["fx"] = _fx_copy(src.get("fx"))
             c["skip_track_fx"] = bool(src.get("skip_track_fx"))
     return out
+
+
+# ---------------- B3: akilli comping (swipe comping) ----------------
+# Comp, destenin AKTIF uyesinde (tutucu) `comp: [{s0, s1, clip, take}]` olarak durur: s0/s1 TUTUCUNUN KAYNAK
+# zamaninda (sn) -> deste tasininca / kirpilinca parcalar kendiliginden dogru yerde kalir. clip: sesi verecek uyenin
+# kimligi, take: onun take_id'si (bolme sonrasi yeni kimlikli parcalarda take_id ile bulunur). Parcalarin disi tutucudan
+# gelir. Baska bir take aktif secilirse comp duyulmaz ama silinmez (tekrar aktif edince geri gelir).
+COMP_MAX = 4000
+
+
+def norm_comp(comp: Any) -> list[dict[str, Any]]:
+    out = []
+    for g in comp if isinstance(comp, list) else []:
+        if not isinstance(g, dict):
+            continue
+        s0, s1 = _num(g.get("s0"), -1.0), _num(g.get("s1"), -1.0)
+        cid = str(g.get("clip") or "")
+        if s0 < 0 or s1 - s0 < MIN_LEN or not cid:
+            continue
+        out.append({"s0": r6(s0), "s1": r6(s1), "clip": cid, "take": str(g.get("take") or "")})
+    out.sort(key=lambda g: (g["s0"], g["s1"]))
+    return out[:COMP_MAX]
+
+
+def _comp_member(members: list[dict[str, Any]], holder: dict[str, Any], g: dict[str, Any]) -> dict[str, Any]:
+    for m in members:
+        if m.get("id") == g.get("clip"):
+            return m
+    if g.get("take"):
+        for m in members:
+            if m.get("take_id") == g.get("take") and m.get("id") != holder.get("id"):
+                return m
+    return holder
+
+
+def comp_pieces(members: list[dict[str, Any]], holder: dict[str, Any]) -> list[list[Any]]:
+    """Tutucunun [bas, bitis] cercevesinin bolunmesi: [[t0, t1, uye], ...] (zaman cizelgesi, ardisik, ayni uyeler
+    birlesik). Uyenin kapsamadigi kisim tutucudan gelir."""
+    hs, he = clip_bounds(holder)
+    off = _num(holder.get("start")) - _num(holder.get("src_in"))
+    raw = []
+    for g in norm_comp(holder.get("comp")):
+        a = r6(max(hs, off + g["s0"]))
+        b = r6(min(he, off + g["s1"]))
+        if b - a >= MIN_LEN:
+            raw.append([a, b, _comp_member(members, holder, g)])
+    pieces: list[list[Any]] = []
+
+    def push(a: float, b: float, m: dict[str, Any]) -> None:
+        if b - a < 1e-9:
+            return
+        if pieces and pieces[-1][2] is m and abs(pieces[-1][1] - a) < 1e-9:
+            pieces[-1][1] = b
+        else:
+            pieces.append([a, b, m])
+    cur = hs
+    for a, b, m in raw:
+        a = max(a, cur)
+        if b - a < MIN_LEN:
+            continue
+        if a - cur < MIN_LEN:
+            a = cur
+        push(cur, a, holder)
+        ms, me = clip_bounds(m)
+        ca, cb = max(a, ms), min(b, me)
+        if m is holder or cb - ca < MIN_LEN:
+            push(a, b, holder)
+        else:
+            if ca - a < MIN_LEN:
+                ca = a
+            if b - cb < MIN_LEN:
+                cb = b
+            push(a, ca, holder)
+            push(ca, cb, m)
+            push(cb, b, holder)
+        cur = b
+    if he - cur >= MIN_LEN or not pieces:
+        push(cur, he, holder)
+    else:
+        pieces[-1][1] = he
+    return [[r6(a), r6(b), m] for a, b, m in pieces]
+
+
+def comp_expand(members: list[dict[str, Any]], holder: dict[str, Any], xfade: float = XFADE) -> list[dict[str, Any]]:
+    """Comp'lu destenin duyulan SANAL klipleri. Her parca ilgili uyenin o araliga kirpilmis kopyasi; ic sinirlarda
+    xfade capraz gecis (punch/region_split geometrisi: sol parca t+xf/2'ye uzar ve fade-out alir, sag parca t-xf/2'den
+    baslar ve fade-in alir). Kimlikler deterministik: <tutucu>~<sira> (onizleme onbellegi kaymaz)."""
+    pieces = comp_pieces(members, holder)
+    if len(pieces) == 1 and pieces[0][2] is holder:
+        return [dict(holder)]
+    xf = max(0.0, _num(xfade))
+    h = xf / 2.0
+    hid = str(holder.get("id"))
+    out = []
+    for k, (a, b, m) in enumerate(pieces):
+        lb, rb = k > 0, k < len(pieces) - 1
+        ms, me = clip_bounds(m)
+        lo = max(ms, a - h) if lb else a
+        hi = min(me, b + h) if rb else b
+        c = trim_start(trim_end(dict(m), hi), lo)
+        c = set_fade(c, xf if lb else _num(holder.get("fade_in")), xf if rb else _num(holder.get("fade_out")))
+        _with_fx(c)
+        c.pop("comp", None)
+        c["id"] = f"{hid}~{k}"
+        c["comp_of"] = hid
+        c["comp_src"] = str(m.get("id"))
+        if holder.get("stack_id"):
+            c["stack_id"] = holder.get("stack_id")
+            c["stack_active"] = True
+        out.append(c)
+    return out
+
+
+def comp_holder(clips: list[dict[str, Any]], stack_id: str) -> dict[str, Any] | None:
+    aid = stack_active_id(clips, stack_id)
+    return next((c for c in clips if c.get("id") == aid), None) if aid else None
+
+
+def comp_timeline(clips: list[dict[str, Any]], stack_id: str) -> list[dict[str, Any]]:
+    """Comp parcalarinin zaman cizelgesi gorunumu: [{t0, t1, clip_id, take_id}] (bosluklar tutucu)."""
+    holder = comp_holder(clips, stack_id)
+    if holder is None:
+        return []
+    mem = [c for c in clips if c.get("stack_id") == stack_id]
+    return [{"t0": a, "t1": b, "clip_id": str(m.get("id")), "take_id": str(m.get("take_id") or "")}
+            for a, b, m in comp_pieces(mem, holder)]
+
+
+def comp_set(clips: list[dict[str, Any]], stack_id: str, t0: float, t1: float, clip_id: str) -> list[dict[str, Any]]:
+    """[t0, t1) araligini (zaman cizelgesi) clip_id take'inden duyur. clip_id destenin uyesi degilse degisiklik yok.
+    Tutucunun kendisi secilirse o aralik varsayilana (tutucu) doner."""
+    out = [dict(c) for c in clips]
+    holder = comp_holder(out, stack_id)
+    m = next((c for c in out if c.get("stack_id") == stack_id and c.get("id") == clip_id), None)
+    if holder is None or m is None:
+        return out
+    off = _num(holder.get("start")) - _num(holder.get("src_in"))
+    a, b = r6(_num(t0) - off), r6(_num(t1) - off)
+    if b - a < MIN_LEN:
+        return out
+    segs = []
+    for g in norm_comp(holder.get("comp")):
+        if g["s1"] <= a or g["s0"] >= b:
+            segs.append(g)
+            continue
+        if g["s0"] < a and a - g["s0"] >= MIN_LEN:
+            segs.append(dict(g, s1=a))
+        if g["s1"] > b and g["s1"] - b >= MIN_LEN:
+            segs.append(dict(g, s0=b))
+    if m.get("id") != holder.get("id"):
+        segs.append({"s0": a, "s1": b, "clip": str(m.get("id")), "take": str(m.get("take_id") or "")})
+    segs.sort(key=lambda g: (g["s0"], g["s1"]))
+    merged: list[dict[str, Any]] = []
+    for g in segs:
+        if merged and merged[-1]["clip"] == g["clip"] and abs(merged[-1]["s1"] - g["s0"]) < 1e-6:
+            merged[-1] = dict(merged[-1], s1=g["s1"])
+        else:
+            merged.append(dict(g))
+    i = _find(out, holder.get("id"))
+    if merged:
+        out[i]["comp"] = norm_comp(merged)
+    else:
+        out[i].pop("comp", None)
+    return out
+
+
+def comp_set_many(clips: list[dict[str, Any]], stack_id: str, parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Butun comp'u bastan kurar: parts = [{t0, t1, clip_id}] (oneri uygulama)."""
+    out = comp_clear(clips, stack_id)
+    for p in parts or []:
+        out = comp_set(out, stack_id, _num(p.get("t0")), _num(p.get("t1")), str(p.get("clip_id") or ""))
+    return out
+
+
+def comp_clear(clips: list[dict[str, Any]], stack_id: str) -> list[dict[str, Any]]:
+    out = [dict(c) for c in clips]
+    for c in out:
+        if c.get("stack_id") == stack_id:
+            c.pop("comp", None)
+    return out
+
+
+def has_comp(clips: list[dict[str, Any]], stack_id: str) -> bool:
+    h = comp_holder(clips, stack_id) if stack_id else None
+    return bool(h and norm_comp(h.get("comp")))
+
+
+def comp_flatten(clips: list[dict[str, Any]], stack_id: str, ids: Any = None) -> list[dict[str, Any]]:
+    """'Duzlestir': comp'un sanal klipleri normal (destesiz) kliplere doner, deste cozulur (diger take'ler projeden
+    cikar; ham dosyalar yerinde). ids: yeni kimlik ureten cagrilabilir (test)."""
+    if isinstance(ids, list):
+        pool = list(ids)
+
+        def gen(kind):
+            return pool.pop(0) if pool else _new_id()
+    else:
+        gen = ids or (lambda kind: _new_id())
+    holder = comp_holder(clips, stack_id)
+    if holder is None:
+        return [dict(c) for c in clips]
+    mem = [c for c in clips if c.get("stack_id") == stack_id]
+    virt = comp_expand(mem, holder)
+    flat = []
+    for v in virt:
+        c = dict(v)
+        for k in ("comp_of", "comp_src", "stack_id", "stack_active", "comp"):
+            c.pop(k, None)
+        c["id"] = gen("c")
+        flat.append(c)
+    first = min(_find(clips, c.get("id")) for c in mem)
+    rest = [dict(c) for c in clips if c.get("stack_id") != stack_id]
+    return rest[:first] + flat + rest[first:]

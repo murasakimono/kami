@@ -279,7 +279,7 @@ def prepare_layer(tracks: list[dict[str, Any]], kind: str, main_id: str, t0: flo
         if target is None and len(mine) >= DOUBLE_MAX:
             target = mine[-1]
     elif kind == "adlib":
-        n = sum(len(beat_clips.stack_view(list(t.get("clips") or []))) for t in mine)
+        n = sum(len(beat_clips.stack_view(list(t.get("clips") or []), expand=False)) for t in mine)
         want = n % 2
         if want < len(mine):
             target = mine[want]
