@@ -717,7 +717,7 @@ def test_ui_wiring_and_js_syntax():
         assert job in Api.JOB_METHODS, job
     assert "P0.lyrics" not in js and ".lyrics =" not in js            # arayuz soz metnine yazmaz
     bj = (WEB / "beat.js").read_text(encoding="utf-8")
-    assert "BeatComp.create" in bj and "COMP?.onKey(e)" in bj and "afterRender: () => COMP?.afterRender()" in bj
+    assert "BeatComp.create" in bj and "COMP?.onKey(e)" in bj and "afterRender: () => { COMP?.afterRender();" in bj   # B4: + TUNE
 
 
 def test_far_extra_words_form_own_block():
