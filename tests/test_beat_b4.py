@@ -773,3 +773,34 @@ def test_old_project_loads_and_renders_same(tmp_path, B):
     a = beat_studio.render_track_audio(ld["tracks"][1], SR)
     b = beat_studio.render_track_audio(raw["tracks"][1], SR)
     assert np.array_equal(a, b) and B.calls == []
+
+
+# ================================================================ 9. Windows dogrulama aracinin saf kisimlari
+def test_verify_tool_pure_parts_and_skip(tmp_path, monkeypatch):
+    import importlib
+    from app.core import beat_fx, beat_pitch
+    V = importlib.import_module("tools.beat_verify_b4")
+    mel = V.synth_melody()
+    c = V.mean_abs_cents(mel, V.SR, beat_pitch.parse_scale("Am"))
+    assert 28.0 <= c <= 42.0
+    x, starts, grid = V.synth_offgrid()
+    d = V.grid_dev_ms(x, V.SR)
+    assert d is not None and 10.0 <= d <= 50.0 and len(starts) == 16
+    assert V.check_tune({"preset": "robot", "before_cents": 35, "after_cents": 4, "finite": True, "same_len": True, "click_ratio": 1.2}) == []
+    assert V.check_tune({"preset": "robot", "before_cents": 35, "after_cents": 20})
+    assert V.check_timing({"before_ms": 30, "after_ms": 5}) == [] and V.check_timing({"before_ms": 30, "after_ms": 31})
+    monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", False)
+    assert V.main(["--out", str(tmp_path)]) == 0
+    rep = json.loads((tmp_path / "b4_rapor.json").read_text("utf-8"))
+    assert rep["skipped"] and "ATLANDI" in V.summarize(rep)
+    monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", None)
+
+
+def test_verify_tool_runs_with_mock(tmp_path, B, monkeypatch):
+    import importlib
+    from app.core import beat_studio
+    V = importlib.import_module("tools.beat_verify_b4")
+    rep = V.verify(tmp_path)
+    assert len(rep["tune"]) == 3 and len(rep["timing"]) == 2 and rep["style"]["engine"] == "autotune"
+    assert all(r["same_len"] for r in rep["tune"] + rep["timing"])
+    assert len(B.calls) >= 6 and "SONUÇ" in V.summarize(rep)         # mock duzeltmez: sorun listelenir ama cokmez
