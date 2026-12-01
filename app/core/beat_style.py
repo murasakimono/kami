@@ -919,9 +919,68 @@ def list_presets(plugins: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     return {"ok": True, "presets": out, "intensity": DEFAULT_INTENSITY}
 
 
+# ---------------- seviye esleme (01.12) ----------------
+# Windows dogrulamasi: onayar zinciri vokalin seviyesini -15..+7 LU oynatiyordu (VST kompresorleri makeup'siz,
+# yerlesik Distortion surusu kazanc ekler). Vokal-beat dengesi bozulur, A/B'de yuksek olan "daha iyi" duyulur.
+# Zincir kanalin kesitinde (en enerjik 10 sn) bir kez islenir, LUFS farki kadar SABIT kazanc sinirlayicidan once
+# eklenir: onizleme == bounce bozulmaz. Kesit ya da pedalboard yoksa dokunulmaz.
+LEVEL_MATCH_S = 10.0
+LEVEL_MATCH_MAX_DB = 18.0
+_LM_CACHE: dict[tuple, float | None] = {}
+
+
+def _resample(x, sr: int, to: int = 48000):
+    import numpy as np
+    if sr == to:
+        return x
+    n = int(round(len(x) * to / sr))
+    S = np.fft.rfft(np.asarray(x, dtype="float64"))
+    Z = np.zeros(n // 2 + 1, dtype=complex)
+    k = min(len(S), len(Z))
+    Z[:k] = S[:k]
+    return (np.fft.irfft(Z, n) * (n / len(x))).astype("float32")
+
+
+def level_match(fx: list[dict[str, Any]], ctx: dict[str, Any] | None) -> tuple[list[dict[str, Any]], float | None]:
+    """(yeni zincir, eklenen kazanc dB | None). Kazanc 'autogain' rollu gain efekti olarak limiter'dan once."""
+    import numpy as np
+    det = beat_vstmap.DET_CACHE.get(str((ctx or {}).get("det_key") or ""))
+    act = [f for f in fx if not f.get("bypass") and f.get("style_role") != "autogain"]
+    if det is None or not act or beat_fx.pedalboard_module() is None:
+        return fx, None
+    lim_i = next((j for j, f in enumerate(fx) if f.get("type") == "limiter" or f.get("style_role") == "limit"), len(fx))
+    body = [f for f in fx[:lim_i] if f.get("style_role") != "autogain"]
+    ck = (ctx.get("det_key"), beat_fx.chain_hash(body))
+    if ck in _LM_CACHE:
+        g = _LM_CACHE[ck]
+    else:
+        g = None
+        try:
+            from app.core import beat_analysis as ba
+            x, sr = det
+            seg = _resample(beat_vstmap.det_excerpt(x, sr, LEVEL_MATCH_S), sr, 48000)
+            st2 = np.ascontiguousarray(np.stack([seg, seg], 1))
+            y, _ = beat_fx.process(st2, 48000, body)
+            lin, lout = ba.loudness(st2).get("integrated"), ba.loudness(y).get("integrated")
+            if lin is not None and lout is not None:
+                g = round(max(-LEVEL_MATCH_MAX_DB, min(LEVEL_MATCH_MAX_DB, float(lin) - float(lout))), 2)
+        except Exception:
+            log.debug("seviye esleme olculemedi", exc_info=True)
+        if len(_LM_CACHE) > 256:
+            _LM_CACHE.clear()
+        _LM_CACHE[ck] = g
+    out = [f for f in fx if f.get("style_role") != "autogain"]
+    if g is None:
+        return out, None
+    if abs(g) >= 0.3:
+        li = next((j for j, f in enumerate(out) if f.get("type") == "limiter" or f.get("style_role") == "limit"), len(out))
+        out.insert(li, {"type": "gain", "gain_db": g, "style_role": "autogain", "name": "Seviye eşleme"})
+    return out, g
+
+
 def resolve(preset_id: str, plugins: list[dict[str, Any]] | None = None, intensity: float = DEFAULT_INTENSITY,
             use_vst: bool = True, bpm: float = 0.0, param_lookup=None, use_sends: bool = False,
-            level_db: Any = None, key: str = "") -> dict[str, Any]:
+            level_db: Any = None, key: str = "", level_match_on: bool = True) -> dict[str, Any]:
     """Onayar kimligi ('hard', 'hard:double', 'u_ab12cd34') -> {fx, steps, name, ...}.
     B2: yerlesik tarzlar adim kurucularla cozulur: level_db (kanalin olculen yuksek bolum seviyesi, dBFS;
     beat_vstmap.measure_level) kompresor/de-esser esigini hedef kazanc azaltmaya gore belirler, key (proje tonu,
@@ -959,7 +1018,13 @@ def resolve(preset_id: str, plugins: list[dict[str, Any]] | None = None, intensi
         if sends:
             notes.append("Reverb/Delay kanal sonunda değil, bus send'i olarak: " + ", ".join(
                 f"{'Reverb' if k == 'reverb' else 'Delay'} {v:+.0f} dB" for k, v in sends.items()))
+    lm_db = None
+    if level_match_on:
+        fx, lm_db = level_match(fx, ctx)
+        if lm_db is not None and abs(lm_db) >= 0.3:
+            notes.append(f"Seviye eşleme: {lm_db:+.1f} dB (önayar kaydın seviyesini değiştirmesin; vokal-beat dengesi korunur)")
     return {"ok": True, "id": preset_id, "base": base, "kind": kind, "name": name, "why": why, "fx": fx,
+            "level_match_db": lm_db,
             "denoise": denoise, "steps": res["steps"], "vst_total": res["vst_total"],
             "vst_installed": res["vst_installed"], "notes": notes, "intensity": float(intensity), "use_vst": bool(use_vst),
             "use_sends": bool(use_sends), "sends": sends,

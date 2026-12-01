@@ -42,6 +42,7 @@ GR_RANGE = (2.0, 10.0)
 SIB_MIN_DROP_DB = 1.0
 WIDTH_MIN_GAIN = 3.0          # % (beat_analysis.stereo width_pct, mono girdi = 0)
 TP_CHANNEL_MAX = 0.0          # kanal zinciri sonunda limiter var: 0 dBTP ustu beklenmez
+LUFS_DELTA_MAX = 2.5          # 01.12: seviye esleme -> onayar vokalin seviyesini ancak bu kadar oynatabilir
 BOUNCE_LUFS, BOUNCE_LUFS_TOL, BOUNCE_TP_MAX = -14.0, 1.0, -1.0
 
 
@@ -270,6 +271,9 @@ def check_style(m: dict[str, Any], traits: dict[str, bool]) -> list[str]:
         w, w0 = m.get("width_pct"), m.get("width_in_pct", 0.0)
         if w is None or w < (w0 or 0.0) + WIDTH_MIN_GAIN:
             flags.append(f"stereo genişlik %{w} (girdi %{w0}) artmadı")
+    dl = m.get("lufs_delta")
+    if m.get("level_matched") and dl is not None and abs(dl) > LUFS_DELTA_MAX:
+        flags.append(f"seviye değişimi {dl:+.1f} LU (seviye eşlemeye rağmen > ±{LUFS_DELTA_MAX:g})")
     pw = m.get("preview_warm_s")
     if pw is not None and pw > PREVIEW_TARGET_S:
         flags.append(f"önizleme {pw:.2f} sn > {PREVIEW_TARGET_S:g} sn")
@@ -420,7 +424,8 @@ def verify_styles(plugins: list[dict[str, Any]], quick: bool = False, bpm: float
         for mode in ("vst", "builtin"):
             r = beat_style.resolve(p["id"], plugins, 50, mode == "vst", bpm, level_db=lvl, key="Am")
             fx = r["fx"]
-            m: dict[str, Any] = {"id": p["id"], "mode": mode, "chain": [f.get("name") or f.get("type") for f in fx],
+            m: dict[str, Any] = {"id": p["id"], "mode": mode, "level_matched": r.get("level_match_db") is not None,
+                                 "level_match_db": r.get("level_match_db"), "chain": [f.get("name") or f.get("type") for f in fx],
                                  "level_in_db": lvl.get("loud_db"), "lufs_in": lin, "width_in_pct": w_in}
             try:
                 y, info = _process(fx, voc)

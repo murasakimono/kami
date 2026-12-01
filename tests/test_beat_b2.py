@@ -807,3 +807,32 @@ def test_unloadable_plugin_falls_back(monkeypatch, tmp_path, st):
     beat_fx.mark_unloadable(str(vp), "scan failure")
     beat_fx.forget_unloadable(str(vp))
     assert not beat_fx.is_unloadable(str(vp))
+
+
+def test_level_match_inserts_fixed_gain_before_limiter(monkeypatch, st, vm):
+    """Zincir seviyeyi yariya indiriyorsa (-6.02 dB) limiter'dan once +6.02 dB sabit kazanc eklenir."""
+    from app.core import beat_fx
+    t = np.arange(SR * 12) / SR
+    x = (0.1 * np.sin(2 * np.pi * 220 * t) * (1 + 0.5 * np.sin(2 * np.pi * 0.5 * t))).astype("float32")
+    key = vm.register_det(x, SR)
+    monkeypatch.setattr(beat_fx, "pedalboard_module", lambda: object())
+    seen = []
+
+    def fake_process(data, sr, fx_list, **kw):
+        seen.append([f.get("type") for f in fx_list])
+        return data * 0.5, {"applied": len(fx_list), "skipped": []}
+    monkeypatch.setattr(beat_fx, "process", fake_process)
+    st._LM_CACHE.clear()
+    fx = [{"type": "compressor", "threshold_db": -20.0, "style_role": "comp"},
+          {"type": "limiter", "threshold_db": -1.0, "style_role": "limit"}]
+    out, g = st.level_match(fx, {"det_key": key})
+    assert g == pytest.approx(6.02, abs=0.05)
+    assert [f.get("style_role") for f in out] == ["comp", "autogain", "limit"] and out[1]["gain_db"] == g
+    assert seen == [["compressor"]]                              # limiter olcume girmez
+    out2, g2 = st.level_match(out, {"det_key": key})             # tekrar: onbellek, cift kazanc yok
+    assert g2 == g and sum(1 for f in out2 if f.get("style_role") == "autogain") == 1 and len(seen) == 1
+    assert st.level_match(fx, {"det_key": ""}) == (fx, None)     # kesit yok -> dokunma
+    r = st.resolve("temiz_trap", [], 50, False, 120, level_db={"loud_db": -22.0, "det_key": key})
+    assert r["level_match_db"] == pytest.approx(6.02, abs=0.05) and any("Seviye eşleme" in n for n in r["notes"])
+    r0 = st.resolve("temiz_trap", [], 50, False, 120, level_db={"loud_db": -22.0, "det_key": key}, level_match_on=False)
+    assert r0["level_match_db"] is None and not any(f.get("style_role") == "autogain" for f in r0["fx"])
