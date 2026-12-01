@@ -650,6 +650,12 @@ def save_project(proj: dict[str, Any]) -> dict[str, Any]:
             proj.clear()
             proj.update(out)
             merged = base is not None
+        relocked = 0
+        try:     # B6: BPM degistiyse 'sync'li delay'ler yeni tempoya (elle degistirilmisler korunur)
+            from app.core import beat_style
+            relocked = beat_style.relock_delays(proj)
+        except Exception:
+            log.debug("Beat: delay yeniden kilitlenemedi", exc_info=True)
         proj["rev"] = max(disk_rev, my_rev) + 1
         proj["updated_at"] = time.time()
         text = json.dumps(proj, ensure_ascii=False, indent=2)
@@ -672,6 +678,8 @@ def save_project(proj: dict[str, Any]) -> dict[str, Any]:
     res: dict[str, Any] = {"ok": True, "path": str(fp), "rev": proj["rev"]}
     if merged:
         res.update(merged=True, project=proj)
+    if relocked:
+        res.update(relocked=relocked, project=proj)     # arayuz kilitlenmis degerleri benimser
     return res
 
 

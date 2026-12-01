@@ -357,7 +357,7 @@
     const r = await api().beat_save_project(PROJ).catch(() => null);
     if (!r?.ok) { SAVE_DIRTY = true; setStatus("⚠ Otomatik kayıt başarısız: " + (r?.error || "?")); return false; }
     if (PROJ !== sentProj) return false;                 // bu arada baska proje acildi
-    if (r.merged && r.project) {
+    if ((r.merged || r.relocked) && r.project) {
       // B1: arada Claude (MCP) yazmisti; Python reddetmeden birlestirdi. Await sirasinda yeni duzenleme yoksa
       // birlesik hali benimse (tek geri al adimi), varsa eski rev'le tekrar kaydet: bir sonraki kayit yine birlesir.
       if (snap() === sent) {
@@ -367,7 +367,7 @@
         TL?.pruneSelection();
         renderProject();
         PREV?.refresh();
-        if (!quiet) mcpToast("Claude'un değişikliği seninkilerle birleştirildi");
+        if (!quiet) mcpToast(r.merged ? "Claude'un değişikliği seninkilerle birleştirildi" : "Delay'ler yeni tempoya kilitlendi");
         return true;
       }
       scheduleSave();

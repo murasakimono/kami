@@ -516,6 +516,67 @@ def resync_fx(fx: dict[str, Any], bpm: float) -> dict[str, Any]:
     return out
 
 
+def _locked_ms(fx: dict[str, Any]) -> tuple[str, float | None]:
+    """(gercek parametre adi | 'delay_seconds', su anki gecikme ms) ya da ('', None)."""
+    if str(fx.get("type")) == "delay":
+        try:
+            return "delay_seconds", float(fx.get("delay_seconds")) * 1000.0
+        except (TypeError, ValueError):
+            return "delay_seconds", None
+    if str(fx.get("type")) == "vst3" and isinstance(fx.get("values"), dict):
+        real, _ = beat_vstmap.real_param(str(fx.get("vst_key") or beat_vstmap.key_for(fx.get("path") or fx.get("name"))),
+                                         "delay_ms")
+        if real and real in fx["values"]:
+            try:
+                return real, float(fx["values"][real])
+            except (TypeError, ValueError):
+                return real, None
+    return "", None
+
+
+def relock_delays(proj: dict[str, Any]) -> int:
+    """B6 (01.12; B2 EKSIK'i): BPM degisince 'sync'li delay'ler (kanal, klip, bus; yerlesik ya da MDelay) yeni tempoya
+    yeniden kilitlenir. Her kilitte ayarlanan sure 'sync_ms' damgasina yazilir; sonraki kilitte deger damgadan
+    farkliysa kullanici (ya da Claude) sureyi elle degistirmistir -> kilit birakilir ('sync' silinir), degere
+    dokunulmaz. Idempotent; degisen efekt sayisini doner."""
+    try:
+        bpm = float(proj.get("bpm") or 0.0)
+    except (TypeError, ValueError):
+        return 0
+    if bpm <= 0:
+        return 0
+    lists: list[list[dict[str, Any]]] = []
+    for tr in proj.get("tracks") or []:
+        lists.append(tr.get("fx") or [])
+        for c in tr.get("clips") or []:
+            lists.append(c.get("fx") or [])
+    for b in proj.get("buses") or []:
+        lists.append(b.get("fx") or [])
+    n = 0
+    for lst in lists:
+        for i, f in enumerate(lst):
+            if not isinstance(f, dict) or not f.get("sync"):
+                continue
+            key, cur = _locked_ms(f)
+            if not key or cur is None:
+                continue
+            stamp = f.get("sync_ms")
+            if stamp is not None and abs(cur - float(stamp)) > 1.0:
+                nf = {k: v for k, v in f.items() if k not in ("sync", "sync_ms")}     # elle degismis: kilit birak
+                lst[i] = nf
+                n += 1
+                continue
+            want = beat_vstmap.note_ms(bpm, str(f["sync"]))
+            if abs(cur - want) <= 0.5 and stamp is not None:
+                continue
+            nf = resync_fx(f, bpm)
+            nf["sync_ms"] = round(want, 3)
+            if nf != f:
+                lst[i] = nf
+                n += 1
+    return n
+
+
 # ---------------- yogunluk olcekleme ----------------
 _WET_PARAM = ("mix", "wet", "depth", "amount", "width")
 _WET_LOGICAL = ("mix_pct", "depth_pct", "width_pct", "amount_pct")
