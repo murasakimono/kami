@@ -274,6 +274,7 @@ def nearest_note(sec: float, bpm: float, tol: float = 0.09) -> str:
 
 
 ECHO_MIN_PROM = 0.07
+ECHO_MAX_CV = 0.35            # dilimler arasi korelasyon degiskenligi: surekli delay ~0.05, tesaduf ~0.5
 ECHO_SR = 8000
 
 
@@ -284,7 +285,7 @@ def echo_detect(m, sr: int) -> dict[str, Any]:
     np = _np()
     from app.core import beat_pitch
     y = beat_pitch.decimate_to(np.asarray(m, dtype="float32"), sr, ECHO_SR).astype("float64")
-    out = {"prom": 0.0, "ms": None, "level_db": None}
+    out = {"prom": 0.0, "raw_prom": 0.0, "cv": None, "ms": None, "level_db": None}
     if len(y) < ECHO_SR * 2:
         return out
     y = y[: ECHO_SR * 60]
@@ -311,7 +312,22 @@ def echo_detect(m, sr: int) -> dict[str, Any]:
         k = bk - w + int(np.argmax(a0[bk - w:bk + w + 1]))
         p = min(0.49, float(a0[k]))
         g = (1.0 - math.sqrt(max(0.0, 1.0 - 4.0 * p * p))) / (2.0 * p) if p > 1e-6 else 0.0
-        out = {"prom": best, "ms": k / ECHO_SR * 1000.0, "level_db": 20.0 * math.log10(max(g, 1e-6))}
+        # tutarlilik: surekli delay her dilimde ayni gecikmede ayni korelasyonu verir; tesadufen ayni notalari
+        # tekrarlayan heceler (sentetik ya da sert tune'lu tekrar) dilimden dilime cok degisir
+        yb = np.fft.irfft(X, n2)[: len(y)]
+        K = int(min(6, len(yb) // int(2.5 * ECHO_SR)))
+        cv = 0.0
+        if K >= 3:
+            Lk = len(yb) // K
+            rs = []
+            for j in range(K):
+                seg = yb[j * Lk:(j + 1) * Lk]
+                den = max(float(np.dot(seg, seg)), 1e-20)
+                rs.append(max(float(np.dot(seg[dd:], seg[:-dd])) / den for dd in range(max(1, k - 3), k + 4)))
+            mu = float(np.mean(rs))
+            cv = float(np.std(rs) / mu) if mu > 1e-6 else 9.0
+        out = {"prom": best if cv <= ECHO_MAX_CV else 0.0, "raw_prom": best, "cv": round(cv, 3),
+               "ms": k / ECHO_SR * 1000.0, "level_db": 20.0 * math.log10(max(g, 1e-6))}
     return out
 
 
@@ -409,7 +425,7 @@ def _space_metrics(m, sr: int, bpm: float) -> dict[str, Any]:
     out["_clean"] = mc
     out["delay"] = {"on": has_delay, "ms": _r(dl["ms"], 1) if has_delay else None, "note": note,
                     "level_db": _r(dl["level_db"]) if has_delay else None, "prom": _r(dl["prom"], 3),
-                    "cand_ms": _r(dl["ms"], 1)}
+                    "raw_prom": _r(dl.get("raw_prom"), 3), "cv": dl.get("cv"), "cand_ms": _r(dl["ms"], 1)}
     return out
 
 

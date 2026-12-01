@@ -475,6 +475,11 @@ def kb_open(pid: str) -> dict:
             raise ToolError(f"Proje bulunamadı: {key}. " + _recent_hint())
         key = m[0]["id"]
     set_current(key, "mcp")
+    try:      # B5b: proje acikken gunde 1 bulut yedegi (ayar aciksa; arka planda)
+        from app.core import beat_cloud
+        threading.Thread(target=lambda: beat_cloud.maybe_auto(key, "daily", _settings()), daemon=True).start()
+    except Exception:
+        pass
     return {**project_summary(load(key), "short"), "summary": "Proje açıldı."}
 
 
@@ -2677,6 +2682,295 @@ def kb_bus_fx(action: str, bus: str = "", name: str = "", preset: str = "", volu
     return {"ok": True, "bus": b["id"], "buses": view(pr),
             "summary": _BUS_DONE.get(action, "") + f": {b['name']} ({b['id']}) — {_fx_brief(b.get('fx'))}"
                        + (f" [{res.get('engine')}]" if res.get("engine") else "")}
+
+
+# ================================================================ B5b: BU SARKIDAKI VOKAL GIBI + SURUMLER + BULUT YEDEGI
+_VREF: dict[tuple, dict[str, Any]] = {}
+_VREF_CANCEL: dict[str, threading.Event] = {}
+
+
+def _vref_brief(res: dict[str, Any]) -> dict[str, Any]:
+    plan = res.get("plan") or {}
+    t = plan.get("targets") or {}
+    return {"ref": res.get("ref_name"), "mode": res.get("mode"), "reliable": res.get("reliable"),
+            "warning": res.get("warning", ""), "comparison": (res.get("compare") or {}).get("lines") or [],
+            "metrics": [{k: r.get(k) for k in ("name", "ref", "you", "diff", "word", "dir", "conf")}
+                        for r in (res.get("compare") or {}).get("rows") or []],
+            "preset_name": plan.get("name"), "chain": _fx_brief(plan.get("fx")), "sends": plan.get("sends") or {},
+            "bus_presets": {k: v.get("name") for k, v in (plan.get("bus") or {}).items()},
+            "targets": {k: t.get(k) for k in ("comp_gr", "comp_ratio", "deess_db", "sat_drive", "tune", "double",
+                                              "reverb", "delay") if k in t},
+            "eq_max_db": max([abs(v) for _, v in t.get("eq_curve") or []] or [0.0]),
+            "verify": (plan.get("report") or {}).get("lines") or [], "engine": plan.get("engine"),
+            "rounds": len(plan.get("rounds") or [])}
+
+
+@tool("kb_vocal_like", "'Bu şarkıdaki vokal gibi': referans şarkının vokalini ayırır (UVR; yoksa tam miks üzerinden kaba "
+      "tahmin), parlaklık / yoğunluk / yankı / delay / doygunluk / ton düzeltme / double ölçer, kanaldaki vokali "
+      "karşılaştırır ve benzer zincir kurar ('Referans: <şarkı>' önayarı; EQ en çok ±8 dB, seviye eşlemeli), önce/sonra "
+      "doğrular. action: analyze (yalnız öneri, projeye yazmaz) / apply (kanala uygular, tek geri al; bus önayarı da "
+      "seçilir) / cancel (job_id). Uzun sürebilir: bitmezse job_id döner (kb_job_status). 'Vokalimi şu şarkıdaki gibi "
+      "yap' isteği: action=apply.", {
+          "ref": {"type": "string", "description": "Referans ses dosyası (boş: projenin A/B referansı)"},
+          "track": TRACK, "action": {"type": "string", "enum": ["analyze", "apply", "cancel"]},
+          "amount": {"type": "number", "description": "0-100: farkın ne kadarı kapatılsın (varsayılan 100)"},
+          "use_vst": B_, "set_buses": {"type": "boolean", "description": "Reverb/Delay bus zincirini referansın yankı "
+                                                                          "türüne çevir (varsayılan true)"},
+          "open_double": {"type": "boolean", "description": "Referansta double varsa boş Double katman kanalı aç"},
+          "job_id": S_, "wait": WAIT, "pid": PID})
+def kb_vocal_like(ref: str = "", track: str = "vocal1", action: str = "analyze", amount: float = 100.0,
+                  use_vst: bool = True, set_buses: bool = True, open_double: bool = False, job_id: str = "",
+                  wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_vocalref, beat_vstmap
+    if action == "cancel":
+        ev = _VREF_CANCEL.get(str(job_id or ""))
+        if ev is None:
+            raise ToolError("Bu kimlikte süren vokal analizi yok.")
+        ev.set()
+        return {"ok": True, "summary": "İptal istendi."}
+    pr = load(pid)
+    tr = _track(pr, track, "vocal1")
+    tid, pid_ = tr["id"], pr["id"]
+    refp = _audio_path(ref) if str(ref or "").strip() else beat_vocalref.project_ref(pr)
+    if not refp:
+        raise ToolError("Referans şarkı yok: ref ile dosya ver ya da kb_reference_set ile projeye ekle.")
+    amt = max(0.0, min(100.0, float(amount if amount is not None else 100.0)))
+    ev = threading.Event()
+    holder: dict[str, Any] = {"pct": 0, "text": "Başlıyor…"}
+
+    def prog(f, text=""):
+        holder["pct"] = int(round(float(f) * 100))
+        if text:
+            holder["text"] = text
+
+    def get_res():
+        key = (pid_, tid, refp, amt)
+        hit = _VREF.get(key)
+        if hit is not None:
+            return hit
+        p2 = load(pid_)
+        t2 = _track(p2, tid)
+        try:
+            lvl = _bs().track_level(t2)
+            lvl = lvl if lvl.get("ok") else None
+        except Exception:
+            lvl = None
+        res = beat_vocalref.analyze(p2, tid, refp, amt, _plugins(), bool(use_vst), lvl, beat_vstmap.project_key(p2),
+                                    prog, ev)
+        if not res.get("ok"):
+            err = res.get("error")
+            msg = {"no_clips": "Kanalda klip yok.", "no_vocal": "Kanalda vokal bulunamadı.",
+                   "cancelled": "İptal edildi.", "no_reference": "Referans şarkı yok."}.get(err, _err_text(err))
+            raise ToolError(msg + (" " + res["hint"] if res.get("hint") else ""))
+        if len(_VREF) > 16:
+            _VREF.clear()
+        _VREF[key] = res
+        return res
+
+    def run():
+        res = get_res()
+        out = {"ok": True, **_vref_brief(res)}
+        if action != "apply":
+            out["summary"] = res.get("summary") or ""
+            return out
+        sv = beat_vocalref.save_preset(res)
+        pres = (sv.get("preset") or {}).get("id", "")
+
+        def fn(p):
+            return beat_vocalref.apply_plan(p, tid, res, pres, bool(set_buses), bool(open_double))
+        _, done = mutate(pid_, f"Claude: {res['plan']['name']} uygulandı", fn)
+        out.update(applied=done["done"], preset_id=pres,
+                   summary=" · ".join(done["done"]) + ". " + " ".join(((res["plan"].get("report") or {}).get("lines") or [])[:1]))
+        return out
+    r = start_job("vocal_like", run, wait, progress=lambda: dict(holder))
+    if r.get("job_id"):
+        _VREF_CANCEL[r["job_id"]] = ev
+    return r
+
+
+@tool("kb_vocal_compare", "Referans şarkının vokali ile kanaldaki vokalin parmak izi karşılaştırması (parlaklık, gövde, "
+      "çamur, hava, sibilans, yoğunluk, yankı + sınıf, delay notası, doygunluk, ton düzeltme, genişlik; her biri güvenle). "
+      "Mevcut zincir varsa onunla da karşılaştırır. Projeye yazmaz.", {
+          "ref": {"type": "string", "description": "Referans ses dosyası (boş: projenin A/B referansı)"},
+          "track": TRACK, "wait": WAIT, "pid": PID})
+def kb_vocal_compare(ref: str = "", track: str = "vocal1", wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_vocalref
+    pr = load(pid)
+    tr = _track(pr, track, "vocal1")
+    refp = _audio_path(ref) if str(ref or "").strip() else beat_vocalref.project_ref(pr)
+    if not refp:
+        raise ToolError("Referans şarkı yok: ref ile dosya ver ya da kb_reference_set ile projeye ekle.")
+    bpm = float(pr.get("bpm") or 0.0)
+
+    def run():
+        rf = beat_vocalref.ref_fingerprint(refp, bpm)
+        if not rf.get("ok"):
+            raise ToolError(_err_text(rf.get("error")))
+        xd = beat_vocalref.excerpt_active(beat_vocalref.track_audio(tr, False), beat_vocalref.SR, beat_vocalref.MAX_ANALYZE_S)
+        dry = beat_vocalref.fingerprint(xd, beat_vocalref.SR, bpm)
+        if dry.get("error"):
+            raise ToolError("Kanalda vokal bulunamadı.")
+        c = beat_vocalref.compare(rf["fp"], dry)
+        out = {"ok": True, "ref": beat_vocalref.song_name(refp), "mode": rf["mode"],
+               "rows": [{k: r.get(k) for k in ("name", "ref", "you", "diff", "word", "dir", "conf")} for r in c["rows"]],
+               "lines": c["lines"], "distance": c["distance"], "tone_db": c["tone_db"],
+               "reverb": {"ref": rf["fp"].get("rev_class"), "you": dry.get("rev_class"), "rt_ref": rf["fp"].get("rt_s")},
+               "delay": {"ref": rf["fp"].get("delay"), "you": dry.get("delay")},
+               "tune": {"ref": rf["fp"].get("tune_class"), "you": dry.get("tune_class")}}
+        if tr.get("fx") or tr.get("sends"):
+            xc = beat_vocalref.excerpt_active(beat_vocalref.track_audio(tr, True), beat_vocalref.SR, beat_vocalref.MAX_ANALYZE_S)
+            cc = beat_vocalref.compare(rf["fp"], beat_vocalref.fingerprint(xc, beat_vocalref.SR, bpm), "mevcut zincirinden")
+            out["current_chain"] = cc["lines"]
+        if rf["mode"] == "mix":
+            out["warning"] = "UVR yok: kaba tahmin (tam miks). " + beat_vocalref.uvr_status()["hint"]
+        out["summary"] = " ".join(c["lines"][:4]) or "Belirgin fark yok."
+        return out
+    return start_job("vocal_compare", run, wait)
+
+
+@tool("kb_versions", "Proje sürüm geçmişi. action: list / save (name: 'Mix v1'; adlı sürümler hiç silinmez) / compare "
+      "(version ↔ other; other boş = şimdiki: kanal, klip, efekt, seviye, bölüm, master, söz zamanlaması, tune, comp, "
+      "throws farkları) / restore (sürüme dön; önce şimdiki durum saklanır, kb_undo ile geri alınır) / copy (sürümden "
+      "yeni proje) / listen (sürüm ve şimdiki master'lı, seviye eşit A/B dosyaları). version: kimlik, ad, 'son', "
+      "'önceki' ya da 'dün' (dünden kalan en yeni). 'Dünkü sürüme dön': action=restore, version='dün'.", {
+          "action": {"type": "string", "enum": ["list", "save", "compare", "restore", "copy", "listen"]},
+          "version": S_, "other": S_, "name": S_, "start": N_, "dur": N_, "limit": {"type": "integer"},
+          "wait": WAIT, "pid": PID})
+def kb_versions(action: str = "list", version: str = "", other: str = "", name: str = "", start: float = 0.0,
+                dur: float = 30.0, limit: int = 20, wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_versions as BV
+    pid_ = cur_pid(pid)
+    if action == "list":
+        items = BV.list_versions(pid_)[: max(1, int(limit or 20))]
+        return {"ok": True, "versions": [{k: e.get(k) for k in ("id", "name", "when", "source_label", "summary", "named")}
+                                         for e in items],
+                "summary": f"{len(items)} sürüm" + (f"; en yeni: {items[0]['name']} ({items[0]['when']})" if items else "")}
+    if action == "save":
+        r = BV.save(pid_, str(name or ""), "manual")
+        if not r.get("ok"):
+            raise ToolError(_err_text(r.get("error")))
+        return {"ok": True, "version": r["version"]["id"], "name": r["version"]["name"],
+                "summary": f"Sürüm kaydedildi: {r['version']['name']} ({r['version']['summary']})."}
+    e = BV.find(pid_, str(version or "son"))
+    if e is None:
+        raise ToolError(f"Sürüm bulunamadı: {version or 'son'}. kb_versions action=list ile bak.")
+    if action == "compare":
+        r = BV.compare(pid_, e["id"], str(other or "current"))
+        if not r.get("ok"):
+            raise ToolError("Karşılaştırılacak sürüm bulunamadı.")
+        return {"ok": True, "from": r["from"], "to": r["to"], "lines": r["lines"], "same": r["same"],
+                "summary": f"{r['from']} → {r['to']}: " + " · ".join(r["lines"][:5])}
+    if action == "restore":
+        _busy(pid_, True, "sürüme dön")
+        try:
+            r = BV.restore(pid_, e["id"])
+        finally:
+            _busy(pid_, False)
+        if not r.get("ok"):
+            raise ToolError(_err_text(r.get("error")))
+        return {"ok": True, "restored": e["name"], "rev": r["rev"],
+                "summary": f"'{e['name']}' sürümüne dönüldü ({e['when'] if 'when' in e else ''}). Önceki durum "
+                           f"'Geri yüklemeden önce' sürümü olarak saklandı; kb_undo ile geri alınır."}
+    if action == "copy":
+        r = BV.copy_as_new(pid_, e["id"], str(name or ""))
+        if not r.get("ok"):
+            raise ToolError(_err_text(r.get("error")))
+        set_current(r["pid"], "mcp")
+        return {"ok": True, "pid": r["pid"], "name": r["name"], "summary": f"Yeni proje açıldı: {r['name']} ({r['pid']})."}
+    if action == "listen":
+        def run():
+            r = BV.listen(pid_, e["id"], float(start or 0.0), float(dur or 30.0))
+            if not r.get("ok"):
+                raise ToolError(_err_text(r.get("error")))
+            r["summary"] = f"A/B hazır: sürüm {r['version']} · şimdiki {r['current']} (ikisi de {r['matched_lufs']} LUFS)."
+            return r
+        return start_job("version_listen", run, wait)
+    raise ToolError(f"Bilinmeyen işlem: {action}")
+
+
+@tool("kb_backup", "Bulut (Google Drive eşitleme klasörü) yedeği. action: status (klasör bulundu mu, otomatik ayarlar) / now "
+      "(şimdi yedekle: proje + sürüm geçmişi + kullanılan tüm sesler; aynı ses bir kez) / list / restore (path: .kbeatpack "
+      "ya da 'son'; mode new = yeni proje, overwrite = bu projenin üzerine, önce sürüm) / set (cloud_dir, auto_bounce, "
+      "auto_daily, keep). Ayarlar ve token'lar pakete girmez. 'Bu projeyi Drive'a yedekle': action=now.", {
+          "action": {"type": "string", "enum": ["status", "now", "list", "restore", "set"]},
+          "path": S_, "mode": {"type": "string", "enum": ["new", "overwrite"]},
+          "cloud_dir": S_, "auto_bounce": B_, "auto_daily": B_, "keep": {"type": "integer"}, "wait": WAIT, "pid": PID})
+def kb_backup(action: str = "status", path: str = "", mode: str = "new", cloud_dir: str | None = None,
+              auto_bounce: bool | None = None, auto_daily: bool | None = None, keep: int | None = None,
+              wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_cloud as C
+    st_obj = _settings()
+    if action == "set":
+        try:
+            if cloud_dir is not None:
+                d = str(cloud_dir or "").strip()
+                if d and not os.path.isdir(d):
+                    raise ToolError(f"Klasör yok: {d}")
+                st_obj.set("beat_cloud_dir", d)
+            if auto_bounce is not None:
+                st_obj.set("beat_cloud_auto_bounce", bool(auto_bounce))
+            if auto_daily is not None:
+                st_obj.set("beat_cloud_auto_daily", bool(auto_daily))
+            if keep is not None:
+                st_obj.set("beat_cloud_keep", int(keep))
+        except (KeyError, ValueError, TypeError) as exc:
+            raise ToolError(f"Ayar kaydedilemedi: {exc}")
+        action = "status"
+    if action == "status":
+        s = C.status(st_obj)
+        return {"ok": True, "found": s["ok"], "dir": s["dir"], "source": s["source"], "auto_bounce": s["auto_bounce"],
+                "auto_daily": s["auto_daily"], "keep": s["keep"],
+                "candidates": [c["path"] for c in s["candidates"]], "others": [c["path"] for c in s["others"]],
+                "summary": s["message"]}
+    if action == "list":
+        nm = ""
+        try:
+            nm = load(pid).get("name") or ""
+        except ToolError:
+            nm = ""
+        r = C.list_backups(None, nm, st_obj)
+        return {"ok": True, "dir": r["dir"], "backups": [{k: b[k] for k in ("path", "when", "project", "files", "reason")}
+                                                         for b in r["backups"][:20]],
+                "summary": f"{len(r['backups'])} yedek" + (f"; en yeni {r['backups'][0]['when']}" if r["backups"] else "")}
+    if action == "now":
+        pid_ = cur_pid(pid)
+
+        def run():
+            r = C.backup_now(pid_, settings=st_obj)
+            if not r.get("ok"):
+                raise ToolError(r.get("message") or _err_text(r.get("error")))
+            return {k: r[k] for k in ("ok", "path", "files", "assets_new", "assets_reused", "bytes_copied", "missing",
+                                      "summary")}
+        return start_job("backup", run, wait)
+    if action == "restore":
+        pack = str(path or "").strip()
+        if pack in ("", "son", "last"):
+            nm = load(pid).get("name") or ""
+            items = C.list_backups(None, nm, st_obj)["backups"]
+            if not items:
+                raise ToolError("Bu projenin bulut yedeği yok (kb_backup action=list).")
+            pack = items[0]["path"]
+        if not os.path.isfile(pack):
+            raise ToolError(f"Yedek paketi bulunamadı: {pack}")
+        if mode == "overwrite":
+            holder: dict[str, Any] = {}
+
+            def core(p_):
+                r = C.restore(pack, "overwrite", p_)
+                holder.update(r)
+                return r
+            mutate_core(pid, "Claude: buluttan geri yüklendi", core)
+            return {"ok": True, "pid": holder.get("pid"), "missing": holder.get("missing") or [],
+                    "summary": holder.get("summary", "") + " (önceki durum sürüm olarak saklandı; kb_undo ile geri alınır)."}
+
+        def run():
+            r = C.restore(pack, "new")
+            if not r.get("ok"):
+                raise ToolError(_err_text(r.get("error")))
+            set_current(r["pid"], "mcp")
+            return {k: r[k] for k in ("ok", "pid", "name", "dir", "files", "missing", "versions", "summary")}
+        return start_job("restore", run, wait)
+    raise ToolError(f"Bilinmeyen işlem: {action}")
 
 
 # ================================================================ GERI AL

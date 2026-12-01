@@ -167,7 +167,10 @@ def _build(M, audio):
 
 
 def test_every_tool_callable(M, audio, tmp_path, monkeypatch):
+    from app import paths
     from app.core import beat_ideas, beat_shelf
+    monkeypatch.setattr(paths, "DATA_DIR", tmp_path / "data")        # B5b: vokal referans onbellegi, bulut damgasi
+    (tmp_path / "data").mkdir(exist_ok=True)
     pid, c1 = _build(M, audio)
     # ag yok: URL indirme sahte
     monkeypatch.setattr(beat_shelf, "fetch_info", lambda url: {"title": "Free Type Beat 120 BPM Am", "uploader": "prod x",
@@ -260,9 +263,22 @@ def test_every_tool_callable(M, audio, tmp_path, monkeypatch):
         ("kb_master_report", {}),
         ("kb_bus_fx", {"action": "add", "preset": "slap"}),
         ("kb_export", lambda: {"kinds": ["instrumental"], "folder": str(tmp_path / "cikti")}),
+        # B5b: vokal gibi + surumler + bulut yedegi (UVR yok -> tam miks kaba tahmini)
+        ("kb_vocal_compare", {"ref": audio["ref"], "track": "vocal1"}),
+        ("kb_vocal_like", {"ref": audio["ref"], "track": "vocal1", "action": "apply"}),
+        ("kb_versions", {"action": "save", "name": "Mix v1"}),
+        ("kb_versions", {"action": "list"}),
+        ("kb_versions", {"action": "compare", "version": "Mix v1"}),
+        ("kb_versions", {"action": "listen", "version": "Mix v1", "dur": 3}),
+        ("kb_versions", {"action": "restore", "version": "Mix v1"}),
+        ("kb_backup", lambda: {"action": "set", "cloud_dir": str((tmp_path / "Drive").mkdir(exist_ok=True) or tmp_path / "Drive")}),
+        ("kb_backup", {"action": "now"}),
+        ("kb_backup", {"action": "list"}),
         ("kb_history", {}),
         ("kb_undo", {"force": True}),
         ("kb_clip_delete", {"clip_id": c1}),
+        ("kb_backup", {"action": "restore", "path": "son"}),
+        ("kb_versions", {"action": "copy", "version": "Mix v1"}),
         ("kb_new", {"name": "İkinci"}),
     ]
     called = {"kb_add_audio", "kb_stack_list"}          # _build ve deste listesinde cagrildi

@@ -838,3 +838,105 @@ def test_api_vocal_like_versions_cloud_flow(W, UVR):
     b = Api.beat_cloud_backup(f, pid)
     assert b["ok"] and Api.beat_cloud_list(f, "Gece Sürüşü")["backups"]
     assert Api.beat_cloud_tick(f, pid)["ok"]
+
+
+# ================================================================ 5) MCP uctan uca senaryo (ayri surec, gercek stdio)
+def test_mcp_scenario_vocal_like_versions_backup(tmp_path, monkeypatch):
+    """'Vokalimi su sarkidaki gibi yap' -> 'dunku surume don' -> 'bu projeyi Drive'a yedekle' yalniz MCP araclariyla."""
+    import subprocess
+    from app import paths
+    from app.core import beat_versions as BV
+    data = tmp_path / "data"
+    data.mkdir()
+    a = tmp_path / "audio"
+    x = S.vocal(16, seed=5)
+    vocal = _wav(a / "kuru_vokal.wav", x)
+    beat = _wav(a / "beat.wav", 0.05 * np.sin(2 * np.pi * 100 * np.arange(len(x)) / SR))
+    song, _, _ = _ref_song(tmp_path, x)
+    drive = tmp_path / "G" / "My Drive"
+    drive.mkdir(parents=True)
+    env = dict(os.environ, KAMI_DATA_DIR=str(data), PYTHONPATH=str(ROOT))
+    p = subprocess.Popen([sys.executable, "-m", "app.core.beat_mcp_server"], cwd=str(ROOT), env=env,
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    n = [0]
+
+    def rpc(method, params=None):
+        n[0] += 1
+        p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": n[0], "method": method, "params": params or {}}) + "\n").encode())
+        p.stdin.flush()
+        line = p.stdout.readline()
+        assert line, p.stderr.read().decode(errors="replace")[-1500:]
+        return json.loads(line)
+
+    def tool(_tool, **args):
+        r = rpc("tools/call", {"name": _tool, "arguments": args})
+        txt = r["result"]["content"][0]["text"]
+        assert not r["result"].get("isError"), f"{_tool}: {txt}"
+        body = json.loads(txt)
+        assert body.get("state") != "running", body
+        return body
+    try:
+        assert rpc("initialize", {"protocolVersion": "2025-06-18"})["result"]["serverInfo"]["name"] == "kami-beat"
+        names = {t["name"] for t in rpc("tools/list")["result"]["tools"]}
+        assert {"kb_vocal_like", "kb_vocal_compare", "kb_versions", "kb_backup"} <= names
+        pid = tool("kb_new", name="Senaryo B5b", bpm=120)["pid"]
+        tool("kb_add_audio", path=beat, track="beat", start=0)
+        tool("kb_add_audio", path=vocal, track="vocal1", start=0)
+        cmp_ = tool("kb_vocal_compare", ref=song, track="vocal1", wait=55)
+        assert cmp_["mode"] == "mix" and "UVR" in cmp_["warning"] and cmp_["rows"]
+        vl = tool("kb_vocal_like", ref=song, track="vocal1", action="apply", wait=55)
+        assert vl["applied"] and vl["preset_name"] == "Referans: Modern Şarkı" and vl["verify"]
+        assert "UVR" in vl["warning"]
+        proj = json.loads((data / "beat_projects" / f"{pid}.kbeat.json").read_text("utf-8"))
+        v1 = next(t for t in proj["tracks"] if t["id"] == "vocal1")
+        assert v1["style"]["name"] == "Referans: Modern Şarkı" and any(f["type"] == "match_eq" for f in v1["fx"])
+        assert tool("kb_versions", action="save", name="Mix v1")["name"] == "Mix v1"
+        # dunden kalan bir surum (test sureci ayni veri klasorune yazar)
+        monkeypatch.setattr(paths, "DATA_DIR", data)
+        old = json.loads(json.dumps(proj))
+        next(t for t in old["tracks"] if t["id"] == "vocal1")["volume_db"] = -9.0
+        BV.save(pid, "Dünkü mix", "manual", old, now=time.time() - 86400 - 3600, dedupe=False)
+        lst = tool("kb_versions", action="list")
+        assert any(v["name"] == "Dünkü mix" for v in lst["versions"])
+        cv = tool("kb_versions", action="compare", version="dün")
+        assert any("seviye" in ln for ln in cv["lines"])
+        rs = tool("kb_versions", action="restore", version="dün")
+        assert rs["restored"] == "Dünkü mix"
+        proj = json.loads((data / "beat_projects" / f"{pid}.kbeat.json").read_text("utf-8"))
+        assert next(t for t in proj["tracks"] if t["id"] == "vocal1")["volume_db"] == -9.0
+        tool("kb_undo")
+        proj = json.loads((data / "beat_projects" / f"{pid}.kbeat.json").read_text("utf-8"))
+        assert next(t for t in proj["tracks"] if t["id"] == "vocal1")["volume_db"] != -9.0
+        st = tool("kb_backup", action="set", cloud_dir=str(drive))
+        assert st["found"] and st["dir"] == str(drive)
+        b = tool("kb_backup", action="now", wait=55)
+        assert os.path.isfile(b["path"]) and b["files"] >= 2 and "Kami Beat Yedek" in b["path"]
+        with zipfile.ZipFile(b["path"]) as z:
+            assert json.loads(z.read("manifest.json"))["project_id"] == pid
+        assert tool("kb_backup", action="list")["backups"]
+    finally:
+        p.stdin.close()
+        p.wait(timeout=30)
+    assert p.returncode == 0
+
+
+# ================================================================ 6) Windows dogrulama araci (saf kisimlar + hizli calisma)
+def test_verify_tool_quick(W):
+    import importlib
+    T = importlib.import_module("tools.beat_verify_b5b")
+    assert T.check_vocal_like({"tone": 2.0, "dyn_db": 1.0}, {"tone": 0.5, "dyn_db": 0.8}) == []
+    assert len(T.check_vocal_like({"tone": 1.0, "dyn_db": 0.5}, {"tone": 1.0, "dyn_db": 1.5})) == 2
+    assert T.pack_secret_names(["project.json", "assets/ab.wav", "x/settings.json", "rd.bin"]) == ["x/settings.json", "rd.bin"]
+    out = W / "verify"
+    out.mkdir()
+    real_data = W / "data"
+    rc = T.main(["--quick", "--out", str(out)])
+    rep = json.loads((out / "b5b_rapor.json").read_text("utf-8"))
+    assert rc == 0, T.summarize(rep)
+    assert rep["vocal_like"]["total_after"] < rep["vocal_like"]["total_before"]
+    assert rep["versions"]["restore_ok"] and rep["versions"]["copy_ok"]
+    assert rep["cloud"]["second"]["assets_new"] == 0 and rep["cloud"]["restore"]["ok"]
+    assert all((out / n).is_file() for n in ("vref_once.wav", "vref_sonra.wav", "vref_referans_vokal.wav"))
+    assert not (out / "_gecici_veri").exists() and not (out / "_bulut").exists()
+    assert not list((real_data / "beat_projects").glob("*.kbeat.json")) if (real_data / "beat_projects").exists() else True
+    assert "SORUN YOK" in T.summarize(rep)
