@@ -32,6 +32,9 @@ def M(tmp_path, monkeypatch):
     monkeypatch.setattr(beat_studio, "scan_vst3", lambda: {"ok": True, "plugins": []})
     monkeypatch.setattr(beat_style, "settings_dir", lambda: (tmp_path / "set").mkdir(exist_ok=True) or tmp_path / "set")
     monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", False)
+    from app.core import beat_words                      # B3: kelime onbellegi yalitilmis, Whisper yok (enerji yedegi)
+    monkeypatch.setattr(beat_words, "words_dir", lambda: (tmp_path / "words").mkdir(exist_ok=True) or tmp_path / "words")
+    monkeypatch.setattr(beat_words, "whisper_available", lambda: False)
     from app.core.settings import Settings
     monkeypatch.setattr(beat_mcp_server, "_settings", lambda: Settings(tmp_path / "settings.json"))
     if hasattr(beat_mcp_server._plugins, "_c"):
@@ -191,6 +194,16 @@ def test_every_tool_callable(M, audio, tmp_path, monkeypatch):
         ("kb_section_merge", lambda: {"section": secs()}),
         ("kb_stack_set_active", {"clip_id": stack["members"][0]["clip_id"]}),
         ("kb_compare_takes", {"clip_id": c1}),
+        # B3: kelimeler (Whisper yok -> enerji obekleri), comping, sozle duzenleme, kelime ses ayari
+        ("kb_transcribe", {"track": "vocal1"}), ("kb_words", {"track": "vocal1"}),
+        ("kb_comp_suggest", {"track": "vocal1", "apply": True}),
+        ("kb_comp_set", {"track": "vocal1", "start": 4.6, "end": 5.2, "take": 1}),
+        ("kb_comp_clear", {"track": "vocal1"}),
+        ("kb_word_gain", {"track": "vocal1", "start": 5.0, "end": 5.3, "db": 3}),
+        ("kb_word_time", {"track": "vocal1", "action": "clear", "allow_manual_override": True}),
+        ("kb_copy_words", {"track": "vocal1", "start": 5.0, "end": 5.4, "to_time": 7.0}),
+        ("kb_move_words", {"track": "vocal1", "start": 7.0, "end": 7.4, "to_time": 7.5}),
+        ("kb_delete_words", {"track": "vocal1", "start": 7.5, "end": 7.9}),
         ("kb_clip_split", {"clip_id": c1, "t": 6.0}),
         ("kb_clip_trim", {"clip_id": c1, "start": 4.1}),
         ("kb_clip_move", {"clip_id": c1, "start": 4.0, "snap": 4}),

@@ -272,7 +272,7 @@ def _clip_at(tr: dict[str, Any], t: float, t1: float | None = None) -> dict[str,
     from app.core import beat_clips
     t1 = t + 1e-3 if t1 is None or t1 <= t else t1
     best, best_ov = None, 0.0
-    for c in beat_clips.stack_view(tr.get("clips") or []):
+    for c in beat_clips.stack_view(tr.get("clips") or [], expand=False):
         s, e = beat_clips.clip_bounds(c)
         ov = min(e, t1) - max(s, t)
         if ov > best_ov:
@@ -386,7 +386,7 @@ def project_summary(proj: dict[str, Any], detail: str = "normal", max_clips: int
     trs = []
     for t in tracks:
         clips = t.get("clips") or []
-        aud = {c.get("id") for c in beat_clips.stack_view(clips)}
+        aud = {c.get("id") for c in beat_clips.stack_view(clips, expand=False)}
         dur = max(dur, beat_clips.track_end(clips))
         row: dict[str, Any] = {"id": t.get("id"), "name": t.get("name"), "role": t.get("role"),
                                "volume_db": _r(t.get("volume_db"), 1), "pan": _r(t.get("pan"), 2),
@@ -1401,7 +1401,7 @@ def kb_adlib_fx(kind: str, track: str = "adlib", clip_ids: list[str] | None = No
         if clip_ids and not ids:
             raise ToolError("Verilen klipler bu kanalda değil.")
         if not ids:
-            ids = [c["id"] for c in (beat_clips.stack_view(tr.get("clips") or []) if recipe["mode"] == "echo_tail" else tr.get("clips") or [])]
+            ids = [c["id"] for c in (beat_clips.stack_view(tr.get("clips") or [], expand=False) if recipe["mode"] == "echo_tail" else tr.get("clips") or [])]
         if not ids:
             raise ToolError(f"{tr.get('name')} kanalında klip yok.")
         r = beat_style.apply_adlib(tr["clips"], ids, recipe)
@@ -1412,21 +1412,400 @@ def kb_adlib_fx(kind: str, track: str = "adlib", clip_ids: list[str] | None = No
             "summary": f"{nm}: {recipe['label']} ({len(ids)} klip)."}
 
 
-@tool("kb_throw", "Efekt atma: [start, end) bölgesi ayrı klip olur, ona yankı (delay, BPM'li) / reverb / telefon / ters "
-      "reverb verilir; kuyruk klipten sonra taşar. clip_id boşsa kanalda start anındaki klip.", {
-          "kind": {"type": "string", "enum": ["delay", "reverb", "phone", "reverse"]},
-          "start": {"type": "number", "description": "Bölge başı (sn)"}, "end": {"type": "number", "description": "Bölge sonu (sn)"},
-          "track": TRACK, "clip_id": CLIP, "note": {"type": "string", "enum": ["1/4", "1/8", "1/8d"]}, "pid": PID},
-      ["kind", "start", "end"])
-def kb_throw(kind: str, start: float, end: float, track: str = "vocal1", clip_id: str = "", note: str = "1/8",
-             pid: str = "") -> dict:
-    from app.core import beat_style
+# ================================================================ B3: kelimeler, comping, sozle duzenleme, efekt atma
+WHISPER_HINT = ("Whisper kurulu değil. Kami Beat'te 'Whisper'ı kur → kelime kelime' düğmesine (ya da Kami > Ayarlar > "
+                "Yapay zeka araçları > Whisper) tıklayarak bir kez kur; o zamana kadar kelimeler yerine enerji öbekleri var.")
+SEL_PROPS = {
+    "track": TRACK,
+    "text": {"type": "string", "description": "Kelime ya da kelime dizisi (Türkçe küçük harf + aksan duyarsız; söz metnindeki ya da duyulan yazım)"},
+    "occurrence": {"type": "integer", "description": "Birden çok eşleşmede yalnız bu sıradaki (1'den). Boş: hepsi"},
+    "line": {"type": "integer", "description": "Söz satırı (0'dan; kb_words'te görünür)"},
+    "start": {"type": "number", "description": "Aralık başı (sn) — metin yerine zamanla seçim ya da metni bu aralıkta ara"},
+    "end": {"type": "number", "description": "Aralık sonu (sn)"},
+    "pid": PID,
+}
+
+
+def _bw():
+    from app.core import beat_words
+    return beat_words
+
+
+def _we():
+    from app.core import beat_wordedit
+    return beat_wordedit
+
+
+def _member_index(tr: dict[str, Any]) -> dict[str, int]:
+    """klip id -> destedeki sirasi (1'den)."""
+    from app.core import beat_clips
+    out: dict[str, int] = {}
+    for c in tr.get("clips") or []:
+        sid = c.get("stack_id")
+        if sid and c.get("id") not in out:
+            for k, m in enumerate(beat_clips.stack_members(tr.get("clips") or [], sid)):
+                out[str(m.get("id"))] = k + 1
+    return out
+
+
+def _words(pr: dict[str, Any], tr: dict[str, Any], need_text: bool = False) -> dict[str, Any]:
+    tw = _bw().timeline_words(pr, tr)
+    if not tw["engine"]:
+        raise ToolError(f"{tr.get('name')} kanalının kelime zamanları yok: önce kb_transcribe track={tr.get('id')}.")
+    if need_text and not any(w.get("w") for w in tw["words"]):
+        raise ToolError("Kelimeyi metinle seçmek için Whisper gerekli. " + WHISPER_HINT +
+                        " Şimdilik start/end (sn) ile zamanla seçebilirsin.")
+    return tw
+
+
+def _ranges(pr: dict[str, Any], tr: dict[str, Any], text: str = "", occurrence: int | None = None, line: int | None = None,
+            start: float | None = None, end: float | None = None, single: bool = False) -> list[tuple[float, float, str]]:
+    """Secim -> [(t0, t1, etiket)]. Metin/satir yoksa start-end araligi dogrudan."""
+    BW = _bw()
+    if not str(text or "").strip() and line is None:
+        if start is None or end is None or float(end) - float(start) < 0.01:
+            raise ToolError("Seçim yok: text (kelime), line (satır) ya da start+end (sn) ver.")
+        return [(float(start), float(end), f"{_r(start, 2)}–{_r(end, 2)} sn")]
+    tw = _words(pr, tr, need_text=bool(str(text or "").strip()))
+    hits = BW.find_words(tw["words"], str(text or ""), occurrence, start, end, line)
+    if not hits:
+        what = f"'{text}'" if text else f"{line}. satır"
+        raise ToolError(f"{what} bulunamadı. kb_words ile kanalın kelimelerine bak.")
+    if single and len(hits) > 1:
+        raise ToolError(f"'{text}' {len(hits)} kez geçiyor: occurrence (1..{len(hits)}) ver.")
+    out = []
+    for seq in hits:
+        a, b = BW.span_of(seq)
+        out.append((a, b, " ".join(w.get("w") or "·" for w in seq)))
+    return out
+
+
+def _op(pr: dict[str, Any], op: str, args: dict[str, Any]) -> dict[str, Any]:
+    from app.core import beat_studio
+    WE = _we()
+    try:
+        return WE.apply_op(pr, op, args, seed=_seed(pr.get("id") or ""), presets=beat_studio.VOCAL_PRESETS)
+    except WE.OpError as exc:
+        raise ToolError(WE.OP_ERRORS.get(exc.code, exc.code))
+
+
+def _find_stack(tr: dict[str, Any], stack_id: str = "") -> str:
+    from app.core import beat_clips
+    if stack_id:
+        if not beat_clips.stack_members(tr.get("clips") or [], stack_id):
+            raise ToolError(f"Deste bulunamadı: {stack_id}. kb_stack_list ile bak.")
+        return stack_id
+    sids: dict[str, int] = {}
+    for c in tr.get("clips") or []:
+        if c.get("stack_id"):
+            sids[c["stack_id"]] = sids.get(c["stack_id"], 0) + 1
+    multi = [k for k, n in sids.items() if n >= 2]
+    if not multi:
+        raise ToolError(f"{tr.get('name')} kanalında take destesi yok (döngüde kayıtla birden çok take oluşur).")
+    if len(multi) > 1:
+        raise ToolError("Birden çok deste var, stack_id ver: " + ", ".join(multi))
+    return multi[0]
+
+
+@tool("kb_transcribe", "Kanalın kayıtlarını kelime zamanlı yazıya döker (Whisper; kullanıcının söz metni ipucu olarak verilir, "
+      "metin DEĞİŞMEZ). Önbellekli: aynı kayıt bir kez çözülür. Whisper kurulu değilse enerji öbekleri (hece/öbek) çıkar ve "
+      "kurulum yönlendirmesi döner. Sözle düzenleme, comping ve kelimeye efekt araçlarından önce çalıştır.", {
+          "track": TRACK, "force": {"type": "boolean", "description": "Önbelleği yok say, yeniden çöz"}, "wait": WAIT, "pid": PID})
+def kb_transcribe(track: str = "vocal1", force: bool = False, wait: float = JOB_WAIT, pid: str = "") -> dict:
+    pr = load(pid)
+    tr = _track(pr, track, "vocal1")
+    BW = _bw()
+
+    def run() -> dict:
+        r = BW.transcribe_track(pr, tr["id"], force=bool(force))
+        if not r.get("ok"):
+            raise ToolError(f"Yazıya dökülemedi: {_err_text(r.get('error'))}")
+        if r["engine"] == "whisper":
+            r["summary"] = f"{tr.get('name')}: {r['words']} kelime ({len(r['files'])} kayıt). kb_words ile bak."
+        else:
+            r["summary"] = f"{tr.get('name')}: {r['words']} enerji öbeği. " + WHISPER_HINT
+        return r
+    return start_job("transcribe", run, wait, progress=BW.get_progress)
+
+
+@tool("kb_words", "Kanalın DUYULAN kelimeleri (comp dahil): zaman çizelgesi zamanı (t0, t1 sn), kelime (kullanıcının yazımı), "
+      "duyulan yazım (heard), take (destedeki sıra), p (Whisper netliği), est (tahmini zaman), extra (sözde olmayan ad-lib), "
+      "line (söz satırı). Aralık ya da satırla süzülebilir.", {
+          "track": TRACK, "start": N_, "end": N_, "line": {"type": "integer"}, "limit": {"type": "integer"}, "pid": PID})
+def kb_words(track: str = "vocal1", start: float | None = None, end: float | None = None, line: int | None = None,
+             limit: int = 300, pid: str = "") -> dict:
+    pr = load(pid)
+    tr = _track(pr, track, "vocal1")
+    tw = _words(pr, tr)
+    mi = _member_index(tr)
+    out = []
+    for w in tw["words"]:
+        if (start is not None and w["t1"] <= float(start)) or (end is not None and w["t0"] >= float(end)):
+            continue
+        if line is not None and w.get("line") != line:
+            continue
+        d = {"w": w.get("w") or "", "t0": w["t0"], "t1": w["t1"], "line": w.get("line"), "p": w.get("p"),
+             "take": mi.get(w.get("src_clip") or ""), "clip_id": w.get("clip_id"), "li": w.get("li"),
+             "src": w.get("src") or ("energy" if w.get("seg") == "energy" else "whisper")}
+        for k in ("est", "extra", "fuzzy"):
+            if w.get(k):
+                d[k] = True
+        if w.get("heard") and fold_ne(w.get("heard"), w.get("w")):
+            d["heard"] = w["heard"]
+        if w.get("seg"):
+            d["seg"] = w["seg"]
+        out.append(d)
+    n = len(out)
+    out = out[: max(1, int(limit or 300))]
+    res = {"ok": True, "track": tr["id"], "engine": tw["engine"], "count": n, "words": out,
+           "note": "src=manual: kullanıcının elle verdiği zaman (otorite; kb_word_time yalnız allow_manual_override ile değiştirir)"}
+    if tw["engine"] not in ("whisper", "manual"):
+        res["hint"] = WHISPER_HINT
+    return res
+
+
+def fold_ne(a: Any, b: Any) -> bool:
+    return _bw().fold(a) != _bw().fold(b)
+
+
+@tool("kb_word_time", "Bir söz kelimesinin zamanını elle verir (kullanıcının 'dokunarak oturt' düzeltmesi gibi saklanır; "
+      "yeniden transkriptte korunur, Whisper ezmez). Kelimeyi text (+occurrence) ya da li (söz kelimesi sırası, kb_words) ile seç; "
+      "start (sn) zorunlu, end isteğe bağlı. Kullanıcının zaten elle zamanladığı kelime YALNIZ allow_manual_override=true ile "
+      "değişir. action='clear': seçilen (ya da li verilmezse tüm) elle kelime zamanlarını kaldırır.", {
+          "track": TRACK, "text": SEL_PROPS["text"], "occurrence": SEL_PROPS["occurrence"],
+          "li": {"type": "integer", "description": "Söz kelimesi sırası (0'dan)"}, "start": N_, "end": N_,
+          "action": {"type": "string", "enum": ["set", "clear"]}, "allow_manual_override": B_, "pid": PID})
+def kb_word_time(track: str = "vocal1", text: str = "", occurrence: int | None = None, li: int | None = None,
+                 start: float | None = None, end: float | None = None, action: str = "set",
+                 allow_manual_override: bool = False, pid: str = "") -> dict:
     pr0 = load(pid)
+    tr0 = _track(pr0, track, "vocal1")
+    if li is None and str(text or "").strip():
+        tw = _words(pr0, tr0, need_text=True)
+        hits = [h for h in _bw().find_words(tw["words"], text, occurrence) if h[0].get("li") is not None]
+        if not hits:
+            raise ToolError(f"'{text}' söz metninde bulunamadı.")
+        if len(hits) > 1 and occurrence is None:
+            raise ToolError(f"'{text}' {len(hits)} kez geçiyor: occurrence ver.")
+        li = int(hits[0][0]["li"])
+    if action == "clear":
+        if not allow_manual_override:
+            raise ToolError("Elle verilmiş zamanları kaldırmak yalnız açık istekle: allow_manual_override=true.")
+        _, r = mutate(pr0["id"], "Claude: elle kelime zamanlarını kaldır",
+                      lambda pr: _op(pr, "mark_clear", {"track": tr0["id"], "lis": None if li is None else [li]}))
+        return {"ok": True, "cleared": r["cleared"], "summary": f"{r['cleared']} elle kelime zamanı kaldırıldı."}
+    if li is None or start is None:
+        raise ToolError("Kelime (text ya da li) ve start (sn) ver.")
+    _, r = mutate(pr0["id"], f"Claude: kelime zamanı (#{li} → {_r(start, 2)} sn)",
+                  lambda pr: _op(pr, "mark", {"track": tr0["id"], "li": li, "t0": float(start),
+                                              "t1": None if end is None else float(end), "override": bool(allow_manual_override)}))
+    return {"ok": True, "word": r["word"], "li": li, "start": float(start), "end": end,
+            "summary": f"'{r['word']}' {_r(start, 2)} sn'ye elle oturtuldu."}
+
+
+@tool("kb_delete_words", "Seçili kelimelerin sesini kanaldan çıkarır (sınırlar kelime arası sessizlikte, 10 ms fade; kaynak dosya "
+      "değişmez). Varsayılan BOŞLUK BIRAKIR (beat senkronu korunur); close_gap=true açıkça verilirse sonraki klipler sola kayar. "
+      "Metinle birden çok eşleşmede hepsi silinir (occurrence ile tek).", {
+          **SEL_PROPS, "close_gap": {"type": "boolean", "description": "Boşluğu kapat (sonrakileri sola kaydır). Varsayılan false"}})
+def kb_delete_words(track: str = "vocal1", text: str = "", occurrence: int | None = None, line: int | None = None,
+                    start: float | None = None, end: float | None = None, close_gap: bool = False, pid: str = "") -> dict:
+    pr0 = load(pid)
+    tr0 = _track(pr0, track, "vocal1")
+    rngs = _ranges(pr0, tr0, text, occurrence, line, start, end)
+    tot = {"removed": 0, "shift": 0.0}
+
+    def fn(pr):
+        tr = _track(pr, tr0["id"])
+        for a, b, _ in sorted(rngs, key=lambda x: -x[0]):           # sondan basa: kaydirma oncekileri bozmaz
+            r = _op(pr, "delete", {"track": tr["id"], "t0": a, "t1": b, "close_gap": bool(close_gap)})
+            tot["removed"] += r["removed"]
+            tot["shift"] += r["shift"]
+    lbl = ", ".join(x[2] for x in rngs[:3]) + (" …" if len(rngs) > 3 else "")
+    mutate(pr0["id"], f"Claude: kelime sil ({lbl})", fn)
+    return {"ok": True, "track": tr0["id"], "ranges": [[a, b, t] for a, b, t in rngs], "removed": tot["removed"],
+            "shift": round(tot["shift"], 4),
+            "summary": f"{len(rngs)} seçim silindi ({lbl})" + (f"; sonrakiler {tot['shift']:.2f} sn sola kaydı." if close_gap else
+                                                               "; boşluk bırakıldı (beat senkronu korunur).")}
+
+
+def _dest(pr: dict[str, Any], to_time: float | None, bar: float | None) -> float:
+    if bar is not None:
+        return (float(bar) - 1.0) * 240.0 / float(pr.get("bpm") or 120.0)
+    if to_time is None:
+        raise ToolError("Hedef ver: to_time (sn) ya da bar (1'den).")
+    return float(to_time)
+
+
+MOVE_PROPS = {**SEL_PROPS, "to_time": {"type": "number", "description": "Hedef başlangıç (sn)"},
+              "bar": {"type": "number", "description": "Hedef bar (1'den; BPM'den sn'ye çevrilir)"},
+              "snap": {"type": "integer", "description": "Izgaraya yapıştır: bar başına bölüm (1 bar, 4 vuruş, 16 onaltılık); 0 kapalı"}}
+
+
+@tool("kb_move_words", "Seçili kelime(ler)i / satırı yeni zamana taşır: ses bölünüp ayrı klip olur ve taşınır (kaynak değişmez, "
+      "kaynağın yerinde boşluk kalır). Hedef to_time (sn) ya da bar. Comp'lu destede önce kb_comp_clear (flatten) gerekir.", MOVE_PROPS)
+def kb_move_words(track: str = "vocal1", text: str = "", occurrence: int | None = None, line: int | None = None,
+                  start: float | None = None, end: float | None = None, to_time: float | None = None, bar: float | None = None,
+                  snap: int = 0, pid: str = "") -> dict:
+    pr0 = load(pid)
+    tr0 = _track(pr0, track, "vocal1")
+    (a, b, lbl), = _ranges(pr0, tr0, text, occurrence, line, start, end, single=True)
+    dest = _dest(pr0, to_time, bar)
+    _, r = mutate(pr0["id"], f"Claude: taşı ({lbl} → {_r(dest, 2)} sn)",
+                  lambda pr: _op(pr, "move", {"track": tr0["id"], "t0": a, "t1": b, "dest": dest, "snap": int(snap or 0)}))
+    return {"ok": True, "track": tr0["id"], "from": [a, b], "dest": r["dest"], "new_clip_ids": r["new_ids"],
+            "summary": f"'{lbl}' {_r(a, 2)} sn'den {_r(r['dest'], 2)} sn'ye taşındı."}
+
+
+@tool("kb_copy_words", "Seçili kelime(ler)i / satırı kopyalar: aynı kanalda başka zamana (nakarat satırını tekrar koy: to_time / bar) "
+      "ya da başka kanala aynı zamana (to_track) ya da double/adlib katmanına (to_layer; double 5-15 ms kaydırılır, kanal yoksa "
+      "oluşturulur). Comp'lu destede duyulan comp kopyalanır.", {
+          **MOVE_PROPS, "to_track": TRACK, "to_layer": {"type": "string", "enum": ["double", "adlib"]}})
+def kb_copy_words(track: str = "vocal1", text: str = "", occurrence: int | None = None, line: int | None = None,
+                  start: float | None = None, end: float | None = None, to_time: float | None = None, bar: float | None = None,
+                  snap: int = 0, to_track: str = "", to_layer: str = "", pid: str = "") -> dict:
+    pr0 = load(pid)
+    tr0 = _track(pr0, track, "vocal1")
+    (a, b, lbl), = _ranges(pr0, tr0, text, occurrence, line, start, end, single=True)
+    if to_track or to_layer:
+        tgt = _track(pr0, to_track)["id"] if to_track else ""
+        _, r = mutate(pr0["id"], f"Claude: {lbl} → {to_layer or tgt}",
+                      lambda pr: _op(pr, "copy_to", {"track": tr0["id"], "t0": a, "t1": b, "target": tgt, "kind": to_layer}))
+        return {"ok": True, "target": r["target"], "target_name": r["target_name"], "created": r["created"],
+                "shift_ms": r["shift_ms"], "new_clips": len(r["new_ids"]),
+                "summary": f"'{lbl}' {r['target_name']} kanalına kopyalandı" + (f" ({r['shift_ms']} ms kaydırma)." if r["shift_ms"] else ".")}
+    dest = _dest(pr0, to_time, bar)
+    _, r = mutate(pr0["id"], f"Claude: kopyala ({lbl} → {_r(dest, 2)} sn)",
+                  lambda pr: _op(pr, "copy", {"track": tr0["id"], "t0": a, "t1": b, "dest": dest, "snap": int(snap or 0)}))
+    return {"ok": True, "track": tr0["id"], "dest": r["dest"], "new_clips": len(r["new_ids"]), "new_clip_ids": r["new_ids"],
+            "summary": f"'{lbl}' {_r(r['dest'], 2)} sn'ye kopyalandı."}
+
+
+@tool("kb_comp_suggest", "Akıllı comping önerisi: destedeki her take'in her kelimesi puanlanır (netlik = Whisper p, seviye "
+      "tutarlılığı / kırpma, zamanlama = take'ler arası uzlaşı + 1/16 ızgara, yerel gürültü) ve gereksiz take değişimi "
+      "cezalandırılarak (Viterbi) doğal öbekler seçilir. Kelime başına gerekçe döner; apply=true ile comp uygulanır (kaynak "
+      "değişmez, kb_undo ile geri alınır). Transkript yoksa önce çıkarılır.", {
+          "track": TRACK, "stack_id": {"type": "string", "description": "Deste kimliği (boş: kanaldaki tek deste)"},
+          "apply": {"type": "boolean"}, "wait": WAIT, "pid": PID})
+def kb_comp_suggest(track: str = "vocal1", stack_id: str = "", apply: bool = False, wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_comp
+    pr = load(pid)
+    tr = _track(pr, track, "vocal1")
+    sid = _find_stack(tr, stack_id)
+
+    def run() -> dict:
+        r = beat_comp.suggest(pr, tr["id"], sid)
+        if not r.get("ok") and r.get("error") == "not_transcribed":
+            t = _bw().transcribe_track(pr, tr["id"])
+            if not t.get("ok"):
+                raise ToolError(f"Yazıya dökülemedi: {_err_text(t.get('error'))}")
+            r = beat_comp.suggest(pr, tr["id"], sid)
+        if not r.get("ok"):
+            raise ToolError({"no_words": "Take'lerde kelime/öbek bulunamadı.",
+                             "stack_not_found_or_single": "Destede en az 2 take olmalı."}.get(r.get("error"), str(r.get("error"))))
+        if not _bw().whisper_available():
+            r["hint"] = WHISPER_HINT
+        if apply:
+            mutate(pr["id"], f"Claude: akıllı comp ({r['switches']} geçiş)",
+                   lambda p2: _op(p2, "comp_apply", {"track": tr["id"], "stack_id": sid, "parts": r["parts"]}))
+        r["applied"] = bool(apply)
+        r["words"] = r["words"][:80]
+        return r
+    return start_job("comp", run, wait, progress=_bw().get_progress)
+
+
+@tool("kb_comp_set", "Comp: seçili kelime(ler)i / aralığı destedeki belirli take'ten duyurur (take = 1'den sıra ya da clip_id). "
+      "Kaynak dosyalar değişmez; sınırlarda 10 ms çapraz geçiş.", {
+          **SEL_PROPS, "take": {"type": "integer", "description": "Destedeki take sırası (1'den; kb_stack_list / kb_words)"},
+          "clip_id": CLIP, "stack_id": {"type": "string"}})
+def kb_comp_set(track: str = "vocal1", text: str = "", occurrence: int | None = None, line: int | None = None,
+                start: float | None = None, end: float | None = None, take: int | None = None, clip_id: str = "",
+                stack_id: str = "", pid: str = "") -> dict:
+    from app.core import beat_clips
+    pr0 = load(pid)
+    tr0 = _track(pr0, track, "vocal1")
+    sid = _find_stack(tr0, stack_id)
+    mem = beat_clips.stack_members(tr0.get("clips") or [], sid)
+    if not clip_id:
+        if take is None or not 1 <= int(take) <= len(mem):
+            raise ToolError(f"take (1..{len(mem)}) ya da clip_id ver.")
+        clip_id = str(mem[int(take) - 1]["id"])
+    rngs = _ranges(pr0, tr0, text, occurrence, line, start, end)
+
+    def fn(pr):
+        for a, b, _ in rngs:
+            _op(pr, "comp_set", {"track": tr0["id"], "stack_id": sid, "t0": a, "t1": b, "clip_id": clip_id})
+    k = next((i + 1 for i, m in enumerate(mem) if m["id"] == clip_id), "?")
+    mutate(pr0["id"], f"Claude: comp → {k}. take", fn)
+    return {"ok": True, "stack_id": sid, "take": k, "ranges": [[a, b, t] for a, b, t in rngs],
+            "comp": beat_clips.comp_timeline(_track(load(pr0["id"]), tr0["id"]).get("clips") or [], sid),
+            "summary": f"{len(rngs)} seçim {k}. take'ten duyuluyor."}
+
+
+@tool("kb_comp_clear", "Comp'u temizler (deste yine aktif take'i duyurur). flatten=true: comp normal kliplere çevrilir ve deste "
+      "çözülür (diğer take'ler projeden çıkar, dosyaları kalır) — sözle taşıma/silme için gerekir.", {
+          "track": TRACK, "stack_id": {"type": "string"}, "flatten": {"type": "boolean"}, "pid": PID})
+def kb_comp_clear(track: str = "vocal1", stack_id: str = "", flatten: bool = False, pid: str = "") -> dict:
+    pr0 = load(pid)
+    tr0 = _track(pr0, track, "vocal1")
+    sid = _find_stack(tr0, stack_id)
+    mutate(pr0["id"], "Claude: comp " + ("düzleştir" if flatten else "temizle"),
+           lambda pr: _op(pr, "comp_flatten" if flatten else "comp_clear", {"track": tr0["id"], "stack_id": sid}))
+    return {"ok": True, "stack_id": sid, "flattened": bool(flatten),
+            "summary": "Comp normal kliplere çevrildi." if flatten else "Comp temizlendi."}
+
+
+@tool("kb_throw", "Efekt atma. (1) Kelimeye send patlaması (önerilen; mode='send' ya da text/line verilince): kelime süresince "
+      "Reverb/Delay bus'ına send açılır (delay BPM'e kilitli; bus yoksa kurulur), kuyruk doğal çınlar. action: add (varsayılan) / "
+      "remove / list; level hafif/orta/güçlü ya da dB. Kelimeyi metinle seç (örn. text='yeah' → her 'yeah'; occurrence ile tek). "
+      "(2) Eski bölge efekti (mode='region' ya da yalnız start/end + kind): [start, end) ayrı klip olur, ona delay/reverb/telefon/"
+      "ters reverb verilir.", {
+          "kind": {"type": "string", "enum": ["delay", "reverb", "phone", "reverse"]},
+          "action": {"type": "string", "enum": ["add", "remove", "list"]},
+          "mode": {"type": "string", "enum": ["send", "region"]},
+          "level": {"type": "string", "description": "hafif / orta / güçlü (ya da dB sayısı)"},
+          **SEL_PROPS, "clip_id": CLIP, "note": {"type": "string", "enum": ["1/4", "1/8", "1/8d"]}})
+def kb_throw(kind: str = "reverb", action: str = "add", mode: str = "", level: str = "orta", track: str = "vocal1",
+             text: str = "", occurrence: int | None = None, line: int | None = None, start: float | None = None,
+             end: float | None = None, clip_id: str = "", note: str = "1/8", pid: str = "") -> dict:
+    from app.core import beat_mixbus, beat_style
+    action = str(action or "add")
+    use_send = mode == "send" or action in ("remove", "list") or bool(str(text or "").strip()) or line is not None
+    if mode == "region" or (not use_send and kind in ("phone", "reverse")):
+        use_send = False
+    pr0 = load(pid)
+    if use_send:
+        tr0 = _track(pr0, track, "vocal1")
+        if action == "list":
+            return {"ok": True, "track": tr0["id"], "throws": beat_mixbus.normalize_throws(tr0.get("throws"))}
+        if kind not in ("delay", "reverb"):
+            raise ToolError("Send patlaması yalnız reverb / delay.")
+        rngs = _ranges(pr0, tr0, text, occurrence, line, start, end)
+        lv = level
+        try:
+            lv = float(level)
+        except (TypeError, ValueError):
+            pass
+
+        def fn(pr):
+            for a, b, _ in rngs:
+                if action == "remove":
+                    _op(pr, "throw_remove", {"track": tr0["id"], "t0": a, "t1": b})
+                else:
+                    _op(pr, "throw", {"track": tr0["id"], "t0": a, "t1": b, "kind": kind, "level": lv})
+        lbl = ", ".join(x[2] for x in rngs[:3]) + (" …" if len(rngs) > 3 else "")
+        verb = "kaldır" if action == "remove" else ("yankı at" if kind == "delay" else "reverb at")
+        mutate(pr0["id"], f"Claude: {verb} ({lbl})", fn)
+        return {"ok": True, "mode": "send", "track": tr0["id"], "added": 0 if action == "remove" else len(rngs),
+                "ranges": [[a, b, t] for a, b, t in rngs],
+                "throws": beat_mixbus.normalize_throws(_track(load(pr0["id"]), tr0["id"]).get("throws")),
+                "summary": f"{len(rngs)} kelimeye {verb}" if action != "remove" else f"{len(rngs)} seçimdeki atma kaldırıldı"}
+    if start is None or end is None:
+        raise ToolError("Bölge efekti için start ve end (sn) ver; kelimeye atmak için text ver.")
     recipe = beat_style.quick_fx("throw_" + str(kind), float(pr0.get("bpm") or 0.0), str(note or "1/8"))
     if not recipe.get("ok"):
         raise ToolError(f"Bilinmeyen atma: {kind}")
 
-    def fn(pr):
+    def fn2(pr):
         if clip_id:
             tr, c = _clip(pr, clip_id)
         else:
@@ -1439,9 +1818,26 @@ def kb_throw(kind: str, start: float, end: float, track: str = "vocal1", clip_id
             raise ToolError("Bölge çok kısa ya da klibin dışında.")
         tr["clips"] = r["clips"]
         return tr.get("name"), r["mid_id"]
-    _, (nm, mid) = mutate(pr0["id"], f"Claude: {recipe['label']} ({_r(start, 2)}–{_r(end, 2)} sn)", fn)
-    return {"ok": True, "track": nm, "region_clip_id": mid, "effect": recipe["label"], "tail_sec": recipe.get("tail_sec"),
-            "summary": f"{recipe['label']}: {nm} {_r(start, 2)}–{_r(end, 2)} sn (klip {mid})."}
+    _, (nm, mid) = mutate(pr0["id"], f"Claude: {recipe['label']} ({_r(start, 2)}–{_r(end, 2)} sn)", fn2)
+    return {"ok": True, "mode": "region", "track": nm, "region_clip_id": mid, "effect": recipe["label"],
+            "tail_sec": recipe.get("tail_sec"), "summary": f"{recipe['label']}: {nm} {_r(start, 2)}–{_r(end, 2)} sn (klip {mid})."}
+
+
+@tool("kb_word_gain", "Kelime(ler)in sesini açar/kısar: ses otomasyonuna kelime çevresinde rampalı (20 ms) nokta çifti eklenir; "
+      "mevcut otomasyon korunur. db örn. +3, -6.", {**SEL_PROPS, "db": N_})
+def kb_word_gain(db: float, track: str = "vocal1", text: str = "", occurrence: int | None = None, line: int | None = None,
+                 start: float | None = None, end: float | None = None, pid: str = "") -> dict:
+    pr0 = load(pid)
+    tr0 = _track(pr0, track, "vocal1")
+    rngs = _ranges(pr0, tr0, text, occurrence, line, start, end)
+
+    def fn(pr):
+        for a, b, _ in rngs:
+            _op(pr, "gain", {"track": tr0["id"], "t0": a, "t1": b, "db": float(db)})
+    lbl = ", ".join(x[2] for x in rngs[:3])
+    mutate(pr0["id"], f"Claude: ses {float(db):+.1f} dB ({lbl})", fn)
+    return {"ok": True, "track": tr0["id"], "changed": len(rngs), "db": float(db), "ranges": [[a, b, t] for a, b, t in rngs],
+            "summary": f"{len(rngs)} seçim {float(db):+.1f} dB."}
 
 
 @tool("kb_vst_list", "Bu bilgisayarda kurulu VST3 eklentileri (ad, kategori, yol).", {})
@@ -2081,7 +2477,8 @@ INSTRUCTIONS = (
     "Kami Beat MCP: kullanıcının (Türkçe konuşur) vokal/beat projesini konuşarak miksler. Önce kb_summary ile projeye bak; "
     "kimlikleri (kanal id, klip id, deste id) oradan al. Kulakla duyamazsın: değişiklikten önce ve sonra kb_analyze_mix / "
     "kb_analyze_track / kb_compare_takes ile sayısal ölç ve yorumla; kullanıcıya dinlemesi için kb_preview yolu ver. "
-    "Sözleri (kb_lyrics_set) asla değiştirme, olduğu gibi yaz. Her değişiklik Kami Beat penceresine 1 sn içinde yansır ve "
+    "Sözleri (kb_lyrics_set) asla değiştirme, olduğu gibi yaz; söz/kafiye önerme. Kelime düzeyi işler (kb_transcribe → kb_words, "
+    "kb_comp_suggest, kb_delete_words, kb_move_words, kb_copy_words, kb_throw, kb_word_gain) kelime zamanlarına dayanır. Her değişiklik Kami Beat penceresine 1 sn içinde yansır ve "
     "kb_undo ile geri alınır. Uzun işlerde job_id gelirse kb_job_status ile sor. Süreler saniye, seviyeler dB, pan -1..1.")
 
 
