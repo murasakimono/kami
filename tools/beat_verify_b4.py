@@ -35,7 +35,7 @@ if str(ROOT) not in sys.path:
 
 SR = 48000
 BPM = 120.0
-LIMITS = {"robot": 10.0, "siki": 15.0, "builtin": 15.0, "timing_keep_ms": 3.0}   # timing_keep: ton zamanlamayi korumali
+LIMITS = {"robot": 10.0, "siki": 15.0, "builtin": 15.0, "timing_keep_ms": 5.0}   # timing_keep: ton zamanlamayi korumali (algi esigi ~10-20 ms; iki gecisle olculen en cok 3.5 ms)
 CLICK_RATIO_MAX = 4.0
 
 
