@@ -706,7 +706,11 @@ NORESET_FLUSH_S = 1.0
 NORESET_PAD = 8192
 
 
-def _xcorr_lag(a, b, max_lag: int) -> int:
+NORESET_LAG_MAX = 2048
+NORESET_LAG_NORM = 0.6
+
+
+def _xcorr_lag(a, b, max_lag: int, min_norm: float = 0.0) -> int:
     """b, a'nin kac ornek gecikmis hali (0..max_lag). En enerjik <=1.5 sn bolumde FFT korelasyonu."""
     import numpy as np
     a = np.asarray(a, dtype="float64")
@@ -726,6 +730,10 @@ def _xcorr_lag(a, b, max_lag: int) -> int:
     top = float(np.max(c))
     if top <= 0.0:
         return 0
+    if min_norm > 0.0:                        # normalize korelasyon: zayifsa (gecikmis kopya degil) gecikme yok
+        den = float(np.sqrt(np.sum(x * x) * np.sum(y[:len(x) + max_lag] ** 2)))
+        if den <= 0.0 or top / den < min_norm:
+            return 0
     # periyodik seste (uzatilmis nota) esit tepeler olur: maksimumun %95'ine ulasan EN ERKEN yerel tepe
     left = np.concatenate([[-np.inf], c[:-1]])
     right = np.concatenate([c[1:], [-np.inf]])
@@ -758,7 +766,10 @@ def _noreset_call(plg, x2, sr: int):
     y = np.asarray(plg(np.ascontiguousarray(z), sr, reset=False), dtype="float32")
     if y.ndim == 1:
         y = y[None, :]
-    lag = _xcorr_lag(x2.mean(axis=0), y[:, f:].mean(axis=0), NORESET_PAD)
+    # 01.12 (Windows, MDelay): delay/reverb ciktisi girisin gecikmis kopyasidir; capraz korelasyon yankinin kendisini
+    # "eklenti gecikmesi" sanip siliyordu (1/8 noktali yanki 375 -> 109 ms). Gercek eklenti gecikmesi ~43 ms altinda:
+    # yalniz bu aralikta ve korelasyon gucluyse (normalize >= 0.6) telafi et.
+    lag = _xcorr_lag(x2.mean(axis=0), y[:, f:].mean(axis=0), NORESET_LAG_MAX, min_norm=NORESET_LAG_NORM)
     out = y[:, f + lag:f + lag + n]
     if out.shape[1] < n:
         out = np.concatenate([out, np.zeros((out.shape[0], n - out.shape[1]), "float32")], axis=1)

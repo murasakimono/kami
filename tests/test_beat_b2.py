@@ -994,3 +994,28 @@ def test_reset_silence_falls_back_and_drains(monkeypatch, tmp_path):
     assert str(vp) in beat_fx.NORESET
     assert all(float(np.max(np.abs(o[:200]))) < 1e-4 for o in outs)    # bosaltma: hayalet kuyruk yok
     beat_fx.POOL.clear()
+
+
+def test_noreset_keeps_delay_echo_time():
+    """01.12 Windows (MDelay): sifirlamasiz yolun gecikme telafisi yankinin kendisini eklenti gecikmesi sanip
+    siliyordu (375 -> 109 ms). Delay ciktisi korunur; kucuk gercek gecikme (4 ornek) yine telafi edilir."""
+    from app.core import beat_fx
+
+    class Delay:
+        def __init__(self, d, dry):
+            self.d, self.dry = d, dry
+
+        def __call__(self, x, sr, reset=True):
+            y = np.zeros_like(x)
+            y[:, self.d:] = x[:, :-self.d]
+            return y + (x * self.dry if self.dry else 0)
+    rng = np.random.default_rng(1)
+    x = np.zeros((2, SR * 2), "float32")
+    x[:, SR // 4:SR // 4 + 2000] = rng.standard_normal(2000).astype("float32") * 0.3
+    d = int(0.375 * SR)
+    y = beat_fx._noreset_call(Delay(d, 0.0), x, SR)
+    e = np.abs(y).max(axis=0)
+    first = int(np.argmax(e > 0.05))
+    assert abs(first - (SR // 4 + d)) <= 2                      # yanki 375 ms'de kaldi
+    y2 = beat_fx._noreset_call(Delay(4, 0.0), x, SR)            # 4 orneklik gercek gecikme (IVGI2 gibi)
+    assert np.allclose(y2[:, :-8], x[:, :-8], atol=1e-6)
