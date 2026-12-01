@@ -195,6 +195,11 @@ DEFAULTS: dict[str, Any] = {
     "discord_rp_enabled": False,     # opsiyonel Discord Rich Presence (oynatilan medya)
     # Kami Beat (Revize R2): kalici kayit gecikmesi (ms). Projede ayri deger girilmemisse her yeni kayda uygulanir.
     "beat_latency_ms": 0.0,          # -500..500; pozitif = kayit klibi o kadar sola (erkene) kaydirilir
+    # Kami Beat B5b: bulut (esitleme klasoru) yedegi. Bos = Google Drive for desktop klasoru otomatik aranir.
+    "beat_cloud_dir": "",
+    "beat_cloud_auto_bounce": False,  # bounce sonrasi otomatik yedek
+    "beat_cloud_auto_daily": False,   # proje acikken gunde 1 otomatik yedek
+    "beat_cloud_keep": 10,            # proje basina saklanan son paket sayisi
 }
 
 
@@ -291,6 +296,8 @@ def _coerce(key: str, value: Any) -> Any:
             raise ValueError("phone_port")
         elif key == "watch_min_mb":
             v = max(2, min(500, v))
+        elif key == "beat_cloud_keep":
+            v = max(1, min(100, v))
         elif v < 0:
             v = 0
         return v

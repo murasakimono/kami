@@ -593,3 +593,171 @@ def test_versions_bounce_and_listen(W):
     c = BV.compare(pid, v1["id"], "current")
     assert c["ok"] and any("seviye" in ln for ln in c["lines"])
 
+
+# ================================================================ 3) bulut (esitleme klasoru) yedegi
+class _St(dict):
+    def get(self, k, d=None):
+        return super().get(k, d)
+
+
+def test_cloud_drive_folder_detection(W, monkeypatch):
+    from app.core import beat_cloud as C
+    g = W / "drives" / "G"
+    (g / "My Drive").mkdir(parents=True)
+    h = W / "drives" / "H"
+    (h / "Drive'ım").mkdir(parents=True)
+    home = W / "home"
+    (home / "Google Drive").mkdir(parents=True)
+    reg = W / "drives" / "R"
+    (reg / "My Drive").mkdir(parents=True)
+    c = C.drive_candidates(roots=[str(W / "drives" / "X"), str(g), str(h)], home=str(home), registry=[str(reg)])
+    paths_ = [x["path"] for x in c]
+    assert paths_[0] == os.path.join(str(reg), "My Drive") and "kayıt defteri" in c[0]["how"]
+    assert os.path.join(str(g), "My Drive") in paths_ and os.path.join(str(h), "Drive'ım") in paths_
+    assert str(home / "Google Drive") in paths_
+    mac = home / "Library" / "CloudStorage" / "GoogleDrive-a@b.c" / "My Drive"
+    mac.mkdir(parents=True)
+    assert any(x["path"] == str(mac) for x in C.drive_candidates(roots=[], home=str(home), registry=[]))
+    st = C.status(_St(beat_cloud_dir=""), roots=[str(g)], home=str(W / "bos"), registry=[])
+    assert st["ok"] and st["dir"] == os.path.join(str(g), "My Drive") and st["source"].startswith("otomatik")
+    st2 = C.status(_St(beat_cloud_dir=str(W / "secili")), roots=[str(g)], home=str(W / "bos"), registry=[])
+    assert not st2["ok"] and "bulunamadı" in st2["message"]
+    st3 = C.status(_St(beat_cloud_dir=""), roots=[], home=str(W / "bos"), registry=[])
+    assert not st3["ok"] and "Google Drive klasörü bulunamadı" in st3["message"]
+    od = W / "home2" / "OneDrive"
+    od.mkdir(parents=True)
+    assert C.other_sync_dirs(str(W / "home2"), env={})[0]["kind"] == "onedrive"
+
+
+def test_cloud_pack_manifest_incremental_no_secrets(W):
+    from app.core import beat_cloud as C, beat_studio as bs, beat_versions as BV
+    pid, files = _simple_project(W, "Bulut Proje")
+    BV.save(pid, "Mix v1")
+    # gizli dosyalar (DATA_DIR'de) asla pakete girmez
+    (W / "data" / "settings.json").write_text('{"rd_token": "GIZLI-TOKEN-123"}', "utf-8")
+    (W / "data" / "realdebrid.bin").write_bytes(b"DPAPI-GIZLI")
+    p = bs.load_project(pid)["project"]
+    p["tracks"][1]["clips"].append(dict(p["tracks"][1]["clips"][0], id="c_x", path=str(W / "data" / "realdebrid.bin")))
+    bs.save_project(p)
+    cloud = W / "Drive"
+    cloud.mkdir()
+    r1 = C.backup_now(pid, str(cloud), keep=10)
+    assert r1["ok"] and r1["assets_new"] == 2 and r1["assets_reused"] == 0 and r1["files"] == 2
+    pack = Path(r1["path"])
+    assert pack.parent == cloud / "Kami Beat Yedek" / "Bulut Proje" and pack.suffix == ".kbeatpack"
+    with zipfile.ZipFile(pack) as z:
+        names = z.namelist()
+        blob = b"".join(z.read(n) for n in names)
+        man = json.loads(z.read("manifest.json"))
+    assert {"manifest.json", "project.json", "versions/index.json"} <= set(names)
+    assert not any(n.endswith((".bin", "settings.json")) for n in names)
+    assert b"GIZLI-TOKEN-123" not in blob and b"DPAPI-GIZLI" not in blob
+    assert man["format"] == "kbeatpack" and man["v"] == 1 and man["project_id"] == pid
+    for f in man["files"]:
+        a = cloud / "Kami Beat Yedek" / "Bulut Proje" / f["key"]
+        assert a.is_file() and a.stat().st_size == f["size"] and C._sha1(str(a)) == f["sha1"]
+        assert f["key"] == f"assets/{f['sha1']}.wav" and f["orig"] in (files["vocal"], files["beat"])
+    assert not list((cloud / "Kami Beat Yedek").rglob("*.tmp"))                # atomik: yarim dosya kalmadi
+    time.sleep(1.1)
+    r2 = C.backup_now(pid, str(cloud), keep=10)                                 # artimli: ses tekrar kopyalanmaz
+    assert r2["ok"] and r2["assets_new"] == 0 and r2["assets_reused"] == 2 and r2["bytes_copied"] == 0
+    assert len(list((cloud / "Kami Beat Yedek" / "Bulut Proje" / "assets").iterdir())) == 2
+    lb = C.list_backups(str(cloud))
+    assert len(lb["backups"]) == 2 and lb["backups"][0]["project"] == "Bulut Proje"
+
+
+def test_cloud_atomic_write_and_retention(W, monkeypatch):
+    from app.core import beat_cloud as C
+    pid, files = _simple_project(W, "Saklama Bulut")
+    cloud = W / "Drive"
+    cloud.mkdir()
+    seen = []
+    real = os.replace
+
+    def spy(a, b):
+        seen.append((str(a), str(b)))
+        return real(a, b)
+    monkeypatch.setattr(C.os, "replace", spy)
+    stamps = iter([f"2026-12-01 10.00.{i:02d}" for i in range(10)])
+    real_ft = time.strftime
+    monkeypatch.setattr(C.time, "strftime", lambda fmt, *a: next(stamps) if fmt == "%Y-%m-%d %H.%M.%S" else real_ft(fmt, *a))
+    for i in range(5):
+        r = C.backup_now(pid, str(cloud), keep=3)
+        assert r["ok"]
+    pd = cloud / "Kami Beat Yedek" / "Saklama Bulut"
+    assert len(list(pd.glob("*.kbeatpack"))) == 3
+    assert any(Path(a).name.startswith(".~") and b.endswith(".kbeatpack") for a, b in seen)   # gecici ad -> atomik
+    # bir sesi projeden cikar -> eski paketler budaninca kullanilmayan asset silinir
+    from app.core import beat_studio as bs
+    p = bs.load_project(pid)["project"]
+    p["tracks"][0]["clips"] = []
+    p["tracks"][0]["takes"] = []
+    p["tracks"][0]["path"] = ""
+    bs.save_project(p)
+    for i in range(3):
+        assert C.backup_now(pid, str(cloud), keep=3)["ok"]
+    assert sorted(p.name for p in pd.glob("*.kbeatpack"))[0].endswith("10.00.05.kbeatpack")
+    assert len(list((pd / "assets").iterdir())) == 1
+
+
+def test_cloud_restore_other_root_windows_paths(W, monkeypatch):
+    from app.core import beat_cloud as C, beat_studio as bs, beat_versions as BV
+    pid, files = _simple_project(W, "Taşınan")
+    BV.save(pid, "Mix v1")
+    cloud = W / "Drive"
+    cloud.mkdir()
+    r = C.backup_now(pid, str(cloud))
+    assert r["ok"]
+    # baska PC: paketteki ozgun yollar Windows yolu olsun (manifest + proje JSON'u yeniden yazilir)
+    pack = Path(r["path"])
+    with zipfile.ZipFile(pack) as z:
+        items = {n: z.read(n) for n in z.namelist()}
+    man = json.loads(items["manifest.json"])
+    proj = json.loads(items["project.json"])
+    win = {}
+    for f in man["files"]:
+        w = "C:\\Users\\eski\\AppData\\Local\\Kami\\beat_recordings\\" + Path(f["orig"]).name
+        win[f["orig"]] = w
+        f["orig"] = w
+        f["name"] = Path(w.replace("\\", "/")).name
+    txt = json.dumps(proj)
+    for a, b in win.items():
+        txt = txt.replace(json.dumps(a)[1:-1], json.dumps(b)[1:-1])
+    items["manifest.json"] = json.dumps(man).encode()
+    items["project.json"] = txt.encode()
+    with zipfile.ZipFile(pack, "w") as z:
+        for n, b in items.items():
+            z.writestr(n, b)
+    newrec = W / "pc2rec"
+    monkeypatch.setattr(bs, "recordings_dir", lambda: newrec.mkdir(exist_ok=True) or newrec)
+    rr = C.restore(str(pack), "new")
+    assert rr["ok"] and rr["pid"] != pid and not rr["missing"] and rr["versions"] >= 1
+    np_ = bs.load_project(rr["pid"])["project"]
+    clip_paths = [c["path"] for t in np_["tracks"] for c in t.get("clips") or []]
+    assert clip_paths and all(p.startswith(str(newrec / "restored" / "Taşınan")) and os.path.isfile(p) for p in clip_paths)
+    assert not any("\\" in p for p in clip_paths) or os.name == "nt"
+    assert np_["name"] == "Taşınan (yedekten)"
+    assert BV.read_index(rr["pid"])
+    # ustune yaz: once surum kaydi
+    p0 = bs.load_project(pid)["project"]
+    p0["bpm"] = 99.0
+    bs.save_project(p0)
+    ro = C.restore(str(pack), "overwrite", pid)
+    assert ro["ok"] and ro["pid"] == pid and bs.load_project(pid)["project"]["bpm"] != 99.0
+    assert any(e["source"] == "pre_restore" for e in BV.read_index(pid))
+    assert C.restore(str(W / "yok.kbeatpack"))["error"] == "bad_pack"
+
+
+def test_cloud_auto_bounce_and_daily(W, monkeypatch):
+    from app.core import beat_cloud as C, beat_studio as bs
+    pid, _ = _simple_project(W, "Otomatik")
+    cloud = W / "Drive"
+    cloud.mkdir()
+    st = _St(beat_cloud_dir=str(cloud), beat_cloud_auto_bounce=True, beat_cloud_auto_daily=True, beat_cloud_keep=10)
+    monkeypatch.setattr(C, "_settings", lambda s=None: st)
+    r = bs.bounce(pid, str(W / "rec" / "o.wav"))
+    assert r["ok"] and r["cloud_backup"]["ok"]
+    assert C.maybe_auto(pid, "daily") is None                       # az once yedeklendi
+    assert C.maybe_auto(pid, "daily", now=time.time() + 90000)["ok"]
+    st["beat_cloud_auto_bounce"] = False
+    assert C.maybe_auto(pid, "bounce") is None
