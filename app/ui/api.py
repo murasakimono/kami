@@ -130,6 +130,7 @@ class Api(StudioMixin, EnhanceMixin):
         "mpv_install", "mix_autodj", "music_tag_fetch_cover", "music_tag_auto_apply", "player_replaygain",
         "beat_render_mixdown", "beat_bounce", "beat_measure_latency", "beat_analyze_sections", "beat_mic_test", "beat_find_lyric_start", "beat_apply_fx", "beat_preview_render", "beat_vst_editor", "beat_vst_params", "beat_reference_analyze", "beat_style_resolve", "beat_mashup", "beat_studio_mashup", "beat_export_lyric_video",
         "beat_clean_analyze", "beat_clean_apply", "beat_clean_model_install", "beat_buses_default",  # Kami Beat 2b
+        "beat_transcribe", "beat_comp_suggest", "beat_word_scores",  # Kami Beat B3
         "enhance_preview_split", "enhance_batch_start", "pic_tarif_run",
         "games_hltb_real", "games_pcgamingwiki", "games_mod_install", "games_ocr_translate",
         "oracle_relay_ping", "oracle_relay_pull",
@@ -7186,6 +7187,96 @@ class Api(StudioMixin, EnhanceMixin):
         from app.core import beat_ideas
         return beat_ideas.add_idea_to_project(str(pid or ""), str(idea_id or ""), str(track_id or "vocal1"),
                                               float(start if start is not None else -1.0))
+
+    # ---- B3: kelime zamanlari, akilli comping, sozle duzenleme, kelimeye sag tik ----
+    def _beat_partial(self, pid: str, part: dict | None) -> dict[str, Any] | None:
+        """Arayuzun kaydedilmemis guncel hali (tracks/buses/bpm/lyrics) varsa onu, yoksa diskteki projeyi kullan."""
+        from app.core import beat_studio
+        if isinstance(part, dict) and isinstance(part.get("tracks"), list):
+            return {"id": str(pid or part.get("id") or ""), "tracks": part["tracks"],
+                    "buses": part.get("buses") if isinstance(part.get("buses"), list) else [],
+                    "bpm": part.get("bpm") or 120.0, "lyrics": str(part.get("lyrics") or "")}
+        ld = beat_studio.load_project(str(pid or ""))
+        return ld.get("project") if ld.get("ok") else None
+
+    def beat_transcribe(self, pid: str, track_id: str, force: bool = False, part: dict | None = None) -> dict[str, Any]:
+        """(arka plan isi) Kanalin kayitlarini kelime zamanli transkript eder (onbellekli). Whisper yoksa enerji
+        obekleriyle calisir ve need_tool='whisper' doner (arayuz 'Whisper'i kur' cagrisi gosterir)."""
+        from app.core import beat_words
+        proj = self._beat_partial(pid, part)
+        if proj is None:
+            return {"ok": False, "error": "not_found"}
+        ev = threading.Event()
+        self._beat_words_cancel = ev
+        return beat_words.transcribe_track(proj, str(track_id or ""), force=bool(force), cancel=ev)
+
+    def beat_transcribe_progress(self) -> dict[str, Any]:
+        from app.core import beat_words
+        return beat_words.get_progress()
+
+    def beat_transcribe_cancel(self) -> dict[str, Any]:
+        ev = getattr(self, "_beat_words_cancel", None)
+        if ev is not None:
+            ev.set()
+        return {"ok": True}
+
+    def beat_words_get(self, track: dict, lyrics: str = "", member_id: str = "") -> dict[str, Any]:
+        """Kanalin duyulan kelimeleri (zaman cizelgesi) ya da destedeki bir take'in kelimeleri (member_id)."""
+        from app.core import beat_words
+        tr = track if isinstance(track, dict) else {}
+        member = None
+        if member_id:
+            member = next((c for c in tr.get("clips") or [] if c.get("id") == member_id), None)
+            if member is None:
+                return {"ok": False, "error": "clip_not_found"}
+            member = {k: v for k, v in member.items() if k != "comp"}
+        r = beat_words.timeline_words({"lyrics": str(lyrics or "")}, tr, member=member)
+        return {"ok": True, **r, "whisper": beat_words.whisper_available()}
+
+    def beat_comp_suggest(self, pid: str, track_id: str, stack_id: str, part: dict | None = None) -> dict[str, Any]:
+        """(arka plan isi) Destenin comp onerisi; projeye yazmaz (arayuz 'Uygula' ile comp_apply yapar)."""
+        from app.core import beat_comp, beat_words
+        proj = self._beat_partial(pid, part)
+        if proj is None:
+            return {"ok": False, "error": "not_found"}
+        r = beat_comp.suggest(proj, str(track_id or ""), str(stack_id or ""))
+        if not r.get("ok") and r.get("error") == "not_transcribed":
+            t = beat_words.transcribe_track(proj, str(track_id or ""))
+            if not t.get("ok"):
+                return t
+            r = beat_comp.suggest(proj, str(track_id or ""), str(stack_id or ""))
+            if not beat_words.whisper_available():
+                r["need_tool"] = "whisper"
+        return r
+
+    def beat_word_scores(self, part: dict, track_id: str, stack_id: str, t0: float, t1: float) -> dict[str, Any]:
+        from app.core import beat_comp
+        proj = self._beat_partial("", part)
+        tr = next((t for t in (proj or {}).get("tracks") or [] if t.get("id") == track_id), None)
+        if tr is None:
+            return {"ok": False, "error": "track_not_found"}
+        return {"ok": True, "takes": beat_comp.word_take_scores(proj, tr, str(stack_id or ""), float(t0), float(t1))}
+
+    def beat_word_op(self, part: dict, op: str, args: dict | None = None) -> dict[str, Any]:
+        """Sozle duzenleme / sag tik islemi (sil, tasi, kopyala, kanala kopyala, ses ac/kis, atma, comp). Projeye
+        yazmaz: degismis tracks + buses doner, arayuz tek geri al adimi olarak uygular. Soz metnine dokunmaz."""
+        from app.core import beat_layers, beat_studio, beat_wordedit
+        proj = self._beat_partial("", part)
+        if proj is None:
+            return {"ok": False, "error": "no_project"}
+        try:
+            info = beat_wordedit.apply_op(proj, str(op or ""), dict(args or {}), seed=beat_layers.fnv1a(str(proj.get("id") or "")),
+                                          presets=beat_studio.VOCAL_PRESETS)
+        except beat_wordedit.OpError as exc:
+            return {"ok": False, "error": exc.code, "message": beat_wordedit.OP_ERRORS.get(exc.code, exc.code), **exc.extra}
+        return {"ok": True, "tracks": proj["tracks"], "buses": proj.get("buses") or [], "info": info}
+
+    def beat_whisper_status(self) -> dict[str, Any]:
+        """Whisper kurulu mu / kuruluyor mu (kurulum: ortak ai_install('whisper') akisi)."""
+        from app.core import aitools
+        return {"ok": True, "installed": bool(aitools.installed("whisper")),
+                "installing": (self._ai.installing.get("whisper") if getattr(self, "_ai", None) else None),
+                "size_gb": aitools.TOOLS.get("whisper", {}).get("size_gb")}
 
     def booth_devices(self) -> dict[str, Any]:
         from app.core import kami_booth
