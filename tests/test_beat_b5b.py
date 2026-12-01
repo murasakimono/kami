@@ -384,3 +384,212 @@ def test_job_progress_and_cancel(W):
         time.sleep(0.02)
     assert st["state"] == "cancelled" and st["result"]["error"] == "cancelled"
     assert V.job_status("yok")["state"] == "lost"
+
+
+# ================================================================ 2) surum gecmisi
+def _simple_project(W, name="Sürüm Testi", sec=6.0):
+    from app.core import beat_studio as bs
+    a = W / "audio"
+    v = _wav(a / f"{name}_vokal.wav", S.vocal(sec, seed=4))
+    b = _wav(a / f"{name}_beat.wav", 0.05 * np.sin(2 * np.pi * 110 * np.arange(int(sec * SR)) / SR))
+    p = bs.create_project(name)["project"]
+    pid = p["id"]
+    assert bs.add_take_to_track(pid, "beat", b, start=0.0)["ok"]
+    assert bs.add_take_to_track(pid, "vocal1", v, start=0.0)["ok"]
+    return pid, {"vocal": v, "beat": b}
+
+
+def test_versions_manual_auto_interval_and_dedupe(W, monkeypatch):
+    from app.core import beat_studio as bs, beat_versions as BV
+    t0 = 1_800_000_000.0
+    monkeypatch.setattr(BV, "_NOW", lambda: t0)
+    pid, _ = _simple_project(W)
+    items = BV.read_index(pid)
+    assert len(items) == 1 and items[0]["source"] == "auto"          # ilk kayitta otomatik surum
+    p = bs.load_project(pid)["project"]
+    p["bpm"] = 95.0
+    bs.save_project(p)
+    assert len(BV.read_index(pid)) == 1                               # 10 dk dolmadi
+    monkeypatch.setattr(BV, "_NOW", lambda: t0 + 601)
+    bs.save_project(p)                                                # degisiklik var + 10 dk -> otomatik
+    items = BV.read_index(pid)
+    assert len(items) == 2 and items[-1]["source"] == "auto"
+    monkeypatch.setattr(BV, "_NOW", lambda: t0 + 1300)
+    bs.save_project(bs.load_project(pid)["project"])                  # icerik ayni -> yazilmaz
+    assert len(BV.read_index(pid)) == 2
+    m = BV.save(pid, "Mix v1")
+    assert m["ok"] and m["version"]["named"] and m["version"]["source"] == "manual" and m["version"]["name"] == "Mix v1"
+    m2 = BV.save(pid)
+    assert m2["version"]["name"] == "Sürüm 2"
+    lv = BV.list_versions(pid)
+    assert lv[0]["id"] == m2["version"]["id"] and lv[0]["when"] and lv[0]["source_label"] == "Elle"
+    assert "kanal" in lv[0]["summary"] and "klip" in lv[0]["summary"]
+    assert BV.find(pid, "mix v1")["id"] == m["version"]["id"]
+    assert BV.find(pid, "son")["id"] == m2["version"]["id"]
+    v = BV.load_version(pid, m["version"]["id"])
+    assert v["bpm"] == 95.0 and v["id"] == pid
+
+
+def test_versions_retention_policy():
+    from app.core import beat_versions as BV
+    now = 1_800_000_000.0
+    items = [{"id": f"a{h}", "t": now - h * 3600, "named": False} for h in range(0, 24 * 5)]   # 5 gun, saatte 1
+    items.append({"id": "named_old", "t": now - 30 * 86400, "named": True})
+    keep, drop = BV.retention(items, now)
+    ids = {e["id"] for e in keep}
+    assert "named_old" in ids
+    assert all(f"a{h}" in ids for h in range(0, 24))                  # son 24 saat tamami
+    old = [e for e in keep if not e.get("named") and now - e["t"] >= 86400]
+    days = [time.strftime("%Y-%m-%d", time.localtime(e["t"])) for e in old]
+    assert len(days) == len(set(days)) and 3 <= len(days) <= 5         # gunde 1
+    assert len(keep) + len(drop) == len(items)
+    many = [{"id": f"m{i}", "t": now - i, "named": False} for i in range(260)] + \
+           [{"id": f"n{i}", "t": now - 10_000 - i, "named": True} for i in range(5)]
+    k2, d2 = BV.retention(many, now)
+    assert len(k2) == 200 and all(e["id"].startswith("n") is False or e["named"] for e in k2)
+    assert {f"n{i}" for i in range(5)} <= {e["id"] for e in k2}       # adlilar silinmez
+    assert all(not e["named"] for e in d2)
+
+
+def test_versions_retention_deletes_files(W, monkeypatch):
+    from app.core import beat_versions as BV
+    pid, _ = _simple_project(W, "Saklama")
+    base = 1_800_000_000.0
+    for d in range(4):
+        for h in (1, 5, 9):
+            BV.save(pid, "", "auto", now=base + d * 86400 + h * 3600, dedupe=False)
+    named = BV.save(pid, "Adlı", "manual", now=base)["version"]
+    monkeypatch.setattr(BV, "_NOW", lambda: base + 10 * 86400)
+    BV.save(pid, "", "auto", now=base + 10 * 86400, dedupe=False)
+    items = BV.read_index(pid)
+    files = {p.stem for p in BV.versions_dir(pid).glob("*.json")} - {"index"}
+    assert files == {e["id"] for e in items}                          # silinenlerin dosyasi da gitti
+    assert any(e["id"] == named["id"] for e in items)
+    assert len([e for e in items if e["source"] == "auto"]) <= 6
+
+
+def test_versions_diff_summary_fields(W):
+    from app.core import beat_studio as bs, beat_versions as BV
+    pid, _ = _simple_project(W, "Fark")
+    a = bs.load_project(pid)["project"]
+    a["bpm"] = 120.0
+    for t in a["tracks"]:
+        t["fx"] = []
+    b = json.loads(json.dumps(a))
+    v1 = next(t for t in b["tracks"] if t["id"] == "vocal1")
+    v1["fx"] = [{"type": "compressor", "threshold_db": -20.0, "ratio": 4.0}, {"type": "highpass", "cutoff_hz": 90.0}]
+    v1["volume_db"] = -3.0
+    v1["pan"] = 0.2
+    v1["sends"] = {"reverb": -12.0}
+    v1["clips"][0]["tune"] = {"on": True, "amount": 90}
+    v1["clips"][0]["comp"] = [{"t0": 0, "t1": 1, "take": 1}]
+    v1["throws"] = [{"t0": 1.0, "t1": 1.4, "kind": "delay"}]
+    v1["clips"].append(dict(v1["clips"][0], id="c_yeni", start=3.0))
+    b["tracks"].append({"id": "dbl", "name": "Double", "role": "vocal", "clips": [], "fx": []})
+    b["sections"] = [{"id": "s1", "name": "Nakarat", "start": 0.0, "end": 4.0}]
+    b["master"] = dict(a["master"], preset="apple", target_lufs=-16.0)
+    b["lyric_times"] = {"bars_per_line": 1, "anchors": [{"line": 0, "t": 1.5, "text": "gizli söz"}], "start": 0.5}
+    b["lyrics"] = "gizli söz metni"
+    b["bpm"] = 140.0
+    a2 = json.loads(json.dumps(b))
+    next(t for t in a2["tracks"] if t["id"] == "vocal1")["fx"][0]["ratio"] = 8.0
+    d = BV.diff(a, b)
+    txt = "\n".join(d["lines"])
+    assert not d["same"]
+    assert "Kanal eklendi: Double" in txt
+    assert "klip 1 → 2" in txt and "eklenen efekt" in txt and "Compressor" in txt
+    assert "seviye +0.0 → -3.0 dB" in txt and "pan" in txt and "send: reverb -12" in txt
+    assert "ton/zamanlama" in txt and "comp değişti" in txt and "efekt atma 0 → 1" in txt
+    assert "Bölümler: 0 → 1" in txt and "Master:" in txt and "target_lufs" in txt
+    assert "Söz zamanlaması değişti" in txt and "BPM: 120.0 → 140.0" in txt
+    assert "gizli söz" not in txt and "Söz metni farklı (metin gösterilmez)" in txt
+    d2 = BV.diff(b, a2)
+    assert any("oran 4 → 8" in ln for ln in d2["lines"])
+    assert BV.diff(a, json.loads(json.dumps(a)))["same"]
+
+
+def test_versions_restore_pre_version_undo_and_rev(W):
+    from app.core import beat_mcp_server as M, beat_studio as bs, beat_sync, beat_versions as BV
+    pid, _ = _simple_project(W, "Geri Dön")
+    v1 = BV.save(pid, "Mix v1")["version"]
+    p = bs.load_project(pid)["project"]
+    bpm0 = p["bpm"]
+    p["bpm"] = 150.0
+    p["tracks"][1]["volume_db"] = -6.0
+    bs.save_project(p)
+    rev0 = beat_sync.rev_of(bs.load_project(pid)["project"])
+    r = BV.restore(pid, v1["id"])
+    assert r["ok"] and r["rev"] > rev0
+    cur = bs.load_project(pid)["project"]
+    assert cur["bpm"] == bpm0 and cur["tracks"][1]["volume_db"] == 0.0 and cur["id"] == pid
+    items = BV.read_index(pid)
+    pre = next(e for e in items if e["id"] == r["pre_version"])
+    assert pre["source"] == "pre_restore" and "Mix v1" in pre["summary"]
+    assert BV.load_version(pid, pre["id"])["bpm"] == 150.0
+    M.set_current(pid)
+    u = M.kb_undo(pid=pid)                                          # tek geri al adimi
+    assert "Sürüme dönüldü" in u["summary"]
+    assert bs.load_project(pid)["project"]["bpm"] == 150.0
+    assert BV.restore(pid, "yok")["error"] == "version_not_found"
+
+
+def test_versions_copy_as_new(W):
+    from app.core import beat_studio as bs, beat_versions as BV
+    pid, _ = _simple_project(W, "Kaynak")
+    v1 = BV.save(pid, "Mix v1")["version"]
+    r = BV.copy_as_new(pid, v1["id"])
+    assert r["ok"] and r["pid"] != pid and "Mix v1" in r["name"]
+    assert bs.load_project(r["pid"])["ok"] and bs.load_project(pid)["project"]["name"] == "Kaynak"
+
+
+def test_versions_protect_referenced_recordings_from_cleanup(W, monkeypatch):
+    from app.core import beat_ideas, beat_shelf, beat_studio as bs, beat_versions as BV
+    pid, files = _simple_project(W, "Koruma")
+    idea = beat_ideas.add_idea(files["vocal"], "fikir")["item"]
+    ip = idea["file"]
+    p = bs.load_project(pid)["project"]
+    p["tracks"][1]["takes"].append({"id": "t_idea", "path": ip})
+    p["tracks"][1]["clips"].append({"id": "c_idea", "path": ip, "take_id": "t_idea", "src_in": 0, "src_out": 1, "start": 8})
+    bs.save_project(p)
+    BV.save(pid, "Fikirli sürüm")
+    p = bs.load_project(pid)["project"]                               # projeden cikar: yalniz surum kullaniyor
+    p["tracks"][1]["clips"] = [c for c in p["tracks"][1]["clips"] if c["id"] != "c_idea"]
+    p["tracks"][1]["takes"] = [t for t in p["tracks"][1]["takes"] if t["id"] != "t_idea"]
+    bs.save_project(p)
+    assert BV.is_referenced(ip)
+    r = beat_ideas.remove_idea(idea["id"])
+    assert r["ok"] and r.get("file_kept") and os.path.isfile(ip)
+    other = beat_ideas.add_idea(files["beat"], "kullanilmayan")["item"]
+    r2 = beat_ideas.remove_idea(other["id"])
+    assert r2["ok"] and not r2.get("file_kept") and not os.path.isfile(other["file"])
+    it = beat_shelf.add_local_file(files["beat"], "Raf")["item"]
+    p = bs.load_project(pid)["project"]
+    p["tracks"][0]["clips"][0]["path"] = it["file"]
+    bs.save_project(p)
+    BV.save(pid, "Raf beat'li")
+    rs = beat_shelf.remove_item(it["id"], delete_file=True)
+    assert rs.get("file_kept") and os.path.isfile(it["file"])
+
+
+def test_versions_bounce_and_listen(W):
+    from app.core import beat_studio as bs, beat_versions as BV
+    pid, _ = _simple_project(W, "Bounce")
+    v1 = BV.save(pid, "Mix v1")["version"]
+    p = bs.load_project(pid)["project"]
+    p["tracks"][1]["volume_db"] = -8.0
+    bs.save_project(p)
+    r = bs.bounce(pid, str(W / "rec" / "b.wav"))
+    assert r["ok"]
+    src = [e for e in BV.read_index(pid) if e["source"] == "bounce"]
+    assert [e["name"] for e in src][-2:] == ["Bounce öncesi", "Bounce: b.wav"]
+    ls = BV.listen(pid, v1["id"], 0.0, 4.0)
+    assert ls["ok"] and os.path.isfile(ls["version"]) and os.path.isfile(ls["current"])
+    from app.core import beat_analysis as ba
+    a = ba.loudness(bs._read_audio_np(ls["version"])[0])["integrated"]
+    b = ba.loudness(bs._read_audio_np(ls["current"])[0])["integrated"]
+    assert abs(a - b) < 0.5
+    ls2 = BV.listen(pid, v1["id"], 0.0, 4.0)
+    assert ls2.get("version_cached") and ls2.get("current_cached")
+    c = BV.compare(pid, v1["id"], "current")
+    assert c["ok"] and any("seviye" in ln for ln in c["lines"])
+

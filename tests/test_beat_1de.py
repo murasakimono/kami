@@ -616,7 +616,8 @@ def test_ideas_persist_link_and_add_to_project(bs, tmp_path):
     assert bi.link_idea(it["id"], "", -1)["item"]["link"] is None
     assert bi.update_idea(it["id"], {"name": "Yeni ad", "tags": "a,b"})["item"]["tags"] == ["a", "b"]
     f = it["file"]
-    assert bi.remove_idea(it["id"])["ok"] and not Path(f).exists()
+    rm = bi.remove_idea(it["id"])          # B5b: fikir projeye eklendi (proje + otomatik surum kullaniyor) -> dosya korunur
+    assert rm["ok"] and rm.get("file_kept") and Path(f).exists()
     assert bi.add_idea(str(tmp_path / "yok.wav"))["error"] == "not_found"
     long = _dc(bs, tmp_path / "uzun.wav", 40.0, 0.1)
     assert bi.add_idea(str(long))["long"]

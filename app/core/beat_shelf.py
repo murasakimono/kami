@@ -205,6 +205,10 @@ def remove_item(item_id: str, delete_file: bool = False) -> dict[str, Any]:
         save_shelf(items)
     if delete_file and it.get("file"):
         try:
+            from app.core import beat_versions
+            if beat_versions.is_referenced(str(it["file"])):    # B5b: proje ya da kaydedilmis surum kullaniyor
+                return {"ok": True, "file_kept": True,
+                        "note": "Dosya silinmedi: bir proje ya da kaydedilmiş bir sürüm bu beat'i kullanıyor."}
             fp = Path(it["file"]).resolve()
             if beats_dir().resolve() in fp.parents:        # yalniz Kami'nin indirdigi dosyalar silinir
                 fp.unlink(missing_ok=True)

@@ -146,6 +146,10 @@ def remove_idea(idea_id: str) -> dict[str, Any]:
     f = str(it.get("file") or "")
     if f and _inside_ideas(f):
         try:
+            from app.core import beat_versions
+            if beat_versions.is_referenced(f):     # B5b: proje ya da kaydedilmis surum bu kaydi kullaniyor
+                return {"ok": True, "file_kept": True,
+                        "note": "Ses dosyası silinmedi: bir proje ya da kaydedilmiş bir sürüm kullanıyor."}
             Path(f).unlink(missing_ok=True)
         except Exception:
             pass

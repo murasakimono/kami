@@ -664,6 +664,11 @@ def save_project(proj: dict[str, Any]) -> dict[str, Any]:
             old.unlink(missing_ok=True)
     except OSError:
         log.debug("Beat: history yazilamadi", exc_info=True)
+    try:   # B5b: otomatik surum (son surumden >= 10 dk ve icerik degistiyse; bosta kalmadan da)
+        from app.core import beat_versions
+        beat_versions.maybe_auto(pid, proj)
+    except Exception:
+        log.debug("Beat: otomatik surum yazilamadi", exc_info=True)
     res: dict[str, Any] = {"ok": True, "path": str(fp), "rev": proj["rev"]}
     if merged:
         res.update(merged=True, project=proj)
@@ -1846,8 +1851,28 @@ def render_mixdown(pid: str, out_path: str = "", target_lufs: float | None = Non
 
 
 def bounce(pid: str, out_path: str = "", target_lufs: float | None = None) -> dict[str, Any]:
-    """Klip tabanli bounce (render_mixdown'in ince sarmalayicisi)."""
-    return render_mixdown(pid, out_path=out_path, target_lufs=target_lufs)
+    """Klip tabanli bounce (render_mixdown'in ince sarmalayicisi). B5b: bounce oncesi (icerik son surumden farkliysa)
+    ve sonrasi surum."""
+    from app.core import beat_versions
+    try:
+        beat_versions.save(pid, "Bounce öncesi", "bounce", dedupe=True)
+    except Exception:
+        log.debug("Beat: bounce oncesi surum yazilamadi", exc_info=True)
+    res = render_mixdown(pid, out_path=out_path, target_lufs=target_lufs)
+    if res.get("ok"):
+        try:
+            beat_versions.save(pid, f"Bounce: {os.path.basename(str(res.get('path') or ''))}"[:60], "bounce",
+                               dedupe=False, note=f"{res.get('lufs')} LUFS")
+        except Exception:
+            log.debug("Beat: bounce sonrasi surum yazilamadi", exc_info=True)
+        try:   # B5b: ayar acikse bounce sonrasi bulut yedegi
+            from app.core import beat_cloud
+            cr = beat_cloud.maybe_auto(pid, "bounce")
+            if cr:
+                res["cloud_backup"] = {k: cr.get(k) for k in ("ok", "path", "summary", "error")}
+        except Exception:
+            log.debug("Beat: otomatik bulut yedegi alinamadi", exc_info=True)
+    return res
 
 
 # ---------- Alkis (tik) gecikme testi ----------
