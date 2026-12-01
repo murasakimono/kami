@@ -118,9 +118,31 @@ def safe_name(s: str, fallback: str = "Kami Beat") -> str:
     return s[:120] or fallback
 
 
+def music_dir() -> Path:
+    """Kullanicinin Muzik klasoru. Windows'ta bilinen klasor API'si (OneDrive'a tasinmis 'Muzik' de dogru bulunur),
+    olmazsa ~/Music."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class GUID(ctypes.Structure):
+                _fields_ = [("d1", wintypes.DWORD), ("d2", wintypes.WORD), ("d3", wintypes.WORD), ("d4", ctypes.c_ubyte * 8)]
+            # FOLDERID_Music {4BD8D571-6D19-48D3-BE97-422220080E43}
+            fid = GUID(0x4BD8D571, 0x6D19, 0x48D3, (ctypes.c_ubyte * 8)(0xBE, 0x97, 0x42, 0x22, 0x20, 0x08, 0x0E, 0x43))
+            out = ctypes.c_wchar_p()
+            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(fid), 0, None, ctypes.byref(out)) == 0 and out.value:
+                p = Path(out.value)
+                ctypes.windll.ole32.CoTaskMemFree(out)
+                return p
+        except Exception:
+            log.debug("Muzik klasoru (bilinen klasor) okunamadi", exc_info=True)
+    return Path.home() / "Music"
+
+
 def default_folder(proj: dict[str, Any]) -> str:
-    """Muzik\\Kami Beat\\<proje adi>\\ (Windows'ta Muzik klasoru ~/Music)."""
-    return str(Path.home() / "Music" / "Kami Beat" / safe_name(proj.get("name") or "Kami Beat"))
+    """Muzik\\Kami Beat\\<proje adi>\\."""
+    return str(music_dir() / "Kami Beat" / safe_name(proj.get("name") or "Kami Beat"))
 
 
 def _ffmpeg() -> str | None:
