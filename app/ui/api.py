@@ -132,6 +132,7 @@ class Api(StudioMixin, EnhanceMixin):
         "beat_clean_analyze", "beat_clean_apply", "beat_clean_model_install", "beat_buses_default",  # Kami Beat 2b
         "beat_transcribe", "beat_comp_suggest", "beat_word_scores",  # Kami Beat B3
         "beat_tune_view", "beat_scale_detect", "beat_tune_op", "beat_timing_view",  # Kami Beat B4
+        "beat_master_preview", "beat_master_report", "beat_bus_preset",  # Kami Beat B5a
         "enhance_preview_split", "enhance_batch_start", "pic_tarif_run",
         "games_hltb_real", "games_pcgamingwiki", "games_mod_install", "games_ocr_translate",
         "oracle_relay_ping", "oracle_relay_pull",
@@ -6924,13 +6925,122 @@ class Api(StudioMixin, EnhanceMixin):
         from app.core import beat_reference
         return beat_reference.analyze(str(pid or ""), str(path or ""), float(start or 0.0))
 
-    def beat_render_mixdown(self, pid: str, out_path: str = "", target_lufs: float = -14.0) -> dict[str, Any]:
+    def beat_render_mixdown(self, pid: str, out_path: str = "", target_lufs: float | None = None) -> dict[str, Any]:
+        """B5a: target_lufs bos -> projenin master ayari (beat_master); sayi verilirse yalniz hedef LUFS onu ezer."""
         from app.core import beat_studio
-        return beat_studio.render_mixdown(pid, out_path=out_path, target_lufs=float(target_lufs))
+        return beat_studio.render_mixdown(pid, out_path=out_path,
+                                          target_lufs=None if target_lufs is None else float(target_lufs))
 
-    def beat_bounce(self, pid: str, out_path: str = "", target_lufs: float = -14.0) -> dict[str, Any]:
+    def beat_bounce(self, pid: str, out_path: str = "", target_lufs: float | None = None) -> dict[str, Any]:
         from app.core import beat_studio
-        return beat_studio.bounce(pid, out_path=out_path, target_lufs=float(target_lufs))
+        return beat_studio.bounce(pid, out_path=out_path, target_lufs=None if target_lufs is None else float(target_lufs))
+
+    # ---- B5a: master + ciktilar + bus onayarlari ----
+    def beat_master_info(self) -> dict[str, Any]:
+        """Platform tablosu (aciklamali), modlar, ton secenekleri, varsayilan ayar, bus onayarlari, cikti bicimleri."""
+        from app.core import beat_exports, beat_master, beat_mixbus
+        return {"ok": True, "platforms": beat_master.platforms_table(), "default": dict(beat_master.DEFAULT),
+                "tones": [{"id": k, "name": v["name"], "desc": v["desc"]} for k, v in beat_master.TONES.items()],
+                "bus_presets": [{k: p[k] for k in ("id", "name", "desc")} for p in beat_mixbus.BUS_PRESETS],
+                "max_buses": beat_mixbus.MAX_BUSES,
+                "formats": [{"id": k, "name": v} for k, v in beat_exports.FORMAT_NAMES.items()],
+                "kinds": [{"id": k, "name": v} for k, v in beat_exports.KIND_NAMES.items()],
+                "clip_lengths": list(beat_exports.CLIP_LENGTHS)}
+
+    def beat_master_describe(self, cfg: dict | None = None) -> dict[str, Any]:
+        from app.core import beat_master
+        c = beat_master.normalize(cfg)
+        return {"ok": True, "settings": c, "summary": beat_master.describe(c), "advice": beat_master.advice(c)}
+
+    def beat_master_preview(self, pid: str, start: float = -1.0, dur: float = 20.0) -> dict[str, Any]:
+        """Kaydedilmis projenin master'li kisa penceresi + seviye esitlenmis master'siz / referans + rapor (arka plan isi).
+        Arayuz once bekleyen kaydi yazar (flushSave)."""
+        from app.core import beat_master, beat_studio
+        ld = beat_studio.load_project(str(pid or ""))
+        if not ld.get("ok"):
+            return ld
+        try:
+            return beat_master.preview(ld["project"], float(start if start is not None else -1.0), float(dur or 20.0))
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        except FileNotFoundError:
+            return {"ok": False, "error": "file_not_found"}
+
+    def beat_master_report(self, pid: str) -> dict[str, Any]:
+        """Master'li tam miks raporu (LUFS / gercek tepe / LRA / PLR + platform tahminleri + referans bant farki)."""
+        from app.core import beat_master, beat_studio
+        ld = beat_studio.load_project(str(pid or ""))
+        if not ld.get("ok"):
+            return ld
+        proj = ld["project"]
+        try:
+            full = beat_master.render_full(proj)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        pl = full.get("full_plan") or dict(full.get("plan") or {})
+        return {"ok": True, **beat_master.report(full["mst"], 48000, proj.get("master"), pl)}
+
+    def beat_bus_preset(self, preset_id: str, bpm: float = 0.0, use_vst: bool = True) -> dict[str, Any]:
+        """Bus onayari (Kisa oda, Buyuk salon, Plate, 1/4, 1/8 noktali, Slap) -> fx zinciri (kuruluysa Supermassive/MDelay)."""
+        from app.core import beat_mixbus
+        try:
+            return {"ok": True, **beat_mixbus.bus_preset_fx(str(preset_id or ""), self._beat_plugins() if use_vst else [],
+                                                            float(bpm or 0.0), bool(use_vst))}
+        except KeyError:
+            return {"ok": False, "error": "preset_not_found"}
+
+    def beat_export_tracks(self, pid: str) -> dict[str, Any]:
+        """Cikti penceresi icin kanal siniflari (beat / fx / ana vokal / back) + canli surumde kapanacak varsayilanlar."""
+        from app.core import beat_exports, beat_studio
+        ld = beat_studio.load_project(str(pid or ""))
+        if not ld.get("ok"):
+            return ld
+        proj = ld["project"]
+        cls = beat_exports.classify(proj)
+        return {"ok": True, "tracks": [{"id": t.get("id"), "name": t.get("name"), "role": t.get("role"),
+                                        "class": cls.get(str(t.get("id"))), "mute": bool(t.get("mute"))}
+                                       for t in proj.get("tracks") or []],
+                "live_mute": beat_exports.default_live_mute(proj), "folder": beat_exports.default_folder(proj),
+                "sections": [{"id": s.get("id"), "name": s.get("name"), "start": s.get("start"), "end": s.get("end")}
+                             for s in proj.get("sections") or [] if isinstance(s, dict)]}
+
+    def beat_export_start(self, pid: str, opts: dict | None = None) -> dict[str, Any]:
+        from app.core import beat_exports, beat_studio
+        ld = beat_studio.load_project(str(pid or ""))
+        if not ld.get("ok"):
+            return ld
+        return beat_exports.start(ld["project"], opts if isinstance(opts, dict) else {})
+
+    def beat_export_status(self, job: str) -> dict[str, Any]:
+        from app.core import beat_exports
+        return beat_exports.status(str(job or ""))
+
+    def beat_export_cancel(self, job: str) -> dict[str, Any]:
+        from app.core import beat_exports
+        return beat_exports.cancel(str(job or ""))
+
+    def beat_pick_folder(self) -> dict[str, Any]:
+        import webview
+        win = getattr(self, "_beat_win", None) or self._window
+        if not win:
+            return {"ok": False, "error": "no_window"}
+        try:
+            dialog = getattr(getattr(webview, "FileDialog", None), "FOLDER", None) or webview.FOLDER_DIALOG
+            res = win.create_file_dialog(dialog)
+            p = (res[0] if isinstance(res, (list, tuple)) else res) or ""
+            return {"ok": True, "path": str(p)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)[:120]}
+
+    def beat_open_folder(self, path: str) -> dict[str, Any]:
+        p = str(path or "")
+        if not p or not os.path.isdir(p):
+            return {"ok": False, "error": "file_not_found"}
+        try:
+            os.startfile(p)  # type: ignore[attr-defined]
+        except (AttributeError, OSError) as exc:
+            return {"ok": False, "error": str(exc)[:120]}
+        return {"ok": True}
 
     def beat_measure_latency(self, device_id: int = -1, out_device: int = -1) -> dict[str, Any]:
         """Yedek yol: tik Python'dan (out_device; -1 = Windows varsayilani) calar ve kaydedilir."""

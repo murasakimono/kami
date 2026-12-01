@@ -254,6 +254,12 @@ def test_every_tool_callable(M, audio, tmp_path, monkeypatch):
         ("kb_analyze_mix", {}), ("kb_analyze_track", {"track": "vocal1"}),
         ("kb_preview", {"start": 4, "dur": 3}), ("kb_preview", {"start": 4, "dur": 2, "track": "vocal1"}),
         ("kb_bounce", {}),
+        # B5a: master + ciktilar + bus fx
+        ("kb_platforms", {}),
+        ("kb_master", {"preset": "apple", "mode": "style", "tone": "sicak", "glue": 30}),
+        ("kb_master_report", {}),
+        ("kb_bus_fx", {"action": "add", "preset": "slap"}),
+        ("kb_export", lambda: {"kinds": ["instrumental"], "folder": str(tmp_path / "cikti")}),
         ("kb_history", {}),
         ("kb_undo", {"force": True}),
         ("kb_clip_delete", {"clip_id": c1}),

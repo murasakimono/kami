@@ -2392,11 +2392,11 @@ def kb_preview(start: float = 0.0, dur: float = 20.0, track: str = "", format: s
     return start_job("preview", run, wait)
 
 
-@tool("kb_bounce", "Final miks dosyası (tüm efektler, bus'lar, otomasyon; hedef LUFS + -1 dBTP limiter). Lisans uyarılarını "
-      "(raftan beat: ticari kullanım/kredi) döner.", {
-          "target_lufs": {"type": "number", "description": "Varsayılan -14 (yayın)"},
+@tool("kb_bounce", "Final miks dosyası (tüm efektler, bus'lar, otomasyon; projenin master ayarı: hedef LUFS + gerçek tepe "
+      "tavanı, referansa göre / ton). Lisans uyarılarını (raftan beat: ticari kullanım/kredi) döner.", {
+          "target_lufs": {"type": "number", "description": "Boş = projenin master ayarı (kb_master; varsayılan -14). Sayı verilirse yalnız hedef LUFS onu ezer"},
           "path": {"type": "string", "description": "Çıktı yolu (.wav/.mp3; boş = Kami kayıt klasörü)"}, "wait": WAIT, "pid": PID})
-def kb_bounce(target_lufs: float = -14.0, path: str = "", wait: float = JOB_WAIT, pid: str = "") -> dict:
+def kb_bounce(target_lufs: float | None = None, path: str = "", wait: float = JOB_WAIT, pid: str = "") -> dict:
     pid_ = cur_pid(pid)
     out = ""
     if path:
@@ -2405,7 +2405,7 @@ def kb_bounce(target_lufs: float = -14.0, path: str = "", wait: float = JOB_WAIT
             raise ToolError("Çıktı .wav, .mp3 ya da .flac olmalı.")
         if not os.path.isdir(os.path.dirname(out)):
             raise ToolError(f"Klasör yok: {os.path.dirname(out)}")
-    tl = max(-30.0, min(-6.0, float(target_lufs if target_lufs is not None else -14.0)))
+    tl = None if target_lufs is None else max(-30.0, min(-6.0, float(target_lufs)))
 
     def run():
         holder: dict[str, Any] = {}
@@ -2419,9 +2419,264 @@ def kb_bounce(target_lufs: float = -14.0, path: str = "", wait: float = JOB_WAIT
         warn = [w.get("message") or str(w) for w in r.get("release_warnings") or [] if w.get("level") != "info"]
         return {"ok": True, "path": r.get("path"), "lufs": r.get("lufs"), "peak_db": r.get("peak_db"), "duration": r.get("duration"),
                 "fx_skipped": r.get("fx_skipped") or [], "release_warnings": r.get("release_warnings") or [],
+                "master": r.get("master"),
                 "summary": f"Bounce: {r.get('path')} ({r.get('lufs')} LUFS, tepe {r.get('peak_db')} dBTP)"
                            + (". Uyarı: " + "; ".join(warn) if warn else ".")}
     return start_job("bounce", run, wait)
+
+
+# ================================================================ B5a: MASTER + CIKTILAR + BUS FX
+@tool("kb_platforms", "Yayın platformlarının ses seviyesi hedefleri (LUFS, gerçek tepe tavanı) ve her seçimin tek cümle "
+      "anlamı; master ton seçenekleri. kb_master preset'i buradaki id'lerden biri olmalı.", {})
+def kb_platforms() -> dict:
+    from app.core import beat_master
+    rows = beat_master.platforms_table()
+    return {"ok": True, "platforms": [{k: r.get(k) for k in ("id", "name", "lufs", "tp", "desc", "warn") if r.get(k) is not None}
+                                      for r in rows],
+            "tones": [{"id": k, "name": v["name"], "desc": v["desc"]} for k, v in beat_master.TONES.items()],
+            "modes": {"platform": "Yalnız seviye (LUFS hedefi + tepe tavanı)",
+                      "reference": "Referans şarkının ton dengesine benzet (Matchering mantığı) + seviye",
+                      "style": "Referanssız: ton (sıcak/parlak/vuruş) + glue + genişlik + seviye"},
+            "summary": "Spotify/YouTube/Tidal/Amazon/Deezer/TikTok ≈ -14 LUFS, Apple Music ≈ -16 LUFS, tepe -1 dBTP. "
+                       "Daha yüksek master platformlarda kısılır; tek kazancın dinamik kaybıdır."}
+
+
+@tool("kb_master", "Master ayarı: göster (alan vermeden) ya da değiştir. preset = platform (kb_platforms: genel, spotify, "
+      "youtube, apple, tidal, amazon, deezer, tiktok, yuksek, ozel). mode: platform (yalnız seviye) / reference (referansa "
+      "göre: 'şu şarkıya benzet'; ref_path ya da projenin A/B referansı) / style (ton + glue + genişlik). amount 0-100 "
+      "referans eşleme gücü; level: platform (varsayılan; platform hedefine) / reference (referans kadar yüksek). "
+      "tone: notr/sicak/parlak/vurus. glue 0-100 (hafif bus kompresörü, ~3 dB'e kadar). width 0-100 (50 = değişmez; "
+      "bas her zaman mono). bypass: renk adımlarını kapat (seviye + sınırlayıcı kalır). Bounce ve çıktılar bunu kullanır.", {
+          "preset": S_, "target_lufs": {"type": "number", "description": "Yalnız preset='ozel' iken (-30..-6)"},
+          "ceiling_db": {"type": "number", "description": "Gerçek tepe tavanı dBTP (platformunkinden yüksek olamaz; ör. -2)"},
+          "mode": {"type": "string", "enum": ["platform", "reference", "style"]},
+          "ref_path": {"type": "string", "description": "Referans ses dosyası (boş bırakılırsa projenin A/B referansı)"},
+          "ref_start": N_, "amount": N_, "tone": {"type": "string", "enum": ["notr", "sicak", "parlak", "vurus"]},
+          "glue": N_, "width": N_, "level": {"type": "string", "enum": ["platform", "reference"]}, "bypass": B_,
+          "reset": {"type": "boolean", "description": "Varsayılana dön (Genel -14 / -1, platform modu)"}, "pid": PID})
+def kb_master(preset: str | None = None, target_lufs: float | None = None, ceiling_db: float | None = None,
+              mode: str | None = None, ref_path: str | None = None, ref_start: float | None = None,
+              amount: float | None = None, tone: str | None = None, glue: float | None = None, width: float | None = None,
+              level: str | None = None, bypass: bool | None = None, reset: bool = False, pid: str = "") -> dict:
+    from app.core import beat_master
+    given = {k: v for k, v in dict(preset=preset, target_lufs=target_lufs, ceiling_db=ceiling_db, mode=mode,
+                                   ref_path=ref_path, ref_start=ref_start, amount=amount, tone=tone, glue=glue, width=width,
+                                   level=level, bypass=bypass).items() if v is not None}
+    if preset is not None and beat_master.platform(preset) is None:
+        raise ToolError(f"Bilinmeyen preset: {preset}. Seçenekler: " + ", ".join(p["id"] for p in beat_master.PLATFORMS))
+    if ref_path:
+        given["ref_path"] = _audio_path(ref_path)
+    if target_lufs is not None and preset is None:
+        given["preset"] = "ozel"
+    if not given and not reset:
+        pr = load(pid)
+        c = beat_master.normalize(pr.get("master"))
+        rp, _ = beat_master.resolve_ref(c, pr)
+        return {"ok": True, "settings": c, "reference": rp, "summary": beat_master.describe(c),
+                "advice": beat_master.advice(c)}
+
+    def fn(pr):
+        cur = {} if reset else beat_master.normalize(pr.get("master"))
+        if "preset" in given and given["preset"] != "ozel" and "ceiling_db" not in given:
+            cur.pop("ceiling_db", None)              # yeni platformun tavani
+        c = beat_master.normalize({**cur, **given})
+        if c["mode"] == "reference":
+            rp, _ = beat_master.resolve_ref(c, pr)
+            if not rp or not os.path.isfile(rp):
+                raise ToolError("Referansa göre master için referans dosyası gerekli: ref_path ver ya da kb_reference_set.")
+        pr["master"] = c
+        return c
+    _, c = mutate(pid, "Master ayarı", fn)
+    return {"ok": True, "settings": c, "summary": beat_master.describe(c), "advice": beat_master.advice(c)}
+
+
+@tool("kb_master_report", "Master'lı tam miksi ölçer (master ayarıyla, bounce ile aynı yol): entegre LUFS, gerçek tepe, LRA "
+      "(dinamik aralık), PLR, her platform için tahmin ('Spotify 0.8 dB kısar'); referans modunda referansla bant farkı "
+      "önce/sonra. preview=true: dinlemek için seviye eşitlenmiş kısa A/B dosyaları (master'sız / master'lı / referans).", {
+          "preview": B_, "start": {"type": "number", "description": "Önizleme başlangıcı sn (boş/negatif = en yüksek 20 sn)"},
+          "dur": N_, "wait": WAIT, "pid": PID})
+def kb_master_report(preview: bool = False, start: float | None = None, dur: float = 20.0, wait: float = JOB_WAIT,
+                     pid: str = "") -> dict:
+    from app.core import beat_master
+    pr = load(pid)
+
+    def run():
+        try:
+            if preview:
+                r = beat_master.preview(pr, -1.0 if start is None else float(start), float(dur or 20.0))
+                rep = r.pop("report")
+                files = {k: r.get(k) for k in ("master_path", "raw_path", "ref_path") if r.get(k)}
+                extra = {"preview": {**files, "start": r.get("start"), "dur": r.get("dur"),
+                                     "raw_gain_db": r.get("raw_gain_db"), "ref_gain_db": r.get("ref_gain_db")}}
+            else:
+                full = beat_master.render_full(pr)
+                rep = beat_master.report(full["mst"], 48000, pr.get("master"), full.get("full_plan") or full.get("plan"))
+                extra = {}
+        except ValueError as exc:
+            raise ToolError(_err_text(str(exc)))
+        lines = [f"{rep['lufs']} LUFS, gerçek tepe {rep['true_peak_db']} dBTP, LRA {rep['lra']} LU, PLR {rep['plr']} dB."]
+        lines += [p["text"] for p in rep["platforms"]]
+        ref = rep.get("reference")
+        if ref:
+            lines.append("Referansa göre önce: " + "; ".join(n["text"] for n in ref["before"][:3]))
+            lines.append("Sonra: " + "; ".join(n["text"] for n in ref["after"][:3]))
+        return {"ok": True, **rep, **extra, "summary": " ".join(lines)}
+    return start_job("master", run, wait)
+
+
+_EXPORT_KINDS = ["full", "instrumental", "acapella", "live", "stems", "clip"]
+
+
+@tool("kb_export", "Çıktıları üretir (arka planda; uzun sürerse job_id → kb_job_status). kinds: full (tam şarkı, master'lı), "
+      "instrumental (vokal kanalları kapalı), acapella (yalnız vokaller; acapella_dry=true kuru), live (TV track: beat + back/"
+      "adlib/double, ana vokal kapalı; live_mute ile kapanacak kanalları değiştir), stems (her kanal + bus ayrı, master'sız), "
+      "clip (TikTok/Reels kesiti: Nakarat ya da en yüksek bölüm, bar'a hizalı, fade'li). Alternatif sürümler tam şarkının "
+      "master kazancını aynen alır (seviyeler tutarlı). format: wav24 (varsayılan) / wav16 / flac / mp3 / m4a. "
+      "folder boş = Müzik\\Kami Beat\\<proje adı>.", {
+          "kinds": {"type": "array", "items": {"type": "string", "enum": _EXPORT_KINDS}},
+          "format": {"type": "string", "enum": ["wav24", "wav16", "flac", "mp3", "m4a"]},
+          "folder": S_, "acapella_dry": B_,
+          "live_mute": {"type": "array", "items": {"type": "string"}, "description": "Canlı sürümde kapanacak kanal kimlikleri"},
+          "clip_length": {"type": "integer", "enum": [15, 30, 60]}, "clip_section": {"type": "string", "description": "Bölüm adı/kimliği (boş = Nakarat ya da en yüksek)"},
+          "clip_format": {"type": "string", "enum": ["m4a", "mp3", "wav24", "wav16", "flac"]},
+          "stems_zip": B_, "artist": S_, "wait": WAIT, "pid": PID})
+def kb_export(kinds: list[str] | None = None, format: str = "wav24", folder: str = "", acapella_dry: bool = False,
+              live_mute: list[str] | None = None, clip_length: int = 30, clip_section: str = "", clip_format: str = "m4a",
+              stems_zip: bool = False, artist: str = "", wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_exports
+    pr = load(pid)
+    ks = [k for k in (kinds or ["full"]) if k in _EXPORT_KINDS]
+    if not ks:
+        raise ToolError("kinds boş ya da geçersiz: " + ", ".join(_EXPORT_KINDS))
+    fd = ""
+    if folder:
+        fd = os.path.abspath(os.path.expanduser(str(folder).strip().strip('"')))
+    if live_mute is not None:
+        ids = {str(t.get("id")) for t in pr.get("tracks") or []}
+        bad = [x for x in live_mute if str(x) not in ids]
+        if bad:
+            live_mute = [str(_track(pr, x)["id"]) for x in live_mute]     # ad verilmisse kimlige cevir (yoksa hata)
+    st = {"progress": 0.0, "text": ""}
+    opts = {"kinds": ks, "format": format, "folder": fd, "acapella_dry": acapella_dry, "live_mute": live_mute,
+            "clip": {"length": clip_length, "section": clip_section, "format": clip_format}, "stems_zip": stems_zip,
+            "artist": artist}
+
+    def run():
+        def prog(f, t):
+            st.update(progress=round(f, 3), text=t)
+        r = beat_exports.run(pr, opts, prog)
+        if not r.get("ok"):
+            raise ToolError(_err_text(r.get("error")))
+        lines = [f"{x['name']} ({x['lufs']} LUFS, tepe {x['peak_db']} dBTP)" for x in r["files"] if x.get("lufs") is not None]
+        return {**r, "summary": r["summary"] + (": " + "; ".join(lines[:8]) if lines else "")
+                + (" Uyarı: " + " ".join(r["warnings"]) if r.get("warnings") else "")}
+    return start_job("export", run, wait, progress=lambda: dict(st))
+
+
+_BUS_DONE = {"add": "Eklendi", "remove": "Kaldırıldı", "preset": "Önayar kuruldu", "set": "Ayarlandı"}
+
+
+@tool("kb_bus_fx", "Bus'lar (reverb/delay send dönüşleri): action = list | add (yeni bus, en fazla 4; preset ile) | remove | "
+      "set (ad, ses dB, mute, solo) | preset (zinciri önayarla kur: kisa_oda, buyuk_salon, plate, delay_14, delay_18d, slap; "
+      "kuruluysa Supermassive/MDelay) | fx_add | fx_remove | fx_move | fx_bypass | fx_set (param + value). Bus'a send: kb_track_set.", {
+          "action": {"type": "string", "enum": ["list", "add", "remove", "set", "preset", "fx_add", "fx_remove", "fx_move",
+                                                "fx_bypass", "fx_set"]},
+          "bus": {"type": "string", "description": "Bus kimliği ya da adı (ör. 'reverb', 'delay', 'bus3')"},
+          "name": S_, "preset": S_, "volume_db": N_, "mute": B_, "solo": B_, "fx": FX_T,
+          "index": {"type": "integer"}, "to": {"type": "integer"}, "bypass": B_, "param": S_,
+          "value": {"type": "string", "description": "fx_set: fiziksel değer (sayı da gönderilebilir)"},
+          "use_vst": B_, "pid": PID}, ["action"])
+def kb_bus_fx(action: str, bus: str = "", name: str = "", preset: str = "", volume_db: float | None = None,
+              mute: bool | None = None, solo: bool | None = None, fx: dict[str, Any] | None = None, index: int | None = None,
+              to: int | None = None, bypass: bool = True, param: str = "", value: Any = None, use_vst: bool = True,
+              pid: str = "") -> dict:
+    from app.core import beat_mixbus
+
+    def view(pr):
+        bs = beat_mixbus.normalize_buses(pr.get("buses"))
+        return [{"id": b["id"], "name": b["name"], "volume_db": b["volume_db"], "mute": b["mute"], "solo": bool(b.get("solo")),
+                 "fx": _fx_view(b["fx"]), "senders": [t.get("id") for t in pr.get("tracks") or []
+                                                       if b["id"] in (t.get("sends") or {})]} for b in bs]
+    if action == "list":
+        pr = load(pid)
+        v = view(pr)
+        return {"ok": True, "buses": v, "presets": [{k: p[k] for k in ("id", "name", "desc")} for p in beat_mixbus.BUS_PRESETS],
+                "summary": "; ".join(f"{b['name']} ({b['id']}): {b['volume_db']:+.1f} dB, {_fx_brief(b['fx'])}" for b in v) or "Bus yok."}
+    if action in ("fx_add", "fx_remove", "fx_move", "fx_bypass", "fx_set"):
+        if not bus:
+            raise ToolError("bus ver.")
+        if action == "fx_add":
+            return kb_fx_add(fx=fx, index=index, bus=bus, pid=pid)
+        if index is None and action != "fx_set":
+            raise ToolError("index ver (kb_bus_fx action=list).")
+        if action == "fx_remove":
+            return kb_fx_remove(index=int(index), bus=bus, pid=pid)
+        if action == "fx_move":
+            if to is None:
+                raise ToolError("to ver.")
+            return kb_fx_move(index=int(index), to=int(to), bus=bus, pid=pid)
+        if action == "fx_bypass":
+            return kb_fx_bypass(index=int(index), bypass=bypass, bus=bus, pid=pid)
+        return kb_fx_set_param(param=param, value=value, index=index, bus=bus, pid=pid)
+    res: dict[str, Any] = {}
+    if action in ("add", "preset"):
+        pr0 = load(pid)
+        if preset:
+            try:
+                res = beat_mixbus.bus_preset_fx(preset, _plugins() if use_vst else [], float(pr0.get("bpm") or 120.0), use_vst)
+            except KeyError:
+                raise ToolError("Bilinmeyen bus önayarı: " + preset + ". Seçenekler: " +
+                                ", ".join(p["id"] for p in beat_mixbus.BUS_PRESETS))
+        elif action == "preset":
+            raise ToolError("preset ver.")
+
+    def fn(pr):
+        pr["buses"] = beat_mixbus.normalize_buses(pr.get("buses"))
+        pr.pop("buses_auto", None)
+        if action == "add":
+            if len(pr["buses"]) >= beat_mixbus.MAX_BUSES:
+                raise ToolError(f"En fazla {beat_mixbus.MAX_BUSES} bus.")
+            bid = beat_mixbus.new_bus_id(pr["buses"])
+            b = {"id": bid, "name": (name or res.get("name") or f"Bus {len(pr['buses']) + 1}")[:32],
+                 "fx": res.get("fx") or [], "volume_db": float(volume_db or 0.0), "mute": False}
+            if res.get("engine"):
+                b["engine"] = res["engine"]
+            pr["buses"].append(b)
+            return b
+        b, _, _ = _fx_owner(pr, "", "", bus)
+        if action == "remove":
+            pr["buses"] = [x for x in pr["buses"] if x["id"] != b["id"]]
+            for t in pr.get("tracks") or []:
+                if isinstance(t.get("sends"), dict):
+                    t["sends"].pop(b["id"], None)
+                if isinstance(t.get("throws"), list):
+                    t["throws"] = [x for x in t["throws"] if not (isinstance(x, dict) and x.get("bus") == b["id"])]
+            return b
+        if action == "preset":
+            b["fx"] = res["fx"]
+            b["engine"] = res.get("engine") or "builtin"
+            if name:
+                b["name"] = name[:32]
+            return b
+        if action == "set":
+            if name:
+                b["name"] = name[:32]
+            if volume_db is not None:
+                b["volume_db"] = max(-60.0, min(12.0, float(volume_db)))
+            if mute is not None:
+                b["mute"] = bool(mute)
+            if solo is not None:
+                if solo:
+                    b["solo"] = True
+                else:
+                    b.pop("solo", None)
+            return b
+        raise ToolError(f"Bilinmeyen action: {action}")
+    pr, b = mutate(pid, {"add": "Bus eklendi", "remove": "Bus kaldırıldı", "preset": "Bus önayarı",
+                         "set": "Bus ayarı"}.get(action, "Bus"), fn)
+    return {"ok": True, "bus": b["id"], "buses": view(pr),
+            "summary": _BUS_DONE.get(action, "") + f": {b['name']} ({b['id']}) — {_fx_brief(b.get('fx'))}"
+                       + (f" [{res.get('engine')}]" if res.get("engine") else "")}
 
 
 # ================================================================ GERI AL
@@ -2824,7 +3079,9 @@ INSTRUCTIONS = (
     "Sözleri (kb_lyrics_set) asla değiştirme, olduğu gibi yaz; söz/kafiye önerme. Kelime düzeyi işler (kb_transcribe → kb_words, "
     "kb_comp_suggest, kb_delete_words, kb_move_words, kb_copy_words, kb_throw, kb_word_gain) kelime zamanlarına dayanır. "
     "Ton/zamanlama: kb_pitch_analyze → kb_tune (Doğal/Sıkı/Robot) / kb_tune_note; kb_scale (proje gamı); kb_timing_analyze → "
-    "kb_timing_fix (elle zamanlı kelimeler kilitli). Her değişiklik Kami Beat penceresine 1 sn içinde yansır ve "
+    "kb_timing_fix (elle zamanlı kelimeler kilitli). Master: kb_platforms → kb_master (platform / referansa göre / ton) → "
+    "kb_master_report (LUFS, tepe, platform tahminleri; preview=true dinlemelik A/B) → kb_bounce ya da kb_export "
+    "(tam şarkı, enstrümantal, akapella, canlı, stem, TikTok kesiti). Bus efektleri: kb_bus_fx. Her değişiklik Kami Beat penceresine 1 sn içinde yansır ve "
     "kb_undo ile geri alınır. Uzun işlerde job_id gelirse kb_job_status ile sor. Süreler saniye, seviyeler dB, pan -1..1.")
 
 
