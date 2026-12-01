@@ -697,25 +697,26 @@ def project_anchors(proj: dict[str, Any]) -> dict[int, float]:
 
 
 def _clip_anchors(c: dict[str, Any], anchors: dict[int, float]) -> dict[int, float]:
-    from app.core import beat_clips
+    from app.core import beat_clips, beat_warp
     s, e = beat_clips.clip_bounds(c)
-    off = float(c.get("src_in") or 0.0) - float(c.get("start") or 0.0)
-    return {n: round(t + off, 4) for n, t in anchors.items() if s - 1e-6 <= t < e}
+    mp = beat_warp.Mapper(c)          # B4: warp'li klipte zaman cizelgesi -> kaynak TEK eslemle
+    return {n: round(float(mp.inv(t)), 4) for n, t in anchors.items() if s - 1e-6 <= t < e}
 
 
 def clip_words(clip: dict[str, Any], aligned: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Kaynak zamanli kelimeler -> bu klibin zaman cizelgesi kelimeleri (merkezi klip icindekiler, kenara kirpilir)."""
-    from app.core import beat_clips
+    """Kaynak zamanli kelimeler -> bu klibin zaman cizelgesi kelimeleri (merkezi klip icindekiler, kenara kirpilir).
+    B4: zaman cizelgesi = beat_warp.src_to_out (warp yoksa clip.start + (s - src_in))."""
+    from app.core import beat_clips, beat_warp
     c = beat_clips.normalize(clip)
     a, b = c["src_in"], c["src_out"]
-    off = c["start"] - a
+    mp = beat_warp.Mapper(c)
     out = []
     for w in aligned:
         mid = (w["s"] + w["e"]) / 2.0
         if mid < a or mid > b:
             continue
-        t0 = max(c["start"], off + w["s"])
-        t1 = min(c["start"] + (b - a), off + w["e"])
+        t0 = max(c["start"], float(mp.fwd(max(a, w["s"]))))
+        t1 = min(c["start"] + (b - a), float(mp.fwd(min(b, w["e"]))))
         if t1 - t0 < 0.005:
             continue
         d = dict(w)

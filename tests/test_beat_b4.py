@@ -470,3 +470,155 @@ def test_add_beat_updates_vst_scale(tmp_path, B, monkeypatch):
     r = beat_studio.add_take_to_track(pr["id"], "beat", p)
     v2 = next(t for t in r["project"]["tracks"] if t["id"] == "vocal1")
     assert r["project"]["key"] == "F#m" and v2["fx"][0]["scale"] == "F#m"
+
+
+# ================================================================ 6. zamanlama duzeltme (warp) + TEK eslem
+def test_enforce_monotonic_and_ratio_clip():
+    from app.core import beat_warp as Wp
+    rng = np.random.default_rng(4)
+    for _ in range(50):
+        xs = np.sort(rng.uniform(0.05, 9.95, 30)).tolist()
+        xs = [0.0] + xs + [10.0]
+        ys = [x + rng.normal(0, 0.15) for x in xs]
+        fixed = [bool(rng.random() < 0.2) for _ in xs]
+        for i in range(len(xs)):
+            if fixed[i]:
+                ys[i] = xs[i]
+        out = Wp.enforce(xs, ys, fixed)
+        assert out[0] == 0.0 and out[-1] == 10.0
+        for i in range(len(xs) - 1):
+            dx, dy = xs[i + 1] - xs[i], out[i + 1] - out[i]
+            assert dy > 0 and 0.8 - 1e-6 <= dx / dy <= 1.25 + 1e-6
+        assert all(out[i] == xs[i] for i in range(len(xs)) if fixed[i])
+
+
+def test_clip_edges_fixed_and_split_keeps_inner_anchors():
+    from app.core import beat_clips as BC
+    from app.core import beat_warp as Wp
+    c = BC.normalize({"id": "c", "path": "x", "src_in": 0.0, "src_out": 4.0, "start": 2.0,
+                      "warp": {"anchors": [[1.0, 1.05], [2.0, 1.95], [3.0, 3.02]]}})
+    assert Wp.src_to_out(c, 0.0) == 2.0 and abs(Wp.src_to_out(c, 4.0) - 6.0) < 1e-12
+    assert abs(Wp.src_to_out(c, 1.0) - 3.05) < 1e-9 and abs(Wp.out_to_src(c, 3.05) - 1.0) < 1e-9
+    ts = np.linspace(0, 4, 401)
+    assert np.all(np.diff(Wp.src_to_out(c, ts)) > 0)                     # monoton
+    left, right = BC.split([c], "c", 4.0)                                # duz eksende 2.0 sn
+    assert Wp.src_to_out(left, 2.0) == pytest.approx(4.0) and Wp.src_to_out(right, 2.0) == pytest.approx(4.0)
+    assert Wp.src_to_out(left, 1.0) == pytest.approx(3.05) and Wp.src_to_out(right, 3.0) == pytest.approx(5.02)
+    st = Wp.stretch_samples(c, 4 * 1000, 1000)
+    assert len(st) == 4000 and st[500] == pytest.approx(1.0 / 1.05) and st[1500] == pytest.approx(1.0 / 0.9)
+    assert Wp.stretch_samples(BC.normalize({"src_in": 0, "src_out": 1}), 100, 100) is None
+
+
+def _pts(ss, manual=()):
+    return [{"s": s, "w": f"w{i}", "li": i, "manual": i in manual} for i, s in enumerate(ss)]
+
+
+def test_compute_pull_manual_far_small():
+    from app.core import beat_warp as Wp
+    proj = {"bpm": 120.0, "tracks": [], "sections": []}
+    clip = {"id": "c", "path": "", "src_in": 0.0, "src_out": 3.0, "start": 1.0}
+    # dogrusal zamanlar 1.10 (-25 ms), 1.36 (-15), 1.60 (-25: elle), 1.92 (+45), 2.30 (+50 > pencere 40), 2.503 (+3 < min)
+    r = Wp.compute(proj, {}, clip, {"grid": "1/16", "amount": 100, "window_ms": 48, "min_ms": 8},
+                   points=_pts([0.10, 0.36, 0.60, 0.92, 1.30, 1.503], manual=(2,)))
+    acts = [p["action"] for p in r["points"]]
+    assert acts == ["fix", "fix", "manual", "fix", "far", "small"]
+    new = dict(clip, warp={"on": True, "anchors": r["anchors"]})
+    got = [Wp.src_to_out(new, s) for s in (0.10, 0.36, 0.60, 0.92, 1.30, 1.503)]
+    assert got[0] == pytest.approx(1.125, abs=1e-6) and got[1] == pytest.approx(1.375, abs=1e-6)
+    assert got[2] == pytest.approx(1.60, abs=1e-6)                       # elle zamanli kelime yerinde
+    assert got[3] == pytest.approx(1.875, abs=1e-6)
+    assert got[4] == pytest.approx(2.30, abs=1e-6) and got[5] == pytest.approx(2.503, abs=1e-6)
+    assert r["after"]["mean_abs_ms"] < r["before"]["mean_abs_ms"]
+    # elle zaman yalniz acik izinle duzelir; amount 50 yari yol
+    r2 = Wp.compute(proj, {}, clip, {"amount": 50, "window_ms": 90}, points=_pts([0.10, 0.60], manual=(1,)), allow_manual=True)
+    new2 = dict(clip, warp={"on": True, "anchors": r2["anchors"]})
+    assert Wp.src_to_out(new2, 0.60) == pytest.approx(1.6125, abs=1e-6) and Wp.src_to_out(new2, 0.10) == pytest.approx(1.1125, abs=1e-6)
+    # oran kirpma: cok yakin iki noktayi zit yonde cekmek -> zayiflatilir
+    r3 = Wp.compute(proj, {}, clip, {"amount": 100, "window_ms": 90, "grid": "1/16"}, points=_pts([0.20, 0.23]))
+    xs, ys = Wp.knots(dict(clip, warp={"anchors": r3["anchors"]}))
+    assert all(0.8 - 1e-6 <= (xs[i + 1] - xs[i]) / (ys[i + 1] - ys[i]) <= 1.25 + 1e-6 for i in range(len(xs) - 1))
+
+
+def test_render_warp_and_tune_single_call(tmp_path, B):
+    from app.core import beat_studio
+    tr = _tune_track(tmp_path, {"amount": 100, "speed_ms": 0, "humanize": 0, "scale": "Am"},
+                     {"anchors": [[0.5, 0.53], [1.5, 1.47]]})
+    out = beat_studio.render_track_audio(tr, SR)
+    assert len(B.calls) == 1
+    n = int(round(2.4 * SR))
+    st, p = B.calls[0]["stretch"], B.calls[0]["pitch"]
+    assert isinstance(st, np.ndarray) and len(st) == n and len(p) == n
+    assert st[int(0.2 * SR)] == pytest.approx(0.5 / 0.53) and st[int(1.0 * SR)] == pytest.approx(1.0 / 0.94)
+    assert len(out) == int(round(3.4 * SR))                              # klip uzunlugu degismedi
+
+
+def _words_proj(tmp_path, monkeypatch, starts, warp=None, manual=None, start=1.0):
+    from app.core import beat_studio, beat_words
+    pr = beat_studio.create_project("B4W")["project"]
+    p = _wav(tmp_path / "rap.wav", _melody([57, 57, 57, 57, 57], note_dur=0.2, gap=0.08, sr=SR))
+    tr = next(t for t in pr["tracks"] if t["id"] == "vocal1")
+    c = {"id": "c1", "take_id": "t1", "path": p, "src_in": 0.0, "src_out": 1.5, "start": start, "src_len": 1.5}
+    if warp:
+        c["warp"] = warp
+    tr["clips"] = [c]
+    tr["takes"] = [{"id": "t1", "path": p, "label": "Take 1"}]
+    if manual:
+        tr["words_manual"] = manual
+    pr["lyrics"] = "bir iki üç dört"
+    pr["bpm"] = 120.0
+    toks = ["bir", "iki", "uc", "dort"]
+    words = [{"w": w, "s": s, "e": s + 0.15, "p": 0.95} for w, s in zip(toks, starts)]
+    monkeypatch.setattr(beat_words, "whisper_available", lambda: True)
+    monkeypatch.setattr(beat_words, "run_whisper", lambda *a, **k: {"words": [dict(x) for x in words], "lang": "tr"})
+    assert beat_words.transcribe_track(pr, "vocal1")["engine"] == "whisper"
+    beat_studio.save_project(pr)
+    return pr, tr
+
+
+def test_word_times_follow_warp_and_manual_locked(tmp_path, monkeypatch, B):
+    from app.core import beat_tune, beat_warp, beat_words
+    pr, tr = _words_proj(tmp_path, monkeypatch, [0.10, 0.36, 0.62, 0.92], start=1.05)
+    w0 = beat_words.timeline_words(pr, tr)["words"]
+    assert [w["t0"] for w in w0] == [pytest.approx(1.05 + w["s"], abs=1e-4) for w in w0]
+    src = [w["s"] for w in w0]
+    # kullanici 'üç'u elle simdiki yerine oturtmus -> warp onu oynatmaz
+    from app.core import beat_wordedit
+    beat_wordedit.apply_op(pr, "mark", {"track": "vocal1", "li": 2, "t0": w0[2]["t0"]})
+    info = beat_tune.apply_op(pr, "warp_fix", {"track": "vocal1", "grid": "1/16", "amount": 100, "window_ms": 90, "min_ms": 0})
+    rep = info["clips"][0]
+    assert rep["source"] == "words" and rep["manual"] == 1 and rep["after"]["mean_abs_ms"] < rep["before"]["mean_abs_ms"]
+    c = tr["clips"][0]
+    w1 = beat_words.timeline_words(pr, tr)["words"]
+    for w in w1:                                                        # B3 kelime zamanlari = TEK eslem
+        assert w["t0"] == pytest.approx(round(beat_warp.src_to_out(c, w["s"]), 4), abs=2e-4)
+    grid = lambda t: round(t / 0.125) * 0.125
+    for k in (1, 3):
+        assert w1[k]["t0"] == pytest.approx(grid(1.05 + src[k]), abs=3e-3)
+    # 1. kelime klip basina cok yakin: oran siniri (0.8-1.25) cekmeyi zayiflatir ama yine izgaraya yaklasir
+    assert abs(w1[0]["t0"] - grid(1.05 + src[0])) < abs(w0[0]["t0"] - grid(1.05 + src[0]))
+    assert w1[2]["t0"] == pytest.approx(w0[2]["t0"], abs=1e-3)          # elle zamanli: sabit
+    tv = beat_tune.timing_view(pr, tr, "1/16")
+    assert tv["stats"]["mean_abs_ms"] < 15 and any(r["manual"] for r in tv["words"])
+    # elle kelime zamani warp'li klipte dogru kaynak noktasina yazilir (ters eslem)
+    beat_wordedit.apply_op(pr, "mark", {"track": "vocal1", "li": 0, "t0": w1[0]["t0"], "override": True})
+    mk = next(m for m in tr["words_manual"] if m["li"] == 0)
+    assert mk["s"] == pytest.approx(beat_warp.out_to_src(c, w1[0]["t0"]), abs=1e-4) and abs(mk["s"] - src[0]) < 2e-3
+
+
+def test_word_delete_cuts_right_source_range_on_warped_clip(tmp_path, monkeypatch, B):
+    from app.core import beat_wordedit, beat_words
+    warp = {"anchors": [[0.30, 0.34], [0.92, 0.88]]}
+    pr, tr = _words_proj(tmp_path, monkeypatch, [0.10, 0.38, 0.66, 0.94], warp=warp)
+    ws = beat_words.timeline_words(pr, tr)["words"]
+    iki = next(w for w in ws if w["w"] == "iki")
+    from app.core import beat_warp
+    assert iki["t0"] == pytest.approx(round(beat_warp.src_to_out(tr["clips"][0], iki["s"]), 4), abs=2e-4)
+    assert abs(iki["t0"] - (1.0 + iki["s"])) > 0.01                     # warp duyulan yeri kaydirdi
+    beat_wordedit.apply_op(pr, "delete", {"track": "vocal1", "t0": iki["t0"], "t1": iki["t1"]})
+    cl = sorted(tr["clips"], key=lambda c: c["src_in"])
+    assert len(cl) == 2
+    assert cl[0]["src_out"] == pytest.approx(iki["s"], abs=2e-3)        # kesim kelimenin KAYNAKTAKI yerinden
+    assert cl[1]["src_in"] == pytest.approx(iki["e"], abs=6e-3)
+    left = [w["w"] for w in beat_words.timeline_words(pr, tr)["words"]]
+    assert left == ["bir", "üç", "dört"]
+    assert pr["lyrics"] == "bir iki üç dört"

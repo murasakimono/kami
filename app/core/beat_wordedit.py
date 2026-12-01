@@ -59,7 +59,14 @@ def comp_conflict(clips: list[dict[str, Any]], t0: float, t1: float) -> str:
 
 
 def _cut3(m: dict[str, Any], t0: float, t1: float, fade: float):
-    """Klibi sol / orta / sag olarak keser (kesim kenarlarinda fade). Olmayan parca None."""
+    """Klibi sol / orta / sag olarak keser (kesim kenarlarinda fade). Olmayan parca None.
+    B4: warp'li klipte t0/t1 (duyulan zaman) once duz eksene cevrilir (beat_warp.linear_time): kesim, kelimenin
+    KAYNAKTAKI yerinden yapilir."""
+    from app.core import beat_warp
+    if isinstance(m.get("warp"), dict):
+        ms0, me0 = BC.clip_bounds(m)
+        t0 = beat_warp.linear_time(m, min(max(t0, ms0), me0))
+        t1 = beat_warp.linear_time(m, min(max(t1, ms0), me0))
     ms, me = BC.clip_bounds(m)
     left = mid = right = None
     if t0 - ms >= BC.MIN_LEN:
@@ -439,15 +446,16 @@ def _op_mark(proj: dict[str, Any], tr: dict[str, Any], a: dict[str, Any]) -> dic
             clip = c
     if clip is None:
         raise OpError("nothing_here")
-    off = BC._num(clip.get("src_in")) - BC._num(clip.get("start"))
+    from app.core import beat_warp
+    mp = beat_warp.Mapper(clip)       # B4: warp'li klipte zaman cizelgesi -> kaynak TEK eslemle
     path = str(clip["path"])
     if li in manual_lis(proj, tr, path) and not a.get("override"):
         raise OpError("manual_locked")
     marks = [m for m in beat_words.normalize_marks(tr.get("words_manual")) if not (m["path"] == path and m["li"] == li)]
     mk = {"id": str(a.get("id") or "wm_" + uuid.uuid4().hex[:6]), "path": path, "li": li, "f": lw[li]["f"],
-          "s": round(t0 + off, 4)}
+          "s": round(float(mp.inv(t0)), 4)}
     if t1 is not None and BC._num(t1) > t0 + 0.01:
-        mk["e"] = round(BC._num(t1) + off, 4)
+        mk["e"] = round(float(mp.inv(BC._num(t1))), 4)
     marks.append(mk)
     tr["words_manual"] = beat_words.normalize_marks(marks)
     return {"mark": mk, "word": lw[li]["w"]}
