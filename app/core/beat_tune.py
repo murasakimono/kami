@@ -31,7 +31,7 @@ from app.core import beat_pitch, beat_warp
 
 log = logging.getLogger(__name__)
 
-TUNE_VER = 1
+TUNE_VER = 2          # 01.12: egri sinirlari (eski ton onbellegi gecersiz)
 PRESETS: dict[str, dict[str, Any]] = {
     "dogal": {"label": "Doğal", "amount": 60.0, "speed_ms": 60.0, "humanize": 70.0},
     "siki": {"label": "Sıkı", "amount": 90.0, "speed_ms": 20.0, "humanize": 30.0},
@@ -178,6 +178,11 @@ def note_target(nt: dict[str, Any], tune: dict[str, Any], pcs: list[int] | None)
 
 
 # ---------------------------------------------------------------- egri
+DEV_MAX = 1.5            # yarim ton: nota ici sapma bundan buyukse olcum hatasi (oktav sicramasi) sayilir
+SHIFT_MAX_AUTO = 1.5     # otomatik gam duzeltmesi asla bundan fazla kaydirmaz (en yakin gam notasi <= 1 yarim ton)
+SHIFT_MAX_MANUAL = 24.0  # elle hedef / yarim ton kaydirma siniri
+
+
 def correction_frames(t, midi, notes: list[dict[str, Any]], tune: dict[str, Any], pcs: list[int] | None):
     """Cerceve basina duzeltme (yarim ton). t: cerceve zamanlari (kaynak sn), midi: cerceve perdesi (0 = sessiz)."""
     import numpy as np
@@ -203,10 +208,14 @@ def correction_frames(t, midi, notes: list[dict[str, Any]], tune: dict[str, Any]
         v = seg > 0
         c = float(nt["midi"])
         dev = np.where(v, seg - c, 0.0)
+        # 01.12 (Windows'ta gercek Rubber Band ile goruldu): oktav hatali / sapkin tek kare humanize dusukken
+        # -26 yarim tonluk kaydirma uretiyordu. Nota merkezinden DEV_MAX'tan uzak kare olcum hatasidir: merkezi izle.
+        dev = np.where(np.abs(dev) > DEV_MAX, 0.0, dev)
         s = a * ((tgt - c) + (h - 1.0) * dev)
         if tau > 0:
             s = s * (1.0 - np.exp(-np.maximum(0.0, t[i0:i1] - nt["t0"]) / tau))
-        shift[i0:i1] = s
+        lim = SHIFT_MAX_MANUAL if manual else SHIFT_MAX_AUTO
+        shift[i0:i1] = np.clip(s, -lim, lim)
     return shift
 
 

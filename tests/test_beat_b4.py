@@ -804,3 +804,22 @@ def test_verify_tool_runs_with_mock(tmp_path, B, monkeypatch):
     assert len(rep["tune"]) == 3 and len(rep["timing"]) == 2 and rep["style"]["engine"] == "autotune"
     assert all(r["same_len"] for r in rep["tune"] + rep["timing"])
     assert len(B.calls) >= 6 and "SONUÇ" in V.summarize(rep)         # mock duzeltmez: sorun listelenir ama cokmez
+
+
+def test_curve_ignores_octave_error_frames_and_is_bounded():
+    """01.12 Windows (gercek Rubber Band): humanize dusukken oktav hatali kare -26 yarim ton kaydirma uretiyordu."""
+    import numpy as np
+    from app.core import beat_tune as T
+    t = np.arange(200) * 0.005
+    m = np.full(200, 57.3)                     # La'dan +30 cent
+    m[50:53] = 33.3                            # oktav hatasi (-24)
+    m[120] = 81.3                              # +24
+    notes = [{"id": "n1", "t0": 0.0, "t1": 1.0, "midi": 57.3}]
+    for preset in ("robot", "siki", "dogal"):
+        tune = dict(T.tune_settings({"preset": preset}), scale="Am")
+        sh = T.correction_frames(t, m, notes, tune, [9, 11, 0, 2, 4, 5, 7])
+        assert np.max(np.abs(sh)) <= T.SHIFT_MAX_AUTO + 1e-9
+        assert abs(sh[51] - sh[60]) < 0.05 and abs(sh[120] - sh[110]) < 0.05     # sapkin kare merkezi izler
+    tune = dict(T.tune_settings({"preset": "robot"}), scale="Am", notes={"n1": {"target": 69}})
+    sh = T.correction_frames(t, m, notes, tune, [9, 11, 0, 2, 4, 5, 7])
+    assert np.max(sh) == pytest.approx(69 - 57.3, abs=0.01)                      # elle hedef: buyuk kaydirma serbest
