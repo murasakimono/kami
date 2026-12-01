@@ -1392,6 +1392,8 @@ body.kb-sim-on .kb-transport { box-shadow: 0 0 0 1px rgba(245, 158, 11, .55); bo
 .kb-wd-selbar { display: flex; flex-direction: column; gap: 6px; padding: 6px; background: var(--well); border: 1px solid var(--line); border-radius: 6px; }
 .kb-wd-lines { display: flex; flex-direction: column; gap: 4px; }
 .kb-wl { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; padding: 2px 0; border-bottom: 1px solid rgba(157, 107, 255, .08); }
+.kb-wl-x { opacity: .75; border-left: 2px dashed rgba(224, 162, 74, .5); padding-left: 4px; }
+.kb-wl-x::before { content: "sözde yok"; font-size: 10px; color: #e0a24a; margin-right: 4px; }
 .kb-wl-h { cursor: grab; color: var(--mut); font-style: normal; padding: 0 4px; user-select: none; }
 .kb-wd-chip { padding: 1px 5px; border-radius: 4px; background: rgba(157, 107, 255, .08); font-size: 12px; cursor: pointer; user-select: none; border: 1px solid transparent; }
 .kb-wd-chip:hover { border-color: var(--line-hi); }

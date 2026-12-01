@@ -64,6 +64,9 @@ def fold(s: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", t)
 
 
+EXTRA_JOIN_GAP = 0.8      # sn: sozde olmayan kelime bir satira bundan uzaksa ayri "sozde yok" blogu
+
+
 def lyric_words(text: Any) -> list[dict[str, Any]]:
     """Soz metninin kelimeleri: [{w (yazildigi gibi), f (anahtar), line (soz satiri n), li (sira)}]."""
     from app.core.beat_lyrics import parse_lyrics
@@ -274,14 +277,32 @@ def align_to_lyrics(words: list[dict[str, Any]], lyrics: Any, anchors: dict[int,
                         "line": lw[x]["line"], "est": True, "src": "est"})
             t += d
     if has_text:                                           # soz metninde olmayan taninanlar (ad-lib)
+        lyr = sorted((o for o in out if o.get("li") is not None), key=lambda o: o["s"])
+        xb, last_x = -1, None
         for j, w in enumerate(base):
             if j in matched_rec:
                 continue
             if any(o.get("manual") and o["s"] < w["e"] and w["s"] < o["e"] for o in out):
                 continue
-            prev = [o for o in out if o["s"] <= w["s"] and o.get("li") is not None]
-            line = max(prev, key=lambda o: o["s"])["line"] if prev else lw[order[0]]["line"]
-            out.append(dict(w, extra=True, line=line))
+            prev = next((o for o in reversed(lyr) if o["s"] <= w["s"]), None)
+            nxt = next((o for o in lyr if o["s"] > w["s"]), None)
+            # 01.12 (gercek kayitla goruldu): satir icindeki / satira yakin ad-lib o satira katilir; uzun bosluktan
+            # sonra gelen (sozde olmayan bir dize) ayri "sozde yok" blogu olur -> satir surukleme onu tasimaz.
+            if prev and nxt and prev["line"] == nxt["line"]:
+                line = prev["line"]
+            elif prev and w["s"] - float(prev.get("e") or prev["s"]) <= EXTRA_JOIN_GAP:
+                line = prev["line"]
+            elif nxt and nxt["s"] - w["e"] <= EXTRA_JOIN_GAP:
+                line = nxt["line"]
+            else:
+                line = None
+            d = dict(w, extra=True, line=line)
+            if line is None:
+                if last_x is None or w["s"] - last_x > EXTRA_JOIN_GAP:
+                    xb += 1
+                d["xb"] = xb
+                last_x = w["e"]
+            out.append(d)
     out.sort(key=lambda o: (o["s"], o["e"]))
     return out
 

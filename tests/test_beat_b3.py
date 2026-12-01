@@ -718,3 +718,21 @@ def test_ui_wiring_and_js_syntax():
     assert "P0.lyrics" not in js and ".lyrics =" not in js            # arayuz soz metnine yazmaz
     bj = (WEB / "beat.js").read_text(encoding="utf-8")
     assert "BeatComp.create" in bj and "COMP?.onKey(e)" in bj and "afterRender: () => COMP?.afterRender()" in bj
+
+
+def test_far_extra_words_form_own_block():
+    """01.12 gercek kayit: sozde olmayan dize son satirdan 2.2 sn sonra geldi ve o satira katilmisti (satir
+    surukleme onu da tasirdi). Satir ici / yakin ad-lib satira katilir; uzaktaki ayri blok (line None, xb)."""
+    from app.core import beat_words as W
+    lyrics = "bir iki uc\ndort bes alti"
+    rec = [("bir", 0.0, 0.3), ("yeah", 0.32, 0.5), ("iki", 0.55, 0.8), ("uc", 0.85, 1.1), ("hey", 1.4, 1.6),
+           ("dort", 2.0, 2.3), ("bes", 2.35, 2.6), ("alti", 2.65, 3.0),
+           ("baska", 5.2, 5.6), ("dize", 5.7, 6.0), ("burada", 6.1, 6.5), ("sonra", 8.0, 8.4)]
+    words = [{"w": w, "s": s, "e": e, "p": 0.9} for w, s, e in rec]
+    out = W.align_to_lyrics(words, lyrics)
+    by = {o["w"]: o for o in out}
+    assert by["yeah"]["extra"] and by["yeah"]["line"] == by["bir"]["line"]          # satir ici
+    assert by["hey"]["extra"] and by["hey"]["line"] == by["uc"]["line"]              # satira yakin (0.3 sn)
+    assert by["baska"]["line"] is None and by["dize"]["line"] is None and by["burada"]["line"] is None
+    assert by["baska"]["xb"] == by["burada"]["xb"] != by["sonra"]["xb"]              # bosluga gore bloklar
+    assert all(o["line"] is not None for o in out if not o.get("extra"))

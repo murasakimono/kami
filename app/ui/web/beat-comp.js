@@ -112,13 +112,16 @@
     function engineBadge() {
       return W.engine === "whisper" ? "Whisper" : W.engine === "manual" ? "Elle" : W.engine === "energy" ? "Öbek (Whisper yok)" : "Yazıya dökülmedi";
     }
+    // satir anahtari: soz satiri ("3") ya da sozde olmayan uzak blok ("x0") — 01.12
+    function lineKey(w) { return w.line != null ? String(w.line) : "x" + (w.xb ?? 0); }
+
     function renderPanel() {
       const box = $("#wdBody");
       if (!box || !P()) return;
       const tr = track();
       const sr = selRange();
       const lines = new Map();
-      W.words.forEach((w, i) => { const k = w.line ?? 0; if (!lines.has(k)) lines.set(k, []); lines.get(k).push([w, i]); });
+      W.words.forEach((w, i) => { const k = lineKey(w); if (!lines.has(k)) lines.set(k, []); lines.get(k).push([w, i]); });
       const inSel = (i) => W.sel && i >= W.sel[0] && i <= W.sel[1];
       const nextTap = W.tap.on ? W.lyric.find((x) => x.li === W.tap.li) : null;
       const single = sr && sr.words.length === 1 ? sr.words[0] : null;
@@ -152,7 +155,7 @@
         </div>` : ""}
         ${stacks.length ? compHtml(tr, stacks) : ""}
         <div class="kb-wd-lines" id="wdLines">${W.words.length ? [...lines.entries()].map(([ln, arr]) => `
-          <div class="kb-wl" data-line="${ln}"><i class="kb-wl-h" draggable="true" data-dline="${ln}" title="Satırı zaman çizelgesine sürükle: taşı (Ctrl: kopyala, Shift: ızgarasız)">⠿</i>${arr.map(([w, i]) =>
+          <div class="kb-wl ${ln[0] === "x" ? "kb-wl-x" : ""}" data-line="${ln}"><i class="kb-wl-h" draggable="true" data-dline="${ln}" title="${ln[0] === "x" ? "Sözde olmayan bölüm · " : ""}Satırı zaman çizelgesine sürükle: taşı (Ctrl: kopyala, Shift: ızgarasız)">⠿</i>${arr.map(([w, i]) =>
             `<span class="kb-wd-chip ${inSel(i) ? "sel" : ""} src-${esc(w.src || "")} ${w.extra ? "extra" : ""} ${w.est ? "est" : ""}" data-i="${i}" title="${fmt(w.t0)}–${fmt(w.t1)} sn · ${esc(w.src || "")}${w.p ? " · p " + Number(w.p).toFixed(2) : ""}${w.heard && w.heard !== w.w ? " · duyulan: " + esc(w.heard) : ""}">${esc(w.w || "·")}</span>`).join("")}</div>`).join("")
           : `<div class="kb-mut kb-wd-empty">${W.engine ? "Bu kanalda duyulan kelime yok." : "Kelime zamanı yok: “Yazıya dök” (Whisper) ya da “Dokunarak oturt” ile başla."}</div>`}</div>`;
       bindPanel();
@@ -252,7 +255,7 @@
       };
       box.querySelectorAll(".kb-wl-h").forEach((h) => {
         h.addEventListener("dragstart", (e) => {
-          const ws = W.words.filter((w) => (w.line ?? 0) === +h.dataset.dline);
+          const ws = W.words.filter((w) => lineKey(w) === h.dataset.dline);
           if (!ws.length) return;
           e.dataTransfer.setData("text/kb-words", JSON.stringify({ t0: Math.min(...ws.map((w) => w.t0)), t1: Math.max(...ws.map((w) => w.t1)), tid: W.tid }));
           e.dataTransfer.effectAllowed = "copyMove";
