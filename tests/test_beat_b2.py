@@ -358,7 +358,7 @@ def test_bpm_to_ms(vm, st):
     assert md["values"]["delay_tap_1"] == pytest.approx(333.333, abs=0.001) and md["sync"] == "1/8"
     assert md["values"]["synchronization_1_synchronization_1"] is False and md["values"]["tap_1_tap_1"] is True
     assert md["values"]["feedback_tap_1"] == pytest.approx(20 * math.log10(0.2), abs=0.01)
-    assert md["values"]["gain_tap_1"] == pytest.approx(20 * math.log10(0.10), abs=0.01)
+    assert md["values"]["gain_tap_1"] == pytest.approx(20 * math.log10(0.10) + vm.MDELAY_SUM_DB, abs=0.01)   # 01.12: mono toplama telafisi
     assert md["values"]["dry"] == pytest.approx(20 * math.log10(0.90), abs=0.01)
     b = st.resolve("temiz_trap", [], 50, True, 90)
     assert next(f for f in b["fx"] if f["type"] == "delay")["delay_seconds"] == pytest.approx(1 / 3, abs=1e-5)
@@ -952,4 +952,45 @@ def test_all_vst_work_on_single_vst_thread(monkeypatch, tmp_path):
     assert beat_fx.vst_run(lambda: beat_fx.vst_run(lambda: 7)) == 7           # yeniden girisli
     with pytest.raises(ZeroDivisionError):
         beat_fx.vst_run(lambda: 1 / 0)                                        # hata cagirana iletilir
+    beat_fx.POOL.clear()
+
+
+def test_reset_silence_falls_back_and_drains(monkeypatch, tmp_path):
+    """01.12 Windows: MDelay reset=True ile her ikinci cagrida tam sessiz cikiyordu. Sesli girise tam sessiz cikti
+    -> sifirlamasiz yol + NORESET; sifirlamasiz yolda onceki kuyruk bosaltilir (hayalet yanki yok)."""
+    from app.core import beat_fx
+    vp = tmp_path / "MDelay.vst3"
+    vp.write_bytes(b"x")
+
+    class Dly:
+        def __init__(self):
+            self.n = 0
+            self.tail = 0.0
+
+        def __call__(self, x, sr, reset=True):
+            if reset:
+                self.n += 1
+                self.tail = 0.0
+                if self.n % 2 == 0:
+                    return np.zeros_like(x)            # MDelay hatasi
+            y = x.copy()
+            if not reset and self.tail > 0:            # onceki kuyruk ilk ornekleri kirletir, her cagrida azalir
+                y[:, :100] += self.tail
+                self.tail *= 0.01
+            self.tail = max(self.tail, float(np.max(np.abs(x))) * 0.5)
+            return y
+
+    class FakePb:
+        @staticmethod
+        def load_plugin(path):
+            return Dly()
+    monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", FakePb)
+    monkeypatch.setattr(beat_fx, "NORESET", set())
+    beat_fx.POOL.clear()
+    x = np.zeros((SR, 2), "float32")
+    x[SR // 2] = 0.8
+    outs = [beat_fx.process(x, SR, [{"type": "vst3", "path": str(vp)}])[0] for _ in range(4)]
+    assert all(float(np.max(np.abs(o))) == pytest.approx(0.8, abs=1e-6) for o in outs)
+    assert str(vp) in beat_fx.NORESET
+    assert all(float(np.max(np.abs(o[:200]))) < 1e-4 for o in outs)    # bosaltma: hayalet kuyruk yok
     beat_fx.POOL.clear()

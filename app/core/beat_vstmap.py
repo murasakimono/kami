@@ -740,6 +740,9 @@ def _mautopitch_scale(lg: dict[str, Any], ctx: dict[str, Any], ref: str) -> dict
     return {n: n in allow for n in NOTE_KEYS}
 
 
+MDELAY_SUM_DB = -6.02
+
+
 def _mdelay_fb(lg, ctx, ref):
     return {"feedback_tap_1": round(_db(_clampf(lg["feedback_pct"], 0, 99) / 100.0), 2)}
 
@@ -747,7 +750,9 @@ def _mdelay_fb(lg, ctx, ref):
 def _mdelay_mix(lg, ctx, ref):
     """Yerlesik delay modeli (1-mix)*kuru + mix*islak -> MDelay: dry = 20log(1-mix), tap kazanci = 20log(mix)."""
     m = _clampf(lg["mix_pct"], 0.0, 100.0) / 100.0
-    out = {"gain_tap_1": round(_db(m), 2)}
+    # 01.12 (Windows'ta olculdu): MDelay tap'i stereo girisi mono'ya TOPLAYIP ortaya koyar -> iliskili stereo sinyalde
+    # 0 dB tap = +6 dB yanki (darbe 0.9 -> yanki 1.8). Toplamayi telafi: -6.02 dB.
+    out = {"gain_tap_1": round(_db(m) + MDELAY_SUM_DB, 2)}
     if "dry_db" not in lg:
         out["dry"] = NEG_INF if m >= 0.999 else round(_db(1.0 - m), 2)
     return out

@@ -733,10 +733,26 @@ def _xcorr_lag(a, b, max_lag: int) -> int:
     return int(np.argmax(ok)) if bool(np.any(ok)) else int(np.argmax(c))
 
 
+NORESET_DRAIN_MAX_S = 12
+NORESET_DRAIN_FLOOR = 3e-5          # ~ -90 dBFS
+
+
+def _drain(plg, c: int, sr: int) -> None:
+    """Sifirlamasiz yolda onceki render'in kuyrugu (geri beslemeli delay, uzun reverb) bir sonrakine tasmasin:
+    cikis ~-90 dBFS altina inene kadar 1 sn'lik sessizlik besle (en cok NORESET_DRAIN_MAX_S). 01.12."""
+    import numpy as np
+    z = np.zeros((c, sr), "float32")
+    for _ in range(NORESET_DRAIN_MAX_S):
+        out = np.asarray(plg(z, sr, reset=False))
+        if float(np.max(np.abs(out))) < NORESET_DRAIN_FLOOR:
+            break
+
+
 def _noreset_call(plg, x2, sr: int):
-    """x2 (kanal, ornek) -> ayni boyut; reset=False + on-dolgu + gecikme telafisi."""
+    """x2 (kanal, ornek) -> ayni boyut; reset=False + kuyruk bosaltma + on-dolgu + gecikme telafisi."""
     import numpy as np
     c, n = x2.shape
+    _drain(plg, c, sr)
     f = int(NORESET_FLUSH_S * sr)
     z = np.concatenate([np.zeros((c, f), "float32"), x2, np.zeros((c, NORESET_PAD), "float32")], axis=1)
     y = np.asarray(plg(np.ascontiguousarray(z), sr, reset=False), dtype="float32")
@@ -763,7 +779,15 @@ def _run_chain_each(plugins: list[Any], paths: dict[int, str], x2, sr: int):
             y = _noreset_call(plg, y, sr)
             continue
         try:
+            x_in = y
             y = np.asarray(plg(np.ascontiguousarray(y), sr, reset=True), dtype="float32")
+            # 01.12 (Windows'ta olculdu): MDelay reset=True ile HER IKINCI cagrida tamamen sessiz cikti veriyor (ham
+            # pedalboard'da da: 0.9 / 0 / 0.9 / 0). Sesli girise tam sessiz cikti -> sifirlamasiz yolla tekrar ve
+            # eklentiyi bir daha sifirlama (NORESET). Gercekten sessiz cikmasi gereken durumda da sonuc ayni (sessiz).
+            if path and float(np.max(np.abs(y))) == 0.0 and float(np.max(np.abs(x_in))) > 1e-4:
+                NORESET.add(path)
+                log.info("VST sifirlaninca sessiz kaldi, sifirlamasiz yol: %s", path)
+                y = _noreset_call(plg, x_in, sr)
         except RuntimeError as exc:
             if not (path and _is_main_thread_reload(exc)):
                 raise

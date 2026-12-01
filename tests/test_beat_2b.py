@@ -537,7 +537,7 @@ def test_default_buses_prefer_vst_else_builtin(mb, bs):
     from app.core import beat_style
     md = beat_style.resolve_steps([mb._bus_steps()[1]], plugins, True, 120.0, lambda p: None)["fx"][0]
     assert md["type"] == "vst3" and md["values"]["delay_tap_1"] == pytest.approx(500.0) and md["sync"] == "1/4"
-    assert md["values"]["dry"] == "-inf" and md["values"]["gain_tap_1"] == 0.0                  # %100 islak
+    assert md["values"]["dry"] == "-inf" and md["values"]["gain_tap_1"] == -6.02     # %100 islak; 01.12: MDelay mono toplama telafisi
     assert md["values"]["synchronization_1_synchronization_1"] is False
     assert mb.bus_chain({"fx": [md]}, 90.0)[0]["values"]["delay_tap_1"] == pytest.approx(60000 / 90.0, abs=0.01)
 
