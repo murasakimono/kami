@@ -673,3 +673,103 @@ def test_api_tune_op_and_view(tmp_path, B):
     assert r3["ok"] and r3["key"] == "Am" and r3["key_known"]
     d = api.beat_scale_detect(part, "vocal", "vocal1")
     assert d["ok"] and d["key"] and d["notes"] == 5
+
+
+# ================================================================ 8. MCP uctan uca + eski proje uyumu
+def _call(M, _tool, **args):
+    r = M.call_tool(_tool, args)
+    txt = r["content"][0]["text"]
+    assert not r.get("isError"), f"{_tool}: {txt}"
+    return json.loads(txt)
+
+
+def _err(M, _tool, **args):
+    r = M.call_tool(_tool, args)
+    assert r.get("isError"), r
+    return r["content"][0]["text"]
+
+
+def test_mcp_b4_scenario(tmp_path, monkeypatch, B):
+    from app.core import beat_mcp_server as M
+    from app.core import beat_studio, beat_tune, beat_warp
+    from app.core import beat_pitch
+    # 4 kelimelik rap satiri + uzun melodik klip (5 nota, +35 cent)
+    pr, tr = _words_proj(tmp_path, monkeypatch, [0.10, 0.36, 0.62, 0.92], start=1.05)
+    p2 = _wav(tmp_path / "mel2.wav", _melody([57, 59, 60, 62, 64, 65, 67, 69], sr=SR, cents=35.0))
+    pr = beat_studio.load_project(pr["id"])["project"]
+    v = next(t for t in pr["tracks"] if t["id"] == "vocal1")
+    v["clips"].append({"id": "c2", "take_id": "t2", "path": p2, "src_in": 0.0, "src_out": 3.8, "start": 4.0, "src_len": 3.8})
+    v["takes"].append({"id": "t2", "path": p2, "label": "Take 2"})
+    pr["sections"] = [{"id": "s1", "name": "Verse", "start": 0.0, "end": 4.0}, {"id": "s2", "name": "Nakarat", "start": 4.0, "end": 8.0}]
+    beat_studio.save_project(pr)
+    M.set_current(pr["id"], "ui")
+    for t in ("kb_pitch_analyze", "kb_scale", "kb_tune", "kb_tune_note", "kb_timing_analyze", "kb_timing_fix"):
+        assert t in M.TOOLS and M.TOOLS[t]["schema"]["description"]
+    a = _call(M, "kb_pitch_analyze", track="vocal1", section="Nakarat")
+    assert a["report"]["notes"] == 8 and a["report"]["mean_abs_cents"] > 25 and a["vocal_key"]
+    assert a["notes"][0]["note"] == "A3" and a["notes"][0]["note_tr"] == "La3" and "cent" in a["summary"]
+    s = _call(M, "kb_scale", action="set", key="La minör")
+    assert s["key"] == "Am" and _call(M, "kb_scale")["key"] == "Am"
+    fv = _call(M, "kb_scale", action="from_vocal", apply=False)
+    assert fv["key"] and fv["applied"] is False
+    # "nakarati sert tune et" (bolum = klip c2 tamami)
+    t = _call(M, "kb_tune", track="vocal1", section="Nakarat", preset="Robot/Hyperpop")
+    assert t["clips"] == ["c2"] and t["tune"]["amount"] == 100.0 and t["tune"]["speed_ms"] == 0.0
+    a2 = _call(M, "kb_pitch_analyze", track="vocal1", clip_id="c2")
+    assert a2["clips"][0]["after_cents"] < 5.0                          # duzeltme sonrasi sapma dustu
+    # aralik klibin ortasindaysa o kisim ayri klip olur
+    t2 = _call(M, "kb_tune", track="vocal1", start=5.0, end=6.0, preset="Doğal")
+    assert len(t2["clips"]) == 1 and t2["clips"][0] != "c2"
+    pr3 = M.load()
+    cl = [c for c in pr3["tracks"][1]["clips"] if c["path"] == p2]
+    assert len(cl) == 3 and sum(1 for c in cl if c["tune"]["amount"] == 60.0) == 1
+    # tek nota: kapat / hedef
+    nid = a2["notes"][2]["id"]
+    _call(M, "kb_tune_note", track="vocal1", note_id=nid, action="off")
+    cnow = next(c for c in M.load()["tracks"][1]["clips"] if nid in (c.get("tune") or {}).get("notes", {}))
+    assert cnow["tune"]["notes"][nid] == {"target": None}
+    _call(M, "kb_tune_note", track="vocal1", note_id=nid, target="C4")
+    cnow = next(c for c in M.load()["tracks"][1]["clips"] if nid in (c.get("tune") or {}).get("notes", {}))
+    assert cnow["tune"]["notes"][nid] == {"target": 60}
+    assert "nota" in _err(M, "kb_tune_note", track="vocal1", note_id=nid, target="xyz").lower()
+    # zamanlama: analiz -> 1. satiri oturt; elle zamanli kelime kilitli
+    _call(M, "kb_word_time", track="vocal1", text="üç", start=_call(M, "kb_words", track="vocal1")["words"][2]["t0"])
+    ta = _call(M, "kb_timing_analyze", track="vocal1", section="Verse")
+    assert ta["stats"]["count"] == 4 and any(w["manual"] for w in ta["words"])
+    fx = _call(M, "kb_timing_fix", track="vocal1", line=0, amount=100, min_ms=0)
+    row = fx["clips"][0]
+    assert row["manual_locked"] == 1 and row["after_ms"] < row["before_ms"] and "kilitli" in fx["summary"]
+    ta2 = _call(M, "kb_timing_analyze", track="vocal1", section="Verse")
+    assert ta2["stats"]["mean_abs_ms"] < ta["stats"]["mean_abs_ms"]
+    w_manual = next(w for w in ta2["words"] if w["manual"])
+    assert w_manual["t0"] == pytest.approx(next(w for w in ta["words"] if w["manual"])["t0"], abs=1e-3)
+    summ = _call(M, "kb_summary", detail="full")
+    vt = next(x for x in summ["tracks"] if x["id"] == "vocal1")
+    assert any("timing_fix" in c for c in vt["clip_list"]) and any("tune" in c for c in vt["clip_list"])
+    # A/B ve geri al
+    _call(M, "kb_timing_fix", track="vocal1", clip_id="c1", action="toggle", on=False)
+    assert M.load()["tracks"][1]["clips"][0]["warp"]["on"] is False
+    _call(M, "kb_undo", force=True)
+    assert M.load()["tracks"][1]["clips"][0]["warp"]["on"] is True
+    # bounce: tune'lu klipler tek yoldan (mock time_stretch cagrildi), soz metni hic degismedi
+    n0 = len(B.calls)
+    beat_studio.render_track_audio(M.load()["tracks"][1], SR)
+    assert len(B.calls) > n0
+    assert M.load()["lyrics"] == "bir iki üç dört"
+
+
+def test_old_project_loads_and_renders_same(tmp_path, B):
+    from app.core import beat_studio
+    pr = beat_studio.create_project("Eski")["project"]
+    p = _wav(tmp_path / "x.wav", _melody([57, 60], sr=SR))
+    v = next(t for t in pr["tracks"] if t["id"] == "vocal1")
+    v["clips"] = [{"id": "c1", "take_id": "t1", "path": p, "src_in": 0.0, "src_out": 1.0, "start": 0.5}]
+    v["fx"] = []
+    raw = json.loads(json.dumps(pr))
+    beat_studio.save_project(pr)
+    ld = beat_studio.load_project(pr["id"])["project"]
+    c = ld["tracks"][1]["clips"][0]
+    assert "tune" not in c and "warp" not in c
+    a = beat_studio.render_track_audio(ld["tracks"][1], SR)
+    b = beat_studio.render_track_audio(raw["tracks"][1], SR)
+    assert np.array_equal(a, b) and B.calls == []

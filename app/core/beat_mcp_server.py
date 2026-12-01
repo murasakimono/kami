@@ -375,6 +375,11 @@ def _clip_view(tr: dict[str, Any], c: dict[str, Any], audible: set[str]) -> dict
     if isinstance(c.get("clean"), dict):
         cl = c["clean"]
         v["clean"] = "+".join(k for k in ("noise", "breath", "click") if (cl.get(k) or {}).get("on")) or "kapalı"
+    if isinstance(c.get("tune"), dict):        # B4
+        tn = c["tune"]
+        v["tune"] = ("açık" if tn.get("on", True) else "kapalı") + f" güç {_r(tn.get('amount'), 0)} / {_r(tn.get('speed_ms'), 0)} ms"
+    if isinstance(c.get("warp"), dict):
+        v["timing_fix"] = ("açık" if c["warp"].get("on", True) else "kapalı") + f" {c['warp'].get('grid', '1/16')}"
     return v
 
 
@@ -2475,12 +2480,351 @@ def kb_undo(steps: int = 1, force: bool = False, pid: str = "") -> dict:
 
 
 # ================================================================ protokol
+# ================================================================ B4: ton duzeltme + zamanlama + gam
+def _bt():
+    from app.core import beat_tune
+    return beat_tune
+
+
+RANGE_PROPS = {
+    "track": TRACK, "clip_id": CLIP,
+    "section": {"type": "string", "description": "Bölüm adı ya da kimliği (ör. 'Nakarat', 'Verse 2'); o bölümün aralığı"},
+    "line": {"type": "integer", "description": "Söz satırı (0'dan; kb_words) — o satırın kelime aralığı"},
+    "text": {"type": "string", "description": "Kelime / kelime dizisi — o kelimelerin aralığı"},
+    "occurrence": {"type": "integer", "description": "Birden çok eşleşmede yalnız bu sıradaki (1'den)"},
+    "start": {"type": "number", "description": "Aralık başı (sn)"}, "end": {"type": "number", "description": "Aralık sonu (sn)"},
+    "pid": PID,
+}
+
+
+def _tune_range(pr: dict[str, Any], tr: dict[str, Any], section: str = "", line: int | None = None, text: str = "",
+                occurrence: int | None = None, start: float | None = None, end: float | None = None) -> tuple[float, float, str] | None:
+    """Bolum / soz satiri / kelime / zaman araligi -> (t0, t1, etiket) | None (tum kanal)."""
+    if section:
+        s = _section(pr, section)
+        return float(s["start"]), float(s["end"]), str(s.get("name") or section)
+    if line is not None or str(text or "").strip():
+        rr = _ranges(pr, tr, text, occurrence, line, start, end)
+        return min(a for a, _, _ in rr), max(b for _, b, _ in rr), ", ".join(x[2] for x in rr[:2])[:60]
+    if start is not None and end is not None:
+        if float(end) - float(start) < 0.01:
+            raise ToolError("Aralık çok kısa.")
+        return float(start), float(end), f"{_r(start, 2)}–{_r(end, 2)} sn"
+    return None
+
+
+def _tune_err(exc: Exception) -> ToolError:
+    return ToolError(getattr(exc, "msg", None) or str(exc))
+
+
+def _tune_clips(pr: dict[str, Any], tr: dict[str, Any], clip_id: str = "", rng: tuple[float, float, str] | None = None):
+    BT = _bt()
+    if clip_id:
+        c = next((x for x in tr.get("clips") or [] if x.get("id") == clip_id), None)
+        if c is None:
+            raise ToolError(f"Klip bulunamadı: {clip_id}.")
+        return [c]
+    cl = BT.target_clips(tr, None, rng[0] if rng else None, rng[1] if rng else None)
+    from app.core import beat_clips
+    aud = {c.get("id") for c in beat_clips.stack_view(tr.get("clips") or [], expand=False)}
+    cl = [c for c in cl if c.get("id") in aud]
+    if not cl:
+        raise ToolError(f"{tr.get('name')} kanalında (seçimde) klip yok.")
+    return cl
+
+
+@tool("kb_pitch_analyze", "Vokalin perdesini analiz eder (yazmaz): notalar (zaman, nota adı Türkçe/İngilizce, cent sapması, hedef), "
+      "gam dışı nota oranı, ortalama cent sapması, en sorunlu notalar ve öneri metni. Kanalın duyulan klipleri ya da bölüm / "
+      "satır / zaman aralığı.", {**RANGE_PROPS, "limit": {"type": "integer", "description": "En çok bu kadar nota listele (varsayılan 60)"},
+                                 "wait": WAIT})
+def kb_pitch_analyze(track: str = "vocal1", clip_id: str = "", section: str = "", line: int | None = None, text: str = "",
+                     occurrence: int | None = None, start: float | None = None, end: float | None = None, limit: int = 60,
+                     wait: float = JOB_WAIT, pid: str = "") -> dict:
+    pr = load(pid)
+    tr = _track(pr, track, "vocal1")
+    rng = _tune_range(pr, tr, section, line, text, occurrence, start, end)
+    cl = _tune_clips(pr, tr, clip_id, rng)
+    BT = _bt()
+
+    def run() -> dict:
+        from app.core import beat_pitch
+        notes, per = [], []
+        allp = []
+        scale = ""
+        for c in cl:
+            v = BT.clip_view(pr, tr, c, step=8)
+            if not v.get("ok"):
+                per.append({"clip_id": c["id"], "error": v.get("error")})
+                continue
+            scale = scale or v["scale"]
+            for n in v["notes"]:
+                if rng and (n["t1"] <= rng[0] or n["t0"] >= rng[1]):
+                    continue
+                notes.append({"id": n["id"], "clip_id": c["id"], "t0": n["t0"], "t1": n["t1"], "note": n["name"],
+                              "note_tr": n["name_tr"], "cents": n["cents"], "target": n["target_name"],
+                              "in_scale": n["in_scale"], **({"off": True} if n["off"] else {}), **({"manual": True} if n["manual"] else {})})
+                allp.append({"id": n["id"], "t0": n["s0"], "t1": n["s1"], "midi": n["midi"], "voiced_ratio": 1.0})
+            per.append({"clip_id": c["id"], "tune": v["tune"] if v["active"] else None, "after_cents": (v.get("after") or {}).get("mean_abs_cents")})
+        if not allp:
+            raise ToolError("Perdeli (sesli) nota bulunamadı (rap konuşma tonunda normal).")
+        pcs = beat_pitch.parse_scale(scale.split(" ")[0]) if scale and scale != "kromatik" else None
+        rep = beat_pitch.report(allp, pcs)
+        vocal_key = beat_pitch.detect_key_notes(allp)
+        return {"ok": True, "track": tr["id"], "range": list(rng) if rng else None, "scale": scale, "report": rep,
+                "vocal_key": vocal_key.get("key"), "vocal_key_tr": vocal_key.get("tr"), "clips": per,
+                "notes": notes[: max(1, int(limit or 60))], "notes_total": len(notes),
+                "summary": beat_pitch.advice(rep, scale) + (f" Vokalin tahmini tonu: {vocal_key.get('key')} ({vocal_key.get('tr')})." if vocal_key.get("key") else "")}
+    return start_job("pitch", run, wait)
+
+
+@tool("kb_scale", "Proje gamı (tonu): action='get' göster; 'set' key ile ayarla (ör. 'Am', 'La minör', 'F#', 'kromatik'); "
+      "'from_beat' beat'ten bul; 'from_vocal' vokalden bul (Krumhansl). set/from_*: proje tonu yazılır ve kanallardaki "
+      "Graillon/MAutoPitch ton adımlarının allow_* gamı + yerleşik otomatik ton + klip ton düzeltmeleri yeni tona güncellenir; "
+      "elle değiştirilmiş ('Özel') zincirler ezilmez, listelenir (force=true ile yine de güncellenir). apply=false: yalnız bul.", {
+          "action": {"type": "string", "enum": ["get", "set", "from_beat", "from_vocal"]}, "key": S_,
+          "track": TRACK, "force": B_, "apply": B_, "wait": WAIT, "pid": PID})
+def kb_scale(action: str = "get", key: str = "", track: str = "vocal1", force: bool = False, apply: bool = True,
+             wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_pitch, beat_vstmap
+    pr = load(pid)
+    BT = _bt()
+    if action == "get":
+        k = beat_vstmap.project_key(pr)
+        pk = beat_vstmap.parse_key(k) if k else None
+        return {"ok": True, "key": k, "known": bool(k), "tr": beat_pitch.key_name(pk[0], pk[1], "tr") if pk else "",
+                "notes": beat_vstmap.scale_notes(k) or "kromatik",
+                "summary": f"Proje tonu: {k} ({beat_pitch.key_name(pk[0], pk[1], 'tr')})" if pk else "Proje tonu bilinmiyor (kromatik)."}
+
+    def run() -> dict:
+        if action == "set":
+            k = str(key or "")
+            if not k:
+                raise ToolError("key ver (ör. 'Am', 'La minör', 'kromatik').")
+            how = "elle"
+        elif action in ("from_beat", "from_vocal"):
+            d = BT.detect_scale(pr, "beat" if action == "from_beat" else "vocal", _track(pr, track, "vocal1")["id"])
+            if not d.get("ok"):
+                raise ToolError("Ton bulunamadı: " + _err_text(d.get("error")))
+            k = d["key"]
+            how = "beat'ten" if action == "from_beat" else f"vokalden ({d.get('notes')} nota, güven {d.get('confidence')})"
+            if not apply:
+                return {"ok": True, "key": k, "tr": d.get("tr"), "applied": False, "summary": f"Bulunan ton: {k} {how}."}
+        else:
+            raise ToolError("action: get | set | from_beat | from_vocal")
+        box: dict[str, Any] = {}
+
+        def fn(p):
+            try:
+                box["r"] = BT.apply_op(p, "scale_set", {"key": k, "force": bool(force)})
+            except BT.OpError as exc:
+                raise _tune_err(exc)
+        mutate(pr["id"], f"Claude: proje tonu {k} ({how})", fn)
+        r = box["r"]
+        sy = r["sync"]
+        msg = f"Proje tonu: {r['key'] or 'kromatik'} ({how}). {len(sy['updated'])} ton efekti güncellendi"
+        if sy["flagged"]:
+            msg += f"; {len(sy['flagged'])} efekt elle değiştirilmiş, ezilmedi (force=true ile güncellenir)"
+        return {"ok": True, "key": r["key"], "updated": sy["updated"], "flagged": sy["flagged"], "clips": sy["clips"],
+                "summary": msg + "."}
+    return start_job("scale", run, wait)
+
+
+@tool("kb_tune", "Ton düzeltme (yıkıcı değil; klip düzeyinde, render'da uygulanır). preset: 'Doğal' (güç 60, 60 ms, vibrato "
+      "korunur) | 'Sıkı' (90/20/30) | 'Robot/Hyperpop' (100/0/0 sert). Ya da amount (0-100 güç), speed_ms (0 = sert/robot), "
+      "humanize (0-100 vibrato koruma), formant (bool), scale ('auto' = proje tonu | 'Am' | 'kromatik'), on (A/B). "
+      "action='remove' kaldırır. Seçim: clip_id ya da bölüm/satır/kelime/zaman aralığı (aralık klibin ortasındaysa o kısım "
+      "ayrı klip yapılır: 'nakaratı daha sıkı tune et'), yoksa kanalın tüm klipleri. Canlı monitörde duyulmaz (çevrimdışı).", {
+          **RANGE_PROPS, "preset": S_, "amount": N_, "speed_ms": N_, "humanize": N_, "formant": B_, "scale": S_, "on": B_,
+          "action": {"type": "string", "enum": ["set", "remove"]}})
+def kb_tune(track: str = "vocal1", clip_id: str = "", section: str = "", line: int | None = None, text: str = "",
+            occurrence: int | None = None, start: float | None = None, end: float | None = None, preset: str = "",
+            amount: float | None = None, speed_ms: float | None = None, humanize: float | None = None,
+            formant: bool | None = None, scale: str | None = None, on: bool | None = None, action: str = "set",
+            pid: str = "") -> dict:
+    pr0 = load(pid)
+    tr0 = _track(pr0, track, "vocal1")
+    rng = _tune_range(pr0, tr0, section, line, text, occurrence, start, end)
+    BT = _bt()
+    if preset and not BT.preset_key(preset):
+        raise ToolError("Önayar: Doğal, Sıkı ya da Robot/Hyperpop.")
+    args: dict[str, Any] = {"track": tr0["id"], "preset": preset or None, "amount": amount, "speed_ms": speed_ms,
+                            "humanize": humanize, "formant": formant, "scale": scale, "on": on}
+    if clip_id:
+        args["clip_ids"] = [clip_id]
+    elif rng:
+        args["t0"], args["t1"] = rng[0], rng[1]
+    op = "tune_clear" if action == "remove" else "tune_set"
+    if op == "tune_set" and not any(v is not None for k, v in args.items() if k not in ("track", "clip_ids", "t0", "t1")):
+        args["preset"] = "dogal"
+    box: dict[str, Any] = {}
+
+    def fn(p):
+        try:
+            box["r"] = BT.apply_op(p, op, args)
+        except BT.OpError as exc:
+            raise _tune_err(exc)
+    what = rng[2] if rng else (clip_id or tr0.get("name"))
+    _, _ = mutate(pr0["id"], f"Claude: ton düzeltme {'kaldır' if op == 'tune_clear' else (preset or 'ayar')} ({what})", fn)
+    r = box["r"]
+    if op == "tune_clear":
+        return {"ok": True, "clips": r["clips"], "summary": f"Ton düzeltme kaldırıldı ({len(r['clips'])} klip)."}
+    t = r["tune"]
+    return {"ok": True, "clips": r["clips"], "tune": t,
+            "summary": f"Ton düzeltme {('açık' if t.get('on', True) else 'kapalı')}: güç {t['amount']:.0f}, hız {t['speed_ms']:.0f} ms, "
+                       f"insanlık {t['humanize']:.0f}, gam {t['scale'] if t['scale'] != 'auto' else 'proje tonu ' + (t.get('auto_key') or '(bilinmiyor → vokalden)')} "
+                       f"— {len(r['clips'])} klip. Dinlemek için kb_preview; ölçmek için kb_pitch_analyze."}
+
+
+@tool("kb_tune_note", "Tek notayı düzeltir (BandLab Retune gibi). Nota: note_id (kb_pitch_analyze) ya da time (sn, o andaki nota) "
+      "ya da text (+occurrence: o kelimenin notaları). target: hedef nota adı ('A3', 'La3', 'C#4') ya da MIDI sayısı; shift: "
+      "yarım ton (+1/-1); action: 'off' (olduğu gibi bırak) | 'snap' (gama oturt) | 'reset' (otomatik).", {
+          "track": TRACK, "note_id": S_, "time": N_, "text": S_, "occurrence": {"type": "integer"},
+          "target": {"type": "string", "description": "Hedef nota: 'A3', 'La3', 'C#4' ya da MIDI sayısı ('57')"},
+          "shift": {"type": "integer"},
+          "action": {"type": "string", "enum": ["set", "off", "snap", "reset"]}, "pid": PID})
+def kb_tune_note(track: str = "vocal1", note_id: str = "", time: float | None = None, text: str = "",
+                 occurrence: int | None = None, target: Any = None, shift: int | None = None, action: str = "set",
+                 pid: str = "") -> dict:
+    from app.core import beat_pitch
+    pr0 = load(pid)
+    tr0 = _track(pr0, track, "vocal1")
+    BT = _bt()
+    picks: list[tuple[str, str, str]] = []           # (clip_id, note_id, ad)
+    views: dict[str, dict[str, Any]] = {}
+
+    def view(c):
+        if c["id"] not in views:
+            views[c["id"]] = BT.clip_view(pr0, tr0, c, step=50)
+        return views[c["id"]]
+    from app.core import beat_clips
+    aud = [c for c in beat_clips.stack_view(tr0.get("clips") or [], expand=False) if c.get("path") and not c.get("muted")]
+    if note_id:
+        for c in aud:
+            v = view(c)
+            n = next((x for x in v.get("notes") or [] if x["id"] == note_id), None)
+            if n:
+                picks.append((c["id"], n["id"], n["name"]))
+                break
+    else:
+        if time is not None:
+            t0 = t1 = float(time)
+        elif str(text or "").strip():
+            rr = _ranges(pr0, tr0, text, occurrence, None, None, None, single=occurrence is None)
+            t0, t1 = rr[0][0], rr[0][1]
+        else:
+            raise ToolError("Nota seç: note_id, time (sn) ya da text.")
+        for c in aud:
+            s, e = beat_clips.clip_bounds(c)
+            if e < t0 or s > t1:
+                continue
+            for n in view(c).get("notes") or []:
+                if (t0 == t1 and n["t0"] <= t0 <= n["t1"]) or (t0 != t1 and n["t1"] > t0 and n["t0"] < t1):
+                    picks.append((c["id"], n["id"], n["name"]))
+    if not picks:
+        raise ToolError("Nota bulunamadı (o anda perdeli ses yok olabilir). kb_pitch_analyze ile notalara bak.")
+    tgt = None
+    if target is not None and str(target).strip():
+        if isinstance(target, (int, float)) or str(target).strip().lstrip("-").replace(".", "", 1).isdigit():
+            tgt = int(round(float(target)))
+        else:
+            ts = str(target).strip()
+            import re as _re
+            m = _re.match(r"^(.*?)(-?\d)$", ts)
+            pc = beat_pitch._pc_of_name(m.group(1) if m else ts)
+            if pc is None or not m:
+                raise ToolError("target: nota + oktav ver (ör. 'A3', 'La3', 'C#4') ya da MIDI sayısı.")
+            tgt = (int(m.group(2)) + 1) * 12 + pc
+    act = action if action in ("off", "snap", "reset") else "set"
+    if act == "set" and tgt is None and shift is None:
+        raise ToolError("target, shift ya da action ver.")
+
+    def fn(p):
+        for cid, nid, _ in picks:
+            try:
+                BT.apply_op(p, "tune_note", {"track": tr0["id"], "clip_id": cid, "note_id": nid,
+                                             "action": "" if act == "set" else act, "target": tgt, "shift": shift})
+            except BT.OpError as exc:
+                raise _tune_err(exc)
+    what = {"off": "olduğu gibi", "snap": "gama oturt", "reset": "otomatik"}.get(act) or \
+        (beat_pitch.note_name(tgt) if tgt is not None else f"{int(shift):+d} yarım ton")
+    mutate(pr0["id"], f"Claude: nota {', '.join(x[2] for x in picks[:3])} → {what}", fn)
+    return {"ok": True, "notes": [{"clip_id": a, "note_id": b, "note": n} for a, b, n in picks], "action": act,
+            "summary": f"{len(picks)} nota → {what}."}
+
+
+@tool("kb_timing_analyze", "Zamanlama analizi (yazmaz): kelime başına beat ızgarasına erken/geç (ms), elle zamanlı kelimeler "
+      "(kilitli), özet (ortalama |ms|, sistematik kayma, en büyük). Bölüm/satır/zaman aralığıyla süzülebilir.", {
+          **RANGE_PROPS, "grid": {"type": "string", "enum": ["1/8", "1/16", "1/8t", "1/16t"]}, "limit": {"type": "integer"}})
+def kb_timing_analyze(track: str = "vocal1", clip_id: str = "", section: str = "", line: int | None = None, text: str = "",
+                      occurrence: int | None = None, start: float | None = None, end: float | None = None,
+                      grid: str = "1/16", limit: int = 120, pid: str = "") -> dict:
+    pr = load(pid)
+    tr = _track(pr, track, "vocal1")
+    rng = _tune_range(pr, tr, section, line, text, occurrence, start, end)
+    tv = _bt().timing_view(pr, tr, grid, rng[0] if rng else None, rng[1] if rng else None)
+    if not tv["words"]:
+        raise ToolError(f"{tr.get('name')}: kelime zamanı yok — önce kb_transcribe.")
+    st = tv["stats"]
+    worst = sorted(tv["words"], key=lambda w: -abs(w["dev_ms"]))[:8]
+    return {"ok": True, "track": tr["id"], "grid": grid, "range": list(rng) if rng else None, "stats": st, "late": tv["late"],
+            "early": tv["early"], "worst": worst, "words": tv["words"][: max(1, int(limit or 120))],
+            "summary": f"{len(tv['words'])} kelime: ızgaraya ort. {st.get('mean_abs_ms')} ms (kayma {st.get('offset_ms')} ms), "
+                       f"geç {tv['late']} · erken {tv['early']} (±15 ms dışı). Düzeltmek için kb_timing_fix."}
+
+
+@tool("kb_timing_fix", "Kaymış heceleri beat'e oturtur (yıkıcı değil; klip başı/sonu ve klip uzunluğu sabit, esnetme 0.8-1.25). "
+      "grid (1/8, 1/16, 1/8t, 1/16t), amount (0-100 çekme gücü, varsayılan 70), window_ms (yalnız bu kadar sapmayı düzelt, "
+      "varsayılan 90; daha uzağı kasıtlı sayılır), min_ms (8). Kullanıcının ELLE zamanladığı kelimeler oynamaz — yalnız "
+      "allow_manual_override=true ile. Bölüm/satır/zaman aralığı verilirse yalnız oradaki kelimeler. action='remove' kaldırır, "
+      "action='toggle' + on: A/B.", {
+          **RANGE_PROPS, "grid": {"type": "string", "enum": ["1/8", "1/16", "1/8t", "1/16t"]}, "amount": N_, "window_ms": N_,
+          "min_ms": N_, "allow_manual_override": B_, "action": {"type": "string", "enum": ["fix", "remove", "toggle"]}, "on": B_})
+def kb_timing_fix(track: str = "vocal1", clip_id: str = "", section: str = "", line: int | None = None, text: str = "",
+                  occurrence: int | None = None, start: float | None = None, end: float | None = None, grid: str = "1/16",
+                  amount: float | None = None, window_ms: float | None = None, min_ms: float | None = None,
+                  allow_manual_override: bool = False, action: str = "fix", on: bool | None = None, pid: str = "") -> dict:
+    pr0 = load(pid)
+    tr0 = _track(pr0, track, "vocal1")
+    rng = _tune_range(pr0, tr0, section, line, text, occurrence, start, end)
+    BT = _bt()
+    cl = _tune_clips(pr0, tr0, clip_id, rng)
+    op = {"remove": "warp_clear", "toggle": "warp_toggle"}.get(action, "warp_fix")
+    args: dict[str, Any] = {"track": tr0["id"], "clip_ids": [c["id"] for c in cl], "grid": grid, "amount": amount,
+                            "window_ms": window_ms, "min_ms": min_ms, "allow_manual": bool(allow_manual_override), "on": on}
+    if rng and op == "warp_fix":
+        args["t0"], args["t1"] = rng[0], rng[1]
+    box: dict[str, Any] = {}
+
+    def fn(p):
+        try:
+            box["r"] = BT.apply_op(p, op, args)
+        except BT.OpError as exc:
+            raise _tune_err(exc)
+    what = rng[2] if rng else (clip_id or tr0.get("name"))
+    mutate(pr0["id"], f"Claude: ritme oturt {grid} ({what})" if op == "warp_fix" else f"Claude: zamanlama {action} ({what})", fn)
+    r = box["r"]
+    if op != "warp_fix":
+        return {"ok": True, "clips": r["clips"], "summary": f"Zamanlama düzeltme: {action} ({len(r['clips'])} klip)."}
+    rows = [{"clip_id": x["clip_id"], "source": x["source"], "fixed": x["fixed"], "manual_locked": x["manual"], "far": x["far"],
+             "before_ms": x["before"].get("mean_abs_ms"), "after_ms": x["after"].get("mean_abs_ms")} for x in r["clips"]]
+    fixed = sum(x["fixed"] for x in rows)
+    man = sum(x["manual_locked"] for x in rows)
+    b = [x["before_ms"] for x in rows if x["before_ms"] is not None]
+    a = [x["after_ms"] for x in rows if x["after_ms"] is not None]
+    return {"ok": True, "clips": rows,
+            "summary": f"{fixed} hece/kelime ızgaraya çekildi ({grid}); sapma ~{_r(sum(b) / len(b), 1) if b else '?'} → "
+                       f"~{_r(sum(a) / len(a), 1) if a else '?'} ms" + (f"; {man} elle zamanlı kelime kilitli kaldı" if man else "") +
+                       ". kb_preview ile dinle; kb_undo ile geri al."}
+
+
 INSTRUCTIONS = (
     "Kami Beat MCP: kullanıcının (Türkçe konuşur) vokal/beat projesini konuşarak miksler. Önce kb_summary ile projeye bak; "
     "kimlikleri (kanal id, klip id, deste id) oradan al. Kulakla duyamazsın: değişiklikten önce ve sonra kb_analyze_mix / "
     "kb_analyze_track / kb_compare_takes ile sayısal ölç ve yorumla; kullanıcıya dinlemesi için kb_preview yolu ver. "
     "Sözleri (kb_lyrics_set) asla değiştirme, olduğu gibi yaz; söz/kafiye önerme. Kelime düzeyi işler (kb_transcribe → kb_words, "
-    "kb_comp_suggest, kb_delete_words, kb_move_words, kb_copy_words, kb_throw, kb_word_gain) kelime zamanlarına dayanır. Her değişiklik Kami Beat penceresine 1 sn içinde yansır ve "
+    "kb_comp_suggest, kb_delete_words, kb_move_words, kb_copy_words, kb_throw, kb_word_gain) kelime zamanlarına dayanır. "
+    "Ton/zamanlama: kb_pitch_analyze → kb_tune (Doğal/Sıkı/Robot) / kb_tune_note; kb_scale (proje gamı); kb_timing_analyze → "
+    "kb_timing_fix (elle zamanlı kelimeler kilitli). Her değişiklik Kami Beat penceresine 1 sn içinde yansır ve "
     "kb_undo ile geri alınır. Uzun işlerde job_id gelirse kb_job_status ile sor. Süreler saniye, seviyeler dB, pan -1..1.")
 
 
