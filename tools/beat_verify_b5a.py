@@ -303,8 +303,25 @@ def verify_bus_presets(quick: bool = False) -> list[dict[str, Any]]:
             prob.append("NaN/inf")
         if tail < 1e-5:
             prob.append("kuyruk yok (efekt duyulmadı)")
-        out.append({"preset": p["name"], "engine": r["engine"], "plugins": [f.get("name") for f in r["fx"]],
-                    "skipped": info.get("skipped") or [], "tail_db": round(20 * math.log10(tail + 1e-12), 1), "problems": prob})
+        row = {"preset": p["name"], "engine": r["engine"], "plugins": [f.get("name") for f in r["fx"]],
+               "skipped": info.get("skipped") or [], "tail_db": round(20 * math.log10(tail + 1e-12), 1), "problems": prob}
+        if p["kind"] == "bus_delay":
+            # 01.12: yalniz "kuyruk var mi" yetmedi (MDelay her ikinci renderda sessiz / yanki yanlis yerde) ->
+            # darbe ile ilk yanki zamani beklenen nota suresinde mi, ard arda iki render ayni mi
+            from app.core import beat_vstmap as vm
+            want = vm.note_ms(120.0, str(p["args"].get("sync") or "1/4"))
+            imp = np.zeros((n, 2), dtype="float32")
+            imp[int(0.1 * SR)] = 0.8
+            got = []
+            for _ in range(2):
+                yi = mb.process_bus(imp, SR, {"id": "t", "fx": r["fx"], "volume_db": 0.0}, 120.0, {})
+                e = np.abs(yi).max(axis=1)
+                e[:int(0.1 * SR) + int(0.01 * SR)] = 0.0
+                got.append(round((int(np.argmax(e > 0.3 * float(e.max()))) - int(0.1 * SR)) / SR * 1000.0, 1) if e.max() > 0 else None)
+            row["echo_ms"], row["echo_want_ms"] = got, want
+            if any(g is None or abs(g - want) > 3.0 for g in got):
+                prob.append(f"ilk yankı {got} ms, beklenen {want} ms")
+        out.append(row)
     return out
 
 
@@ -327,7 +344,9 @@ def summarize(rep: dict[str, Any]) -> str:
     for p in rep.get("platforms") or []:
         L.append(f"  {p['preset']:8s} hedef {p['target']:6.1f} → {p['lufs']} LUFS, tepe {p['tp']} (tavan {p['ceiling']}) [{p['measured_by']}]")
     for b in rep.get("bus_presets") or []:
-        L.append(f"  bus {b['preset']}: {b['engine']} {b['plugins']} kuyruk {b['tail_db']} dB")
+        L.append(f"  bus {b['preset']}: {b['engine']} {b['plugins']} kuyruk {b['tail_db']} dB"
+                 + (f" · ilk yankı {b['echo_ms']} ms (beklenen {b['echo_want_ms']})" if b.get("echo_ms") else "")
+                 + ("" if not b["problems"] else " · " + "; ".join(b["problems"])))
     ex = rep.get("exports")
     if ex:
         L.append(f"Çıktılar: {len(ex.get('files') or [])} dosya, stem toplam hatası {ex.get('stem_sum_err_dbfs')} dBFS")
