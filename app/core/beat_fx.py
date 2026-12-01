@@ -742,6 +742,7 @@ def _xcorr_lag(a, b, max_lag: int, min_norm: float = 0.0) -> int:
 
 
 NORESET_DRAIN_MAX_S = 12
+NORESET_DRAIN_MIN_S = 3
 NORESET_DRAIN_FLOOR = 3e-5          # ~ -90 dBFS
 
 
@@ -750,9 +751,11 @@ def _drain(plg, c: int, sr: int) -> None:
     cikis ~-90 dBFS altina inene kadar 1 sn'lik sessizlik besle (en cok NORESET_DRAIN_MAX_S). 01.12."""
     import numpy as np
     z = np.zeros((c, sr), "float32")
-    for _ in range(NORESET_DRAIN_MAX_S):
+    for i in range(NORESET_DRAIN_MAX_S):
         out = np.asarray(plg(z, sr, reset=False))
-        if float(np.max(np.abs(out))) < NORESET_DRAIN_FLOOR:
+        # en az NORESET_DRAIN_MIN_S: parametre yumusatmasi otursun (MDelay gecikme suresini teyp gibi kaydirarak
+        # degistirir; 500 -> 375 ms gecisi 1 sn'de bitmedi, ilk yankilar 228/354 ms'ye dustu - Windows'ta olculdu)
+        if i + 1 >= NORESET_DRAIN_MIN_S and float(np.max(np.abs(out))) < NORESET_DRAIN_FLOOR:
             break
 
 
