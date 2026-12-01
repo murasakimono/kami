@@ -663,7 +663,7 @@ def test_verify_metrics(V, vm):
     assert V.style_traits([{"style_role": "comp"}, {"style_role": "deess", "bypass": True}]) == {"comp": True, "deess": False, "wide": False}
 
 
-def test_verify_expectations_and_summary(V, tmp_path):
+def test_verify_expectations_and_summary(V, tmp_path, monkeypatch):
     tr = {"comp": True, "deess": True, "wide": True}
     good = {"finite": True, "tp_out": -1.2, "gr_db": 5.5, "sib_drop_db": 3.0, "width_pct": 25.0, "width_in_pct": 0.0,
             "preview_warm_s": 0.8}
@@ -681,7 +681,15 @@ def test_verify_expectations_and_summary(V, tmp_path):
     txt = V.summarize(rep)
     assert "5/6" in txt and "OTT: 1 hatalı" in txt and "1 beklenti dışı" in txt and "Bounce: -14.1 LUFS" in txt
     out = tmp_path / "r.json"
-    assert V.main(["--out", str(out)]) == 0                                # bu ortamda pedalboard yok -> atlandi
+    import builtins
+    real_import = builtins.__import__
+
+    def no_pb(name, *a, **kw):                    # Windows'ta pedalboard var: "yok" durumu zorlanir
+        if name == "pedalboard" or name.startswith("pedalboard."):
+            raise ImportError("test: pedalboard yok")
+        return real_import(name, *a, **kw)
+    monkeypatch.setattr(builtins, "__import__", no_pb)
+    assert V.main(["--out", str(out)]) == 0                                # pedalboard yok -> atlandi
     d = json.loads(out.read_text(encoding="utf-8"))
     assert d["skipped"] is True and "pedalboard" in d["reason"]
 
@@ -836,3 +844,64 @@ def test_level_match_inserts_fixed_gain_before_limiter(monkeypatch, st, vm):
     assert r["level_match_db"] == pytest.approx(6.02, abs=0.05) and any("Seviye eşleme" in n for n in r["notes"])
     r0 = st.resolve("temiz_trap", [], 50, False, 120, level_db={"loud_db": -22.0, "det_key": key}, level_match_on=False)
     assert r0["level_match_db"] is None and not any(f.get("style_role") == "autogain" for f in r0["fx"])
+
+
+def test_noreset_plugins_off_main_thread(monkeypatch, tmp_path):
+    """IVGI2/MJUCjr is parcaciginda reset=True ile patliyordu: reset=False + on-dolgu + gecikme telafisi."""
+    import threading
+    from app.core import beat_fx
+    vp = tmp_path / "IVGI2.vst3"
+    vp.write_bytes(b"x")
+    LAT = 4
+    calls = []
+
+    class Plg:
+        def __init__(self):
+            self.state = 0.0
+
+        def __call__(self, x, sr, reset=True):
+            calls.append((threading.current_thread() is threading.main_thread(), reset))
+            if reset and threading.current_thread() is not threading.main_thread():
+                raise RuntimeError(f"Plugin {vp} must be reloaded on the main thread. Please pass `reset=False`")
+            y = np.concatenate([np.zeros((x.shape[0], LAT), "float32"), x[:, :-LAT]], axis=1) * 0.5
+            if not reset:                                   # onceki islemeden kalan "kuyruk" ilk 0.2 sn'de
+                y[:, :int(0.2 * sr)] += self.state
+            self.state = 0.3
+            return y if not reset else np.concatenate([y[:, LAT:], np.zeros((x.shape[0], LAT), "float32")], axis=1)
+
+    class FakePb:
+        @staticmethod
+        def load_plugin(path):
+            return Plg()
+        Pedalboard = None
+    monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", FakePb)
+    monkeypatch.setattr(beat_fx, "NORESET", set())
+    beat_fx.POOL.clear()
+    t = np.arange(SR * 2) / SR
+    x = np.stack([0.4 * np.sin(2 * np.pi * 330 * t) * (t > 0.3)] * 2, 1).astype("float32")
+    ref, _ = beat_fx.process(x, SR, [{"type": "vst3", "path": str(vp)}])           # ana is parcacigi
+    assert np.allclose(ref[:-LAT], x[:-LAT] * 0.5, atol=1e-6)
+    got = {}
+
+    def work():
+        got["y"], got["info"] = beat_fx.process(x, SR, [{"type": "vst3", "path": str(vp)}])
+        got["y2"], _ = beat_fx.process(x, SR, [{"type": "vst3", "path": str(vp)}])
+    th = threading.Thread(target=work)
+    th.start()
+    th.join()
+    assert got["info"]["applied"] == 1 and not got["info"]["skipped"]
+    assert str(vp) in beat_fx.NORESET
+    for k in ("y", "y2"):                                     # gecikme hizali, kuyruk on-dolguda kaldi
+        assert np.allclose(got[k][:-LAT], ref[:-LAT], atol=1e-6)
+    assert (False, False) in calls and calls.count((False, True)) == 1          # bir kez denendi, sonra dogrudan
+    beat_fx.POOL.clear()
+
+
+def test_xcorr_lag():
+    from app.core import beat_fx
+    rng = np.random.default_rng(3)
+    a = rng.standard_normal(SR).astype("float32")
+    for lag in (0, 4, 137):
+        b = np.concatenate([np.zeros(lag, "float32"), a, np.zeros(500, "float32")])
+        assert beat_fx._xcorr_lag(a, b, 512) == lag
+    assert beat_fx._xcorr_lag(np.zeros(SR), np.zeros(SR + 10), 64) == 0

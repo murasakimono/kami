@@ -448,6 +448,9 @@ class _Plugin:
         self.raw_state = b"S0"
         self.shown = 0
 
+    def __call__(self, x, sr, reset=True):          # gercek pedalboard eklentisi gibi dogrudan cagrilabilir
+        return self.process(x, sr)
+
     def show_editor(self):
         self.shown += 1
         self.raw_state = b"EDITED"

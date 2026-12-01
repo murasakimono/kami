@@ -618,14 +618,91 @@ def process(data, sr: int, fx_list: list[dict[str, Any]] | None, denoise: bool =
     return out, info
 
 
+# ---------------- ana is parcacigi disinda sifirlanamayan VST'ler (01.12) ----------------
+# Windows'ta olculdu: IVGI2, MJUCjr, MBitFun sifirlanirken (reset=True) yeniden yuklenmek ister ve pedalboard bunu
+# yalniz ana is parcaciginda yapar ("must be reloaded on the main thread"). Kami'de render hep is parcaciginda
+# (pywebview API, MCP araclari) -> bu eklentili tarzlar uygulamada patliyordu. Yol: reset=False + 1 sn sessizlik
+# on-dolgusu (ic durum bosalir; MJUCjr'de ana is parcacigi sonucuyla fark -75 dB) + gecikme telafisi (reset=False
+# yolunda pedalboard eklenti gecikmesini telafi etmez; IVGI2 4 ornek) capraz korelasyonla.
+NORESET: set[str] = set()
+NORESET_FLUSH_S = 1.0
+NORESET_PAD = 8192
+
+
+def _xcorr_lag(a, b, max_lag: int) -> int:
+    """b, a'nin kac ornek gecikmis hali (0..max_lag). En enerjik <=1.5 sn bolumde FFT korelasyonu."""
+    import numpy as np
+    a = np.asarray(a, dtype="float64")
+    b = np.asarray(b, dtype="float64")
+    n = len(a)
+    w = min(n, 72000)
+    if w < 256 or float(np.max(np.abs(a))) < 1e-6:
+        return 0
+    hop = max(1, w // 4)
+    starts = list(range(0, max(1, n - w + 1), hop))
+    e = np.cumsum(np.concatenate([[0.0], a * a]))
+    s0 = max(starts, key=lambda s: e[min(n, s + w)] - e[s])
+    x = a[s0:s0 + w]
+    y = b[s0:s0 + w + max_lag]
+    m = 1 << int(np.ceil(np.log2(len(x) + len(y))))
+    c = np.fft.irfft(np.fft.rfft(y, m) * np.conj(np.fft.rfft(x, m)), m)[:max_lag + 1]
+    return int(np.argmax(c))
+
+
+def _noreset_call(plg, x2, sr: int):
+    """x2 (kanal, ornek) -> ayni boyut; reset=False + on-dolgu + gecikme telafisi."""
+    import numpy as np
+    c, n = x2.shape
+    f = int(NORESET_FLUSH_S * sr)
+    z = np.concatenate([np.zeros((c, f), "float32"), x2, np.zeros((c, NORESET_PAD), "float32")], axis=1)
+    y = np.asarray(plg(np.ascontiguousarray(z), sr, reset=False), dtype="float32")
+    if y.ndim == 1:
+        y = y[None, :]
+    lag = _xcorr_lag(x2.mean(axis=0), y[:, f:].mean(axis=0), NORESET_PAD)
+    out = y[:, f + lag:f + lag + n]
+    if out.shape[1] < n:
+        out = np.concatenate([out, np.zeros((out.shape[0], n - out.shape[1]), "float32")], axis=1)
+    return out
+
+
+def _is_main_thread_reload(exc: BaseException) -> bool:
+    return isinstance(exc, RuntimeError) and "main thread" in str(exc).lower()
+
+
+def _run_chain_each(plugins: list[Any], paths: dict[int, str], x2, sr: int):
+    """Eklentileri tek tek (cevrimdisi tum tampon: zincirle ayni sonuc); sifirlanamayanlar _noreset_call."""
+    import numpy as np
+    y = x2
+    for plg in plugins:
+        path = paths.get(id(plg), "")
+        if path and path in NORESET:
+            y = _noreset_call(plg, y, sr)
+            continue
+        try:
+            y = np.asarray(plg(np.ascontiguousarray(y), sr, reset=True), dtype="float32")
+        except RuntimeError as exc:
+            if not (path and _is_main_thread_reload(exc)):
+                raise
+            NORESET.add(path)
+            log.info("VST ana is parcacigi disinda sifirlanamiyor, on-dolgu yolu: %s", path)
+            y = _noreset_call(plg, y, sr)
+        if y.ndim == 1:
+            y = y[None, :]
+    return y
+
+
 def _process_pb(pb, out, sr: int, run: list[dict[str, Any]], info: dict[str, Any]):
     import numpy as np
     plugins, borrowed, skipped = build_plugins(pb, run)
     info["skipped"] += skipped
     try:
         if plugins:
-            board = pb.Pedalboard(plugins)
-            res = board(np.ascontiguousarray(out.T), sr)     # pedalboard (kanal, ornek) bekler
+            x2 = np.ascontiguousarray(out.T)                 # pedalboard (kanal, ornek) bekler
+            paths = {id(plg): vp for vp, plg in borrowed}
+            if borrowed:
+                res = _run_chain_each(plugins, paths, x2, sr)
+            else:
+                res = pb.Pedalboard(plugins)(x2, sr)
             res = np.asarray(res, dtype="float32").T
             n = len(out)
             if len(res) < n:                                  # uzunluk korunur (zaman hizasi)
