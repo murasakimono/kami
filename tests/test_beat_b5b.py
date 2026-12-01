@@ -3,6 +3,7 @@ esitleme klasoru) yedegi, MCP araclari. DSP yalniz numpy; pedalboard ve UVR yok 
 from __future__ import annotations
 
 import json
+import re
 import math
 import os
 import sys
@@ -761,3 +762,79 @@ def test_cloud_auto_bounce_and_daily(W, monkeypatch):
     assert C.maybe_auto(pid, "daily", now=time.time() + 90000)["ok"]
     st["beat_cloud_auto_bounce"] = False
     assert C.maybe_auto(pid, "bounce") is None
+
+
+# ================================================================ 4) arayuz + API
+WEB = ROOT / "app" / "ui" / "web"
+
+
+def test_ui_wiring_static():
+    import shutil
+    import subprocess
+    html = (WEB / "beat.html").read_text("utf-8")
+    js = (WEB / "beat.js").read_text("utf-8")
+    vjs = (WEB / "beat-vref.js").read_text("utf-8")
+    for el in ("vrefPanel", "vrefOpen", "vrefAnalyze", "vrefCancel", "vrefAB", "vrefApply", "vrefBus", "verDlg", "verBtn",
+               "verSave", "verList", "verDiff", "verListen", "verRestore", "verCopy", "cloudDlg", "cloudBtn", "cloudNow",
+               "cloudPick", "cloudAutoBounce", "cloudAutoDaily", "cloudList", "cloudFromFile", "beat-vref.js"):
+        assert f'"{el}"' in html or el in html, el
+        assert el == "beat-vref.js" or f"#{el}" in vjs, el
+    assert html.index("beat-vref.js") < html.index('src="beat.js"')
+    assert "BeatVref.create" in js and "VREF?.onProject()" in js
+    from app.ui.api import Api
+    calls = set(re.findall(r"api\(\)\?\.(beat_[a-z_]+)", vjs)) | set(re.findall(r'runJob\("(beat_[a-z_]+)"', vjs))
+    assert len(calls) >= 20
+    for c in calls:
+        assert callable(getattr(Api, c, None)), c
+    jobs = set(re.findall(r'runJob\("([a-z_]+)"', vjs))
+    assert jobs and jobs <= Api.JOB_METHODS, jobs - Api.JOB_METHODS
+    for t in ("Bu şarkıdaki vokal gibi", "Sürüm kaydet", "Şimdi yedekle", "Yedekten geri yükle", "Geri dön",
+              "Yeni proje olarak aç", "Dinle (A/B)"):
+        assert t in html, t
+    node = shutil.which("node")
+    if node:
+        for f in sorted(WEB.glob("beat*.js")):
+            r = subprocess.run([node, "--check", str(f)], capture_output=True, text=True)
+            assert r.returncode == 0, (f.name, r.stderr)
+
+
+def test_api_vocal_like_versions_cloud_flow(W, UVR):
+    import types
+    from app.ui.api import Api
+    from app.core import beat_studio as bs
+    pid, files, x = _vocal_project(W)
+    song, voc, inst = _ref_song(W, x)
+    UVR["stems"].update(voc=voc, inst=inst)
+    p = bs.load_project(pid)["project"]
+    p["bpm"] = 120.0
+    bs.save_project(p)
+    cloud = W / "Drive"
+    cloud.mkdir()
+
+    class F:
+        _beat_plugins = lambda self: []
+        _vref_cache = Api._vref_cache
+        _manager = types.SimpleNamespace(settings=_St(beat_cloud_dir=str(cloud), beat_cloud_keep=10))
+    f = F()
+    assert Api.beat_vocal_like_apply(f, pid)["error"] == "no_analysis"
+    st = Api.beat_vocal_like_start(f, pid, "vocal1", song, 100.0, True)
+    for _ in range(600):
+        s = Api.beat_vocal_like_status(f, st["job"])
+        if s["state"] != "running":
+            break
+        time.sleep(0.1)
+    r = s["result"]
+    assert s["state"] == "done" and r["ok"] and "bands" not in r["ref"] and r["plan"]["fx"]
+    pv = Api.beat_vocal_like_preview(f, pid, "vocal1", 5.0)
+    assert pv["ok"] and os.path.isfile(pv["after"])
+    ap = Api.beat_vocal_like_apply(f, pid, "vocal1", True, False)
+    assert ap["ok"] and ap["project"]["tracks"][1]["style"]["name"] == "Referans: Modern Şarkı"
+    assert Api.beat_version_save(f, pid, "Mix v1")["ok"]
+    vl = Api.beat_versions_list(f, pid)["versions"]
+    assert vl[0]["name"] == "Mix v1"
+    assert Api.beat_version_diff(f, pid, vl[-1]["id"], "current")["ok"]
+    cs = Api.beat_cloud_status(f)
+    assert cs["ok"] and cs["dir"] == str(cloud)
+    b = Api.beat_cloud_backup(f, pid)
+    assert b["ok"] and Api.beat_cloud_list(f, "Gece Sürüşü")["backups"]
+    assert Api.beat_cloud_tick(f, pid)["ok"]

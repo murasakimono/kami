@@ -133,6 +133,9 @@ class Api(StudioMixin, EnhanceMixin):
         "beat_transcribe", "beat_comp_suggest", "beat_word_scores",  # Kami Beat B3
         "beat_tune_view", "beat_scale_detect", "beat_tune_op", "beat_timing_view",  # Kami Beat B4
         "beat_master_preview", "beat_master_report", "beat_bus_preset",  # Kami Beat B5a
+        "beat_vocal_like_preview", "beat_vocal_like_apply", "beat_version_save", "beat_version_diff",  # Kami Beat B5b
+        "beat_version_listen", "beat_version_restore", "beat_version_copy", "beat_cloud_backup", "beat_cloud_list",
+        "beat_cloud_restore", "beat_cloud_tick", "beat_cloud_status",
         "enhance_preview_split", "enhance_batch_start", "pic_tarif_run",
         "games_hltb_real", "games_pcgamingwiki", "games_mod_install", "games_ocr_translate",
         "oracle_relay_ping", "oracle_relay_pull",
@@ -7018,6 +7021,162 @@ class Api(StudioMixin, EnhanceMixin):
     def beat_export_cancel(self, job: str) -> dict[str, Any]:
         from app.core import beat_exports
         return beat_exports.cancel(str(job or ""))
+
+    # ---- B5b: "Bu sarkidaki vokal gibi" + surum gecmisi + bulut yedegi ----
+    def _vref_cache(self) -> dict:
+        if not hasattr(self, "_vref_last"):
+            self._vref_last = {}
+        return self._vref_last
+
+    def beat_vocal_like_start(self, pid: str, track_id: str = "vocal1", ref_path: str = "", amount: float = 100.0,
+                              use_vst: bool = True) -> dict[str, Any]:
+        """Referansin vokalini ayir + parmak izi + zincir onerisi (arka plan isi; ilerleme/iptal
+        beat_vocal_like_status / beat_vocal_like_cancel). Projeye yazmaz."""
+        from app.core import beat_studio, beat_vocalref, beat_vstmap
+        pid, tid = str(pid or ""), str(track_id or "vocal1")
+        plugins = self._beat_plugins()
+
+        def run(prog, ev):
+            ld = beat_studio.load_project(pid)
+            if not ld.get("ok"):
+                return {"ok": False, "error": ld.get("error") or "not_found"}
+            proj = ld["project"]
+            tr = next((t for t in proj.get("tracks") or [] if t.get("id") == tid), None)
+            try:
+                lvl = beat_studio.track_level(tr) if tr else None
+                lvl = lvl if lvl and lvl.get("ok") else None
+            except Exception:
+                lvl = None
+            res = beat_vocalref.analyze(proj, tid, str(ref_path or ""), float(amount if amount is not None else 100.0),
+                                        plugins, bool(use_vst), lvl, beat_vstmap.project_key(proj), prog, ev)
+            if res.get("ok"):
+                self._vref_cache()[(pid, tid)] = res
+                return beat_vocalref.strip_for_ui(res)
+            if res.get("error") == "uvr_missing":
+                res["hint"] = beat_vocalref.uvr_status()["hint"]
+            return res
+        return {"ok": True, "job": beat_vocalref.start_job(run)}
+
+    def beat_vocal_like_status(self, job: str) -> dict[str, Any]:
+        from app.core import beat_vocalref
+        return beat_vocalref.job_status(str(job or ""))
+
+    def beat_vocal_like_cancel(self, job: str) -> dict[str, Any]:
+        from app.core import beat_vocalref
+        return beat_vocalref.cancel_job(str(job or ""))
+
+    def beat_uvr_status(self) -> dict[str, Any]:
+        from app.core import beat_vocalref
+        return {"ok": True, **beat_vocalref.uvr_status()}
+
+    def beat_vocal_like_preview(self, pid: str, track_id: str = "vocal1", dur: float = 20.0) -> dict[str, Any]:
+        """Seviye esit A/B: once (mevcut zincir) / sonra (onerilen) / referans vokali (WAV yollari)."""
+        from app.core import beat_studio, beat_vocalref
+        res = self._vref_cache().get((str(pid or ""), str(track_id or "vocal1")))
+        if not res:
+            return {"ok": False, "error": "no_analysis"}
+        ld = beat_studio.load_project(str(pid or ""))
+        if not ld.get("ok"):
+            return ld
+        return beat_vocalref.previews(res, ld["project"], float(dur or 20.0))
+
+    def beat_vocal_like_apply(self, pid: str, track_id: str = "vocal1", set_buses: bool = True,
+                              open_double: bool = False) -> dict[str, Any]:
+        """Son analizin zincirini kanala tarz onayari gibi uygular ('Referans: <sarki>' kullanici onayari olarak da
+        kaydedilir; arayuz serverMutate ile geri al adimi ekler)."""
+        from app.core import beat_studio, beat_vocalref
+        pid, tid = str(pid or ""), str(track_id or "vocal1")
+        res = self._vref_cache().get((pid, tid))
+        if not res:
+            return {"ok": False, "error": "no_analysis"}
+        ld = beat_studio.load_project(pid)
+        if not ld.get("ok"):
+            return ld
+        proj = ld["project"]
+        sv = beat_vocalref.save_preset(res)
+        out = beat_vocalref.apply_plan(proj, tid, res, (sv.get("preset") or {}).get("id", ""), bool(set_buses),
+                                       bool(open_double))
+        r = beat_studio.save_project(proj)
+        if not r.get("ok"):
+            return r
+        return {"ok": True, "project": proj, "done": out["done"], "preset": sv.get("preset")}
+
+    def beat_versions_list(self, pid: str) -> dict[str, Any]:
+        from app.core import beat_versions
+        return {"ok": True, "versions": beat_versions.list_versions(str(pid or ""))}
+
+    def beat_version_save(self, pid: str, name: str = "") -> dict[str, Any]:
+        from app.core import beat_versions
+        return beat_versions.save(str(pid or ""), str(name or ""), "manual")
+
+    def beat_version_diff(self, pid: str, a: str, b: str = "current") -> dict[str, Any]:
+        from app.core import beat_versions
+        return beat_versions.compare(str(pid or ""), str(a or ""), str(b or "current"))
+
+    def beat_version_listen(self, pid: str, vid: str, start: float = 0.0, dur: float = 30.0) -> dict[str, Any]:
+        from app.core import beat_versions
+        return beat_versions.listen(str(pid or ""), str(vid or ""), float(start or 0.0), float(dur or 30.0))
+
+    def beat_version_restore(self, pid: str, vid: str) -> dict[str, Any]:
+        from app.core import beat_versions
+        return beat_versions.restore(str(pid or ""), str(vid or ""))
+
+    def beat_version_copy(self, pid: str, vid: str, name: str = "") -> dict[str, Any]:
+        from app.core import beat_versions
+        return beat_versions.copy_as_new(str(pid or ""), str(vid or ""), str(name or ""))
+
+    def beat_cloud_status(self) -> dict[str, Any]:
+        from app.core import beat_cloud
+        return beat_cloud.status(self._manager.settings)
+
+    def beat_cloud_set(self, cloud_dir: str | None = None, auto_bounce: bool | None = None,
+                       auto_daily: bool | None = None, keep: int | None = None) -> dict[str, Any]:
+        from app.core import beat_cloud
+        st = self._manager.settings
+        try:
+            if cloud_dir is not None:
+                st.set("beat_cloud_dir", str(cloud_dir or "").strip())
+            if auto_bounce is not None:
+                st.set("beat_cloud_auto_bounce", bool(auto_bounce))
+            if auto_daily is not None:
+                st.set("beat_cloud_auto_daily", bool(auto_daily))
+            if keep is not None:
+                st.set("beat_cloud_keep", int(keep))
+        except (KeyError, ValueError, TypeError) as exc:
+            return {"ok": False, "error": str(exc)}
+        return beat_cloud.status(st)
+
+    def beat_cloud_backup(self, pid: str) -> dict[str, Any]:
+        from app.core import beat_cloud
+        return beat_cloud.backup_now(str(pid or ""), settings=self._manager.settings)
+
+    def beat_cloud_list(self, project_name: str = "") -> dict[str, Any]:
+        from app.core import beat_cloud
+        return beat_cloud.list_backups(None, str(project_name or ""), self._manager.settings)
+
+    def beat_cloud_restore(self, pack: str, mode: str = "new", pid: str = "") -> dict[str, Any]:
+        from app.core import beat_cloud
+        return beat_cloud.restore(str(pack or ""), "overwrite" if mode == "overwrite" else "new", str(pid or ""))
+
+    def beat_cloud_tick(self, pid: str) -> dict[str, Any]:
+        """Proje acikken arayuz saatte bir cagirir: ayar acik ve son yedekten >= 24 saat gectiyse gunluk yedek."""
+        from app.core import beat_cloud
+        r = beat_cloud.maybe_auto(str(pid or ""), "daily", self._manager.settings)
+        return {"ok": True, "backup": r}
+
+    def beat_pick_pack(self) -> dict[str, Any]:
+        import webview
+        win = getattr(self, "_beat_win", None) or self._window
+        if not win:
+            return {"ok": False, "error": "no_window"}
+        try:
+            dialog = getattr(getattr(webview, "FileDialog", None), "OPEN", None) or webview.OPEN_DIALOG
+            res = win.create_file_dialog(dialog, allow_multiple=False,
+                                         file_types=("Kami Beat yedeği (*.kbeatpack)", "Tümü (*.*)"))
+            p = (res[0] if isinstance(res, (list, tuple)) else res) or ""
+            return {"ok": True, "path": str(p)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)[:120]}
 
     def beat_pick_folder(self) -> dict[str, Any]:
         import webview

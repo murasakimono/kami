@@ -28,6 +28,7 @@
   let FX_OPEN = null;         // acik parametre paneli: { level, tid, cid, idx }
   let PREV = null;            // BeatFx.createPreview
   let MASTER = null;          // B5a: BeatMaster (master paneli + ciktilar)
+  let VREF = null;            // B5b: BeatVref (vokal gibi + surumler + bulut yedegi)
   let MASTER_INFO = null;     // B5a: platformlar, bus onayarlari, bicimler
   let CLEAN = null;           // 2b: BeatClean (Temizle paneli)
   // ---- Asama 1d/1e ----
@@ -139,6 +140,7 @@
     if (fs?.ok && window.BeatFx) BeatFx.setSchema(fs);
     fillFxSelects();
     initMaster();
+    initVref();
     initListen();
     loadStyles();
     renderVsts();
@@ -186,6 +188,16 @@
     MASTER.init().then((r) => { if (r?.ok) { MASTER_INFO = r; PRESET_SEL_BUS = null; if (PROJ) renderProject(); } });
   }
 
+  /** B5b: "Bu sarkidaki vokal gibi" + Surumler + Bulut yedegi (beat-vref.js). */
+  function initVref() {
+    if (!window.BeatVref) return;
+    VREF = BeatVref.create({
+      api, getProj: () => PROJ, selTid: () => SEL_TID, runJob: (n, a) => runJob(n, a), setStatus: (t) => setStatus(t),
+      flushSave: () => flushSave(), serverMutate: (l, fn) => serverMutate(l, fn), loadProj: (id) => loadProj(id),
+      stopTimeline: () => TL?.stop(), afterApply: () => loadStyles(),
+    });
+  }
+
   function initLibrary() {
     if (!window.BeatLibrary || LIB) return;
     LIB = BeatLibrary.init({
@@ -214,6 +226,7 @@
     PROJ = r.project;
     fixMcpSigs();
     api()?.beat_set_current?.(PROJ.id)?.catch?.(() => null);   // B1: MCP "acik proje" = bu
+    VREF?.onProject();
     if (!opts.keepHistory) { UNDO.length = 0; REDO.length = 0; TL?.clearSel(); }
     FX_BUS = "";
     renderProject();

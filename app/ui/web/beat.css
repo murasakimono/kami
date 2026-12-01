@@ -1513,3 +1513,32 @@ body.kb-sim-on .kb-transport { box-shadow: 0 0 0 1px rgba(245, 158, 11, .55); bo
 .kb-bus-strip input[type="range"] { min-width: 34px; }
 .kb-bus-strip .kb-ms, .kb-bus-strip .kb-del { flex: none; }
 .kb-master .kb-ref-row b { width: 112px; }
+
+/* ---------------- B5b: Bu sarkidaki vokal gibi, Surumler, Bulut yedegi ---------------- */
+.kb-vref { width: 470px; max-height: calc(100vh - 80px); overflow: auto; }
+.kb-ver { width: 480px; max-height: calc(100vh - 80px); overflow: auto; }
+.kb-cloud { width: 440px; max-height: calc(100vh - 80px); overflow: auto; }
+.kb-vref-card { display: flex; flex-direction: column; gap: 3px; padding: 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--well); }
+.kb-vref-head { display: flex; justify-content: space-between; margin-bottom: 2px; }
+.kb-vref-row { display: grid; grid-template-columns: 118px 90px 1fr 26px; align-items: center; gap: 6px; }
+.kb-vref-row.same { color: var(--mut); }
+.kb-vref-bar { position: relative; height: 8px; border-radius: 4px; background: rgba(255, 255, 255, .05); overflow: hidden; }
+.kb-vref-bar i { position: absolute; top: 0; bottom: 0; background: #38BDF8; border-radius: 4px; }
+.kb-vref-bar em { position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--line-hi); }
+.kb-vref-word { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kb-vref-conf { text-align: right; font-variant-numeric: tabular-nums; color: #14F195; }
+.kb-vref-plan { line-height: 1.6; }
+.kb-vref-chip { display: inline-block; margin: 2px 4px 0 0; padding: 0 7px; border-radius: 3px; border: 1px solid var(--line); background: var(--well); }
+.kb-vref-rep li:first-child { color: #14F195; }
+.kb-ver-list { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 3px; padding: 3px; background: var(--well); }
+.kb-ver-row { display: grid; grid-template-columns: 78px 1fr auto; gap: 2px 8px; align-items: center; padding: 4px 6px; border-radius: 3px; cursor: pointer; }
+.kb-ver-row > .kb-mut { grid-column: 1 / -1; padding-left: 86px; font-size: 11px; }
+.kb-ver-row:hover { background: rgba(255, 255, 255, .04); }
+.kb-ver-row.sel { background: rgba(56, 189, 248, .12); box-shadow: inset 2px 0 0 #38BDF8; }
+.kb-ver-row .btn { height: 22px; font-size: 11px; }
+.kb-ver-when { color: var(--mut); font-variant-numeric: tabular-nums; }
+.kb-ver-src { font-size: 10px; padding: 0 5px; border-radius: 3px; border: 1px solid var(--line); color: var(--mut); }
+.kb-ver-src.s-manual { color: #14F195; border-color: rgba(20, 241, 149, .4); }
+.kb-ver-src.s-bounce { color: #F59E0B; border-color: rgba(245, 158, 11, .4); }
+.kb-ver-src.s-pre_restore { color: #EC4899; border-color: rgba(236, 72, 153, .4); }
+.kb-cloud-ok { color: #14F195; line-height: 1.45; }

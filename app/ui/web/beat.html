@@ -48,6 +48,8 @@
       <button type="button" class="btn" id="masterBtn" title="Master: hedef platform (Spotify, Apple Music...), referansa göre / ton, A/B, rapor">Master…</button>
       <button type="button" class="btn ok" id="mixdownBtn" title="Klip düzenlemeleri + kanal efektleri + master ayarıyla WAV">Bounce (Genel -14)</button>
       <button type="button" class="btn" id="exportBtn" title="Çıktılar: tam şarkı, enstrümantal, akapella, canlı (TV track), stem'ler, TikTok/Reels kesiti">Çıktılar…</button>
+      <button type="button" class="btn" id="verBtn" title="Sürüm geçmişi: otomatik / elle sürümler, karşılaştır, dinle (A/B), geri dön">Sürümler…</button>
+      <button type="button" class="btn" id="cloudBtn" title="Bulut yedeği: Google Drive (ya da seçtiğin eşitleme klasörü) — şimdi yedekle, otomatik, geri yükle">Bulut…</button>
       <button type="button" class="btn pri" id="toStudioBtn">🎬 Lirik Video</button>
     </div>
   </header>
@@ -195,6 +197,7 @@
               <label class="kb-chk" title="Açıksa önayarın reverb/delay adımları kanal sonuna değil Reverb/Delay bus send'ine çevrilir"><input type="checkbox" id="stySends" checked><span>Send kullan</span></label>
               <button type="button" class="btn" id="stySave" title="Bu kanalın zincirini kendi önayarın olarak kaydet (listenin başına gelir)">Önayar olarak kaydet</button>
               <span class="kb-sty-savebox" id="stySaveBox" hidden><input type="text" id="stySaveName" maxlength="60" placeholder="Önayar adı"><button type="button" class="btn ok" id="stySaveOk">Kaydet</button></span>
+              <button type="button" class="btn" id="vrefOpen" title="Bir şarkının vokal sesini (parlaklık, yoğunluk, yankı, delay, doygunluk, ton düzeltme) ölç ve seçili kanala benzer zincir kur">🎙 Bu şarkıdaki vokal gibi…</button>
             </div>
             <div class="kb-sty-suggest" id="stySuggest" hidden></div>
             <div class="kb-sty-grid" id="styGrid"></div>
@@ -565,6 +568,62 @@
       <button type="button" class="btn" id="expOpen" hidden>Klasörü aç</button></div>
   </div>
 
+  <!-- B5b: Bu sarkidaki vokal gibi -->
+  <div class="kb-refbox kb-vref" id="vrefPanel" hidden role="dialog" aria-labelledby="vrefTitle">
+    <div class="kb-refbox-head"><b id="vrefTitle">Bu şarkıdaki vokal gibi → <span id="vrefTrack"></span></b><button type="button" class="btn ic" id="vrefClose" title="Kapat">✕</button></div>
+    <div class="kb-mut">Modern, iyi mixlenmiş bir şarkı seç (eski / kötü mixli referans yanıltır). Vokal ayrılır, ölçülür, seçili kanala benzer zincir kurulur.</div>
+    <div class="kb-ref-file"><span id="vrefRefName" class="kb-mut"></span>
+      <button type="button" class="btn" id="vrefChoose">Dosya seç…</button>
+      <button type="button" class="btn" id="vrefUseProj" hidden title="Üstteki Referans A/B şarkısını kullan">Proje ref.</button></div>
+    <div class="kb-warn" id="vrefUvr" hidden></div>
+    <label class="kb-ref-row" title="Farkın ne kadarı kapatılsın (100 = tamamı; EQ en çok ±8 dB)"><span>Güç</span>
+      <input type="range" id="vrefAmount" min="0" max="100" step="5" value="100"><b class="kb-num" id="vrefAmountVal">%100</b></label>
+    <div class="kb-pop-btns"><button type="button" class="btn pri" id="vrefAnalyze">Analiz et</button>
+      <button type="button" class="btn" id="vrefCancel" hidden>İptal</button></div>
+    <div class="kb-exp-prog" id="vrefProg" hidden><span id="vrefProgTxt" class="kb-mut"></span><div class="kb-exp-bar"><i id="vrefProgBar"></i></div></div>
+    <div id="vrefResult"></div>
+    <div id="vrefActions" hidden>
+      <div class="kb-mst-abrow"><button type="button" class="btn" id="vrefPrev" title="Önerilen zinciri kanalın en yoğun 20 sn'sinde dene; önce / sonra / referans vokali aynı seviyede">Zinciri kur → önizle</button>
+        <div class="kb-mst-chips" id="vrefAB"></div></div>
+      <label class="kb-chk" title="Reverb/Delay bus'ının zinciri referansın yankı türüne (Kısa oda / Plate / Büyük salon, 1/4, 1/8 noktalı) çevrilir — bus'ı kullanan diğer kanalları da etkiler"><input type="checkbox" id="vrefBus" checked><span>Bus önayarını da seç</span></label>
+      <label class="kb-chk" id="vrefDouble" hidden title="Referansta double izi var: boş bir Double katman kanalı açılır (eşlenik önayarla)"><input type="checkbox" id="vrefDblOn"><span>Double kanalı aç</span></label>
+      <div class="kb-pop-btns"><button type="button" class="btn ok" id="vrefApply" title="Zinciri kanala tarz önayarı gibi uygular (tek geri al); “Referans: …” önayarı olarak da kaydedilir">Uygula</button></div>
+    </div>
+  </div>
+
+  <!-- B5b: Surumler -->
+  <div class="kb-refbox kb-ver" id="verDlg" hidden role="dialog" aria-labelledby="verTitle">
+    <div class="kb-refbox-head"><b id="verTitle">Sürümler</b><button type="button" class="btn ic" id="verClose" title="Kapat">✕</button></div>
+    <div class="kb-ref-file"><input type="text" id="verName" class="kb-exp-folder" maxlength="60" placeholder="Sürüm adı (ör. Mix v1)">
+      <button type="button" class="btn ok" id="verSave" title="Şimdiki durumu adlı sürüm olarak sakla (adlı sürümler hiç silinmez)">Sürüm kaydet</button></div>
+    <div class="kb-mut">Otomatik: değişiklikten sonra en fazla 10 dakikada bir, bounce öncesi/sonrası. Son 24 saat tamamı, sonra günde 1.</div>
+    <div class="kb-ver-list" id="verList"></div>
+    <div id="verActions" hidden>
+      <label class="kb-ref-row"><span>Karşılaştır</span><select id="verCmp" class="kb-sel"></select></label>
+      <div id="verDiff"></div>
+      <div class="kb-mst-abrow"><button type="button" class="btn" id="verListen" title="Seçili sürüm ve şimdiki miks (master'lı, aynı seviyede) — ilk 30 sn">Dinle (A/B)</button><div class="kb-mst-chips" id="verAB"></div></div>
+      <div class="kb-pop-btns"><button type="button" class="btn" id="verCopy" title="Bu sürümden ayrı bir proje oluştur ve aç">Yeni proje olarak aç</button>
+        <button type="button" class="btn ok" id="verRestore" title="Projeyi bu sürüme döndür (önce şimdiki durum saklanır; geri alınabilir)">Geri dön</button></div>
+    </div>
+  </div>
+
+  <!-- B5b: Bulut yedegi -->
+  <div class="kb-refbox kb-cloud" id="cloudDlg" hidden role="dialog" aria-labelledby="cloudTitle">
+    <div class="kb-refbox-head"><b id="cloudTitle">Bulut yedeği</b><button type="button" class="btn ic" id="cloudClose" title="Kapat">✕</button></div>
+    <div id="cloudState" class="kb-mut"></div>
+    <div class="kb-ref-row" id="cloudCandRow" hidden><span>Bulunan</span><select id="cloudCands" class="kb-sel"></select></div>
+    <div class="kb-pop-btns"><button type="button" class="btn" id="cloudPick" title="OneDrive, Dropbox ya da herhangi bir klasör">Klasör seç…</button>
+      <button type="button" class="btn" id="cloudAuto" title="Google Drive for desktop klasörünü otomatik bul">Otomatik bul</button></div>
+    <label class="kb-chk"><input type="checkbox" id="cloudAutoBounce"><span>Bounce sonrası otomatik yedekle</span></label>
+    <label class="kb-chk"><input type="checkbox" id="cloudAutoDaily"><span>Proje açıkken günde 1 otomatik yedekle</span></label>
+    <label class="kb-ref-row" title="Proje başına saklanan son yedek sayısı"><span>Sakla</span><input type="number" id="cloudKeep" min="1" max="100" step="1"><span>paket</span></label>
+    <div class="kb-mut">Pakete proje, sürüm geçmişi ve kullanılan tüm sesler girer (aynı ses bir kez kopyalanır). Ayarlar ve şifreler/token'lar girmez.</div>
+    <div class="kb-pop-btns"><button type="button" class="btn" id="cloudFromFile">Yedekten geri yükle…</button>
+      <button type="button" class="btn ok" id="cloudNow">Şimdi yedekle</button></div>
+    <b>Son yedekler</b>
+    <div class="kb-ver-list" id="cloudList"></div>
+  </div>
+
   <div class="kb-refbox" id="refBox" hidden role="dialog" aria-labelledby="refTitle">
     <div class="kb-refbox-head"><b id="refTitle">Referans A/B</b><button type="button" class="btn ic" id="refClose" title="Kapat">✕</button></div>
     <div class="kb-ref-file"><span id="refName" class="kb-mut">Referans seçilmedi</span>
@@ -605,6 +664,7 @@
   <script src="beat-style.js"></script>
   <script src="beat-library.js"></script>
   <script src="beat-master.js"></script>
+  <script src="beat-vref.js"></script>
   <script src="beat.js"></script>
 </body>
 </html>
