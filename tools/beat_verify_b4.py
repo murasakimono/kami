@@ -35,7 +35,7 @@ if str(ROOT) not in sys.path:
 
 SR = 48000
 BPM = 120.0
-LIMITS = {"robot": 10.0, "siki": 15.0, "builtin": 15.0}
+LIMITS = {"robot": 10.0, "siki": 15.0, "builtin": 15.0, "timing_keep_ms": 3.0}   # timing_keep: ton zamanlamayi korumali
 CLICK_RATIO_MAX = 4.0
 
 
@@ -101,6 +101,39 @@ def grid_dev_ms(x, sr: int, bpm: float = BPM, origin: float = 0.0) -> float | No
     return float(np.mean([abs((t - origin) - round((t - origin) / g) * g) * 1000.0 for t in ons]))
 
 
+def _env(a, sr: int):
+    import numpy as np
+    a = np.abs(np.asarray(a, dtype="float64"))
+    a = a.mean(axis=1) if a.ndim == 2 else a
+    k = max(1, int(0.002 * sr))
+    return np.convolve(a, np.ones(k) / k, "same")
+
+
+def env_lags_ms(ref, y, sr: int, at: list[float], span: float = 0.12, search: float = 0.05) -> list[float]:
+    """01.12: her olay cevresinde ref ile y'nin zarf gecikmesi (ms; y gec ise +). Perde kaydirma sonumlu
+    patlamanin zarfini degistirdigi icin enerji esikli baslangic tespiti 30 ms'ye kadar yanilir; zarf korelasyonu
+    gercek kaymayi olcer (Windows'ta gercek Rubber Band: ton duzeltme <= 1 ms)."""
+    import numpy as np
+    er, ey = _env(ref, sr), _env(y, sr)
+    out = []
+    for s in at:
+        i0, i1 = int((s - 0.02) * sr), int((s + span) * sr)
+        if i0 < 0 or i1 > len(er):
+            continue
+        a = er[i0:i1]
+        best, bl = -1.0, 0
+        step = max(1, sr // 2000)
+        for L in range(-int(search * sr), int(search * sr), step):
+            b = ey[i0 + L:i1 + L]
+            if len(b) != len(a):
+                continue
+            v = float(np.dot(a, b))
+            if v > best:
+                best, bl = v, L
+        out.append(round(bl / sr * 1000.0, 2))
+    return out
+
+
 def max_jump(x) -> float:
     import numpy as np
     a = np.asarray(x, dtype="float64")
@@ -162,7 +195,14 @@ def summarize(rep: dict[str, Any]) -> str:
         v = rep["vocal"]
         lines.append(f"  gerçek vokal: ton {v.get('before_cents')} → {v.get('after_cents')} cent · zamanlama "
                      f"{v.get('before_ms')} → {v.get('after_ms')} ms")
-    n = sum(len(r["problems"]) for r in rep.get("tune", []) + rep.get("timing", [])) + len((st or {}).get("problems") or [])
+    for r in rep.get("tune_timing", []):
+        lines.append(f"  ton {r['preset']:8s} zamanlamayı koruyor mu: en çok {r.get('max_abs_ms')} ms · "
+                     f"{'OK' if not r['problems'] else '; '.join(r['problems'])}")
+    for r in rep.get("timing", []):
+        if r.get("lag_vs_warp_ms"):
+            lines.append(f"  warp+ton yalnız-warp'a göre kayma: en çok {r['lag_vs_warp_ms'].get('max_abs')} ms")
+    n = sum(len(r["problems"]) for r in rep.get("tune", []) + rep.get("timing", []) + rep.get("tune_timing", [])) + \
+        len((st or {}).get("problems") or [])
     lines.append("SONUÇ: " + ("GEÇTİ" if n == 0 else f"{n} sorun"))
     return "\n".join(lines)
 
@@ -219,14 +259,39 @@ def verify(out_dir: Path, vocal: str = "", key: str = "Am", bpm: float = BPM) ->
     r = beat_warp.compute(proj, {}, base, {"grid": "1/16", "amount": 100, "window_ms": 90, "min_ms": 0},
                           points=[{"s": s} for s in starts])
     wc = dict(base, warp={"on": True, "anchors": r["anchors"]})
+    from app.core import beat_analysis
+    ons_in = beat_analysis.onsets(np.asarray(x, dtype="float64"))
+    y_warp = None
     for name, c in (("warp", wc), ("warp+ton", dict(wc, tune=dict(beat_tune.tune_settings({"preset": "siki"}), scale="Am")))):
         info = {"skipped": []}
         y, ms = _run(c, x, info)
         _write(out_dir / f"b4_zamanlama_{name.replace('+', '_')}_sonra.wav", y)
-        row = {"name": name, "before_ms": grid_dev_ms(x, SR, bpm), "after_ms": grid_dev_ms(y.mean(axis=1), SR, bpm), "ms": ms,
+        row = {"name": name, "before_ms": grid_dev_ms(x, SR, bpm), "ms": ms,
                "finite": finite_ok(y), "same_len": len(y) == len(x), "predicted_after_ms": r["after"].get("mean_abs_ms")}
-        row["problems"] = check_timing(row) + list(info["skipped"])
+        if name == "warp":
+            y_warp = y
+            row["after_ms"] = grid_dev_ms(y.mean(axis=1), SR, bpm)
+            row["problems"] = check_timing(row) + list(info["skipped"])
+        else:
+            # ton eklenince zamanlama, yalniz-warp ciktisiyla ayni kalmali (zarf korelasyonu; esik tespiti yaniltir)
+            lg = env_lags_ms(y_warp, y, SR, beat_analysis.onsets(np.asarray(y_warp, dtype="float64").mean(axis=1)))
+            row["after_ms"] = rep["timing"][0].get("after_ms")
+            row["lag_vs_warp_ms"] = {"mean": round(float(np.mean(lg)), 2) if lg else None, "max_abs": max((abs(v) for v in lg), default=None)}
+            row["problems"] = list(info["skipped"])
+            if not lg or row["lag_vs_warp_ms"]["max_abs"] > LIMITS["timing_keep_ms"]:
+                row["problems"].append(f"ton düzeltme zamanlamayı kaydırdı (en çok {row['lag_vs_warp_ms']['max_abs']} ms)")
+            if not row["finite"] or not row["same_len"]:
+                row["problems"].append("uzunluk/NaN")
         rep["timing"].append(row)
+    # ton duzeltme zamanlamayi korumali (her onayar, zarf gecikmesi)
+    for pk in ("dogal", "siki", "robot"):
+        c = dict(base, tune=dict(beat_tune.tune_settings({"preset": pk}), scale="Am"))
+        y, _ = _run(c, x, {"skipped": []})
+        lg = env_lags_ms(x, y, SR, ons_in)
+        mx = max((abs(v) for v in lg), default=None)
+        rep.setdefault("tune_timing", []).append({"preset": pk, "max_abs_ms": mx, "mean_ms": round(float(np.mean(lg)), 2) if lg else None,
+                                                   "problems": [] if mx is not None and mx <= LIMITS["timing_keep_ms"] else
+                                                   [f"zamanlama kaydı {mx} ms"]})
     # tarz dususu (gercek eklenti taramasi)
     try:
         from app.core import beat_studio

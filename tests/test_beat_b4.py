@@ -823,3 +823,19 @@ def test_curve_ignores_octave_error_frames_and_is_bounded():
     tune = dict(T.tune_settings({"preset": "robot"}), scale="Am", notes={"n1": {"target": 69}})
     sh = T.correction_frames(t, m, notes, tune, [9, 11, 0, 2, 4, 5, 7])
     assert np.max(sh) == pytest.approx(69 - 57.3, abs=0.01)                      # elle hedef: buyuk kaydirma serbest
+
+
+def test_env_lags_measures_true_shift():
+    """Dogrulama araci: zarf korelasyonu gercek kaymayi olcer (esik tespiti perde kaydirmada yanilir)."""
+    import numpy as np
+    import importlib
+    V = importlib.import_module("tools.beat_verify_b4")
+    sr = 48000
+    x = np.zeros(sr * 2)
+    t = np.arange(int(0.1 * sr)) / sr
+    b = np.sin(2 * np.pi * 220 * t) * np.exp(-t * 25)
+    for s in (0.3, 0.8, 1.3):
+        x[int(s * sr):int(s * sr) + len(b)] += b
+    y = np.concatenate([np.zeros(int(0.004 * sr)), x[:-int(0.004 * sr)]])     # 4 ms gec
+    lg = V.env_lags_ms(x, y, sr, [0.3, 0.8, 1.3])
+    assert len(lg) == 3 and all(abs(v - 4.0) <= 0.6 for v in lg)
