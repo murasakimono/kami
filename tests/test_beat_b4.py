@@ -622,3 +622,54 @@ def test_word_delete_cuts_right_source_range_on_warped_clip(tmp_path, monkeypatc
     left = [w["w"] for w in beat_words.timeline_words(pr, tr)["words"]]
     assert left == ["bir", "üç", "dört"]
     assert pr["lyrics"] == "bir iki üç dört"
+
+
+# ================================================================ 7. arayuz + API
+def test_ui_wiring_and_js_syntax():
+    import re as _re
+    node = shutil.which("node")
+    if node:
+        for f in sorted(WEB.glob("beat*.js")):
+            p = subprocess.run([node, "--check", str(f)], capture_output=True, text=True, timeout=60)
+            assert p.returncode == 0, f"{f.name}: {p.stderr}"
+    html = (WEB / "beat.html").read_text(encoding="utf-8")
+    assert html.index("beat-comp.js") < html.index("beat-tune.js") < html.index('src="beat.js"')
+    assert 'id="pane-tune"' in html and 'data-side="tune"' in html and 'id="tnBody"' in html and 'id="tnTrack"' in html
+    js = (WEB / "beat-tune.js").read_text(encoding="utf-8")
+    from app.ui.api import Api
+    for name in set(_re.findall(r"api\(\)\??\.(\w+)", js)):
+        assert hasattr(Api, name), name
+    for job in _re.findall(r'runJob\("(\w+)"', js):
+        assert job in Api.JOB_METHODS and hasattr(Api, job), job
+    assert ".lyrics =" not in js and "lyrics:" in js                      # yalniz okur, yazmaz
+    for preset in ("Doğal", "Sıkı", "Robot/Hyperpop", "Ritme oturt", "Beat'ten bul", "Vokalden bul", "Formant koru"):
+        assert preset in js, preset
+    bj = (WEB / "beat.js").read_text(encoding="utf-8")
+    assert "BeatTune.create" in bj and "TUNE?.afterRender()" in bj and '"tune"' in bj
+    tl = (WEB / "beat-timeline.js").read_text(encoding="utf-8")
+    assert "kb-tune-badge" in tl and "onTuneOpen" in tl
+    fxj = (WEB / "beat-fx.js").read_text(encoding="utf-8")
+    assert "clipCorrected(c)" in fxj and "c.tune || null, c.warp || null" in fxj
+
+
+def test_api_tune_op_and_view(tmp_path, B):
+    from app.ui.api import Api
+    tr = _tune_track(tmp_path)
+    part = {"id": "x", "tracks": [tr], "bpm": 120, "key": "Am", "key_known": True, "lyrics": "", "sections": []}
+    api = Api.__new__(Api)
+    r = api.beat_tune_op(part, "tune_set", {"track": "vocal1", "clip_id": "c1", "preset": "sıkı"})
+    assert r["ok"] and r["tracks"][0]["clips"][0]["tune"]["amount"] == 90.0 and r["tracks"][0]["clips"][0]["tune"]["auto_key"] == "Am"
+    part["tracks"] = r["tracks"]
+    v = api.beat_tune_view(part, "vocal1", "c1")
+    assert v["ok"] and len(v["notes"]) == 5 and v["pcs"] == [0, 2, 4, 5, 7, 9, 11] and v["active"]
+    assert v["report"]["mean_abs_cents"] > 25 and v["after"]["mean_abs_cents"] < v["report"]["mean_abs_cents"]
+    assert v["notes"][0]["t0"] >= 1.0 and v["notes"][0]["target_name"] == "A3"
+    nid = v["notes"][1]["id"]
+    r2 = api.beat_tune_op(part, "tune_note", {"track": "vocal1", "clip_id": "c1", "note_id": nid, "action": "off"})
+    assert r2["tracks"][0]["clips"][0]["tune"]["notes"][nid] == {"target": None}
+    bad = api.beat_tune_op(part, "tune_set", {"track": "yok", "preset": "doğal"})
+    assert not bad["ok"] and bad["error"] == "track_not_found"
+    r3 = api.beat_tune_op(part, "scale_set", {"key": "La minör"})
+    assert r3["ok"] and r3["key"] == "Am" and r3["key_known"]
+    d = api.beat_scale_detect(part, "vocal", "vocal1")
+    assert d["ok"] and d["key"] and d["notes"] == 5

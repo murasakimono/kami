@@ -362,7 +362,10 @@
       const fxb = BC.hasClipFx(c) ? `<b class="kb-clipfx-badge" data-h="clipfx" title="Bu klibin kendi efekti var${c.skip_track_fx ? " · kanal efektini atlıyor" : ""} — tıkla: klip efektlerini aç">FX${nfx ? " " + nfx : ""}${c.skip_track_fx ? " ⤳" : ""}</b>` : "";
       const cl = cleanOn(c);   // 2b: temizlik rozeti + nefes isaretleri (tek tek ac/kapa)
       const clb = c.clean?.file ? `<b class="kb-clean-badge ${cl ? "" : "off"}" data-h="clean" title="${cl ? "Temizlenmiş kaynak çalıyor" : "Temizlik var ama ham dinleniyor (A/B)"} — tıkla: Temizle paneli">✧</b>` : "";
-      return `${ghosts}${ghost1}${tailHtml(c, s, e, col)}<div class="${cls}" data-clip="${esc(c.id)}" ${n > 1 ? `data-stack="${esc(c.stack_id)}"` : ""} style="${geo}">${badge}${fxb}${clb}${breathHtml(c)}
+      // B4: ton / zamanlama duzeltmeli klip rozeti (panel kapaliyken de gorunur; tikla: Ton & Zamanlama paneli)
+      const tOn = c.tune && c.tune.on !== false, wOn = c.warp && c.warp.on !== false && (c.warp.anchors || []).length;
+      const tnb = (c.tune || c.warp) ? `<b class="kb-tune-badge ${tOn || wOn ? "" : "off"}" data-h="tune" title="${tOn ? "Ton düzeltme açık" : (c.tune ? "Ton düzeltme kapalı (A/B)" : "")}${wOn ? " · ritme oturtulmuş" : ""} — tıkla: Ton &amp; Zamanlama paneli">${c.tune ? "♪" : ""}${c.warp ? "⏱" : ""}</b>` : "";
+      return `${ghosts}${ghost1}${tailHtml(c, s, e, col)}<div class="${cls}" data-clip="${esc(c.id)}" ${n > 1 ? `data-stack="${esc(c.stack_id)}"` : ""} style="${geo}">${badge}${fxb}${clb}${tnb}${breathHtml(c)}
         <canvas class="kb-clip-wf"></canvas>
         <span class="kb-clip-lbl">${esc(label)}${gain ? ` · ${gain > 0 ? "+" : ""}${gain.toFixed(1)} dB` : ""}${c.muted ? " · sessiz" : ""}${panTxt(c)}</span>
         <i class="kb-fade-h l" data-h="fi" title="Fade in (sürükle)"></i><i class="kb-fade-h r" data-h="fo" title="Fade out (sürükle)"></i>
@@ -896,6 +899,7 @@
       if (mode === "stack") { ev.preventDefault(); select(id, false); openStackMenu(card, hit); return; }
       if (mode === "clipfx") { ev.preventDefault(); select(id, false); opts.onClipFx?.(hit.tr.id, id); return; }
       if (mode === "clean") { ev.preventDefault(); select(id, false); opts.onCleanOpen?.(hit.tr.id, id); return; }
+      if (mode === "tune") { ev.preventDefault(); select(id, false); opts.onTuneOpen?.(hit.tr.id, id); return; }
       if (mode === "move" && (ev.ctrlKey || ev.metaKey)) {   // R4: Ctrl+surukle = klipte bolge sec ("Bu bolgeye efekt")
         ev.preventDefault();
         select(id, false);

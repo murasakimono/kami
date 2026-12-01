@@ -317,9 +317,17 @@
   function trackHasFx(tr, P) {
     if ((tr.fx || []).some((f) => f && !f.bypass) || tr.denoise) return true;
     if ((tr.clips || []).some((c) => !c.muted && (c.fx || []).some((f) => f && !f.bypass))) return true;
+    if ((tr.clips || []).some((c) => !c.muted && clipCorrected(c))) return true;      // B4: ton/zamanlama Python'da
     if (!P) return false;
     if (Object.keys(activeSends(tr, P.buses)).length) return true;
     return makeRoomOn(tr) && vocalKeys(P, tr.id).length > 0;
+  }
+  /** B4: klipte duyulan ton / zamanlama duzeltmesi (Python beat_tune.clip_active yaklasigi). */
+  function clipCorrected(c) {
+    const t = c.tune, w = c.warp;
+    const tOn = !!(t && t.on !== false && ((Number(t.amount ?? 60) > 0) || Object.values(t.notes || {}).some((e) => e && (e.target != null || e.shift))));
+    const wOn = !!(w && w.on !== false && (w.anchors || []).some((a) => Math.abs(Number(a[1]) - Number(a[0])) > 1e-5));
+    return tOn || wOn;
   }
   /** Islenen sesi degistiren her seyin imzasi (ses seviyesi/pan/mute haric: onlar Web Audio'da).
       2b: temizlik dosyasi (+ A/B), send'liyse surgu + ses otomasyonu + bus'lar + BPM, make_room'luysa vokal imzalari. */
@@ -327,7 +335,8 @@
     const cl = c.clean && c.clean.file && !c.clean.off && ab !== "raw" ? c.clean.file : "";
     return [c.id, c.path, c.src_in, c.src_out, c.start, c.gain_db, c.fade_in, c.fade_out,
       !!c.muted, c.stack_id || "", !!c.stack_active, c.fx || null, !!c.skip_track_fx,
-      Number(c.pan) || 0, Number(c.tail_sec) || 0, Number(c.head_sec) || 0, cl, c.comp || null];   // 2a: pan + kuyruk; B3: comp
+      Number(c.pan) || 0, Number(c.tail_sec) || 0, Number(c.head_sec) || 0, cl, c.comp || null,   // 2a: pan + kuyruk; B3: comp
+      c.tune || null, c.warp || null];                                                              // B4: ton / zamanlama
   }
   function trackSig(tr, P, ab) {
     const clips = (tr.clips || []).map((c) => clipSig(c, ab));
@@ -477,6 +486,6 @@
 
   root.BeatFx = {
     setSchema, schema, available, defaultFx, label, summary, fmt, toSlider, fromSlider, chainEquals,
-    openPanel, closePanel, createPreview, trackHasFx, trackSig, activeSends, makeRoomOn,
+    openPanel, closePanel, createPreview, trackHasFx, trackSig, activeSends, makeRoomOn, clipCorrected,
   };
 })(typeof window !== "undefined" ? window : globalThis);

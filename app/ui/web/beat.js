@@ -31,6 +31,7 @@
   let LIB = null;             // BeatLibrary (beat rafi + fikirler)
   let ALIGN = null;           // bekleyen hizalama onerisi { tid, cid, clips, before, label }
   let COMP = null;            // B3: BeatComp (Kelimeler paneli, comping, kelime katmani)
+  let TUNE = null;            // B4: BeatTune (Ton & Zamanlama paneli, erken/gec isaretleri)
   const PROTECTED_TRACKS = new Set(["beat", "vocal1"]);
   const LAYER_LBL = { double: "Double", adlib: "Adlib", chant: "Chant" };
   // 1c: sonuk kafiye paleti (koyu temada goz yormaz); beat_studio.RHYME_PALETTE_SIZE ile ayni uzunluk
@@ -799,13 +800,17 @@
       onCleanOpen: (tid, cid) => openClean(tid, cid),
       breathSuggest: (c) => CLEAN?.breathSuggest(c),
       // B3: kelime / atma katmani
-      afterRender: () => COMP?.afterRender(),
+      afterRender: () => { COMP?.afterRender(); TUNE?.afterRender(); },
+      onTuneOpen: (tid, cid) => openTune(tid, cid),
     });
     if (window.BeatComp) {
       COMP = BeatComp.create({
         api, getProj: () => PROJ, TL: () => TL, selTid: () => SEL_TID, snap, commitFrom, onStatus: setStatus, runJob,
         onRegionFx: (tid, cid, a, b) => regionFx(tid, cid, a, b),
       });
+    }
+    if (window.BeatTune) {
+      TUNE = BeatTune.create({ api, getProj: () => PROJ, TL: () => TL, selTid: () => SEL_TID, snap, commitFrom, onStatus: setStatus, runJob });
     }
     TL.setSnap(gridMode());
     initPreview();
@@ -814,6 +819,13 @@
     applyRecSetUi();
   }
 
+  /** B4: Ton & Zamanlama paneli (klip rozetinden ya da menuden). */
+  function openTune(tid, cid) {
+    if (tid) selectTrack(tid);
+    const b = document.querySelector('.kb-side-tabs button[data-side="tune"]');
+    if (b && $("#pane-tune").hidden) b.click();
+    TUNE?.openClip(tid || SEL_TID, cid || "");
+  }
   /** 2b: Temizle paneli. */
   function initClean() {
     if (!window.BeatClean) return;
@@ -905,6 +917,7 @@
     renderFxRack();
     PREV?.refresh(true);
     COMP?.setTrack(tid);
+    TUNE?.setTrack(tid);
   }
 
   async function pickAudioFor(tid, startSec) {
@@ -1348,9 +1361,11 @@
   document.querySelectorAll(".kb-side-tabs button").forEach((b) => {
     b.onclick = () => {
       document.querySelectorAll(".kb-side-tabs button").forEach((x) => x.classList.toggle("on", x === b));
-      ["booth", "lyrics", "words", "vst", "shelf", "ideas"].forEach((k) => { $(`#pane-${k}`).hidden = b.dataset.side !== k; });
+      ["booth", "lyrics", "words", "tune", "vst", "shelf", "ideas"].forEach((k) => { $(`#pane-${k}`).hidden = b.dataset.side !== k; });
       if (b.dataset.side === "words") COMP?.onShow();
       else COMP?.afterRender();
+      if (b.dataset.side === "tune") TUNE?.onShow();      // B4
+      else TUNE?.hidden();
       if (b.dataset.side === "shelf") LIB?.refreshShelf();
       if (b.dataset.side === "ideas") LIB?.refreshIdeas();
     };

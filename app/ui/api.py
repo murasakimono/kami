@@ -131,6 +131,7 @@ class Api(StudioMixin, EnhanceMixin):
         "beat_render_mixdown", "beat_bounce", "beat_measure_latency", "beat_analyze_sections", "beat_mic_test", "beat_find_lyric_start", "beat_apply_fx", "beat_preview_render", "beat_vst_editor", "beat_vst_params", "beat_reference_analyze", "beat_style_resolve", "beat_mashup", "beat_studio_mashup", "beat_export_lyric_video",
         "beat_clean_analyze", "beat_clean_apply", "beat_clean_model_install", "beat_buses_default",  # Kami Beat 2b
         "beat_transcribe", "beat_comp_suggest", "beat_word_scores",  # Kami Beat B3
+        "beat_tune_view", "beat_scale_detect", "beat_tune_op", "beat_timing_view",  # Kami Beat B4
         "enhance_preview_split", "enhance_batch_start", "pic_tarif_run",
         "games_hltb_real", "games_pcgamingwiki", "games_mod_install", "games_ocr_translate",
         "oracle_relay_ping", "oracle_relay_pull",
@@ -7196,7 +7197,10 @@ class Api(StudioMixin, EnhanceMixin):
             return {"id": str(pid or part.get("id") or ""), "tracks": part["tracks"],
                     "buses": part.get("buses") if isinstance(part.get("buses"), list) else [],
                     "bpm": part.get("bpm") or 120.0, "lyrics": str(part.get("lyrics") or ""),
-                    "lyric_times": part.get("lyric_times") if isinstance(part.get("lyric_times"), dict) else {}}
+                    "lyric_times": part.get("lyric_times") if isinstance(part.get("lyric_times"), dict) else {},
+                    # B4: ton (gam) + bolumler (izgara kokeni)
+                    "key": str(part.get("key") or ""), "key_known": bool(part.get("key_known")),
+                    "sections": part.get("sections") if isinstance(part.get("sections"), list) else []}
         ld = beat_studio.load_project(str(pid or ""))
         return ld.get("project") if ld.get("ok") else None
 
@@ -7276,6 +7280,52 @@ class Api(StudioMixin, EnhanceMixin):
         except beat_wordedit.OpError as exc:
             return {"ok": False, "error": exc.code, "message": beat_wordedit.OP_ERRORS.get(exc.code, exc.code), **exc.extra}
         return {"ok": True, "tracks": proj["tracks"], "buses": proj.get("buses") or [], "info": info}
+
+    # ---- B4: ton duzeltme (nota nota) + zamanlama duzeltme + otomatik gam ----
+    def beat_tune_view(self, part: dict, track_id: str, clip_id: str) -> dict[str, Any]:
+        """(arka plan isi) Nota gorunumu: perde egrisi (ham + duzeltilmis), notalar, gam, rapor. Ilk seferde kaynak
+        dosya analiz edilir (onbellekli). Projeye yazmaz."""
+        from app.core import beat_tune
+        proj = self._beat_partial("", part)
+        tr = next((t for t in (proj or {}).get("tracks") or [] if t.get("id") == track_id), None)
+        if tr is None:
+            return {"ok": False, "error": "track_not_found"}
+        c = next((x for x in tr.get("clips") or [] if x.get("id") == clip_id), None)
+        if c is None:
+            return {"ok": False, "error": "clip_not_found"}
+        return beat_tune.clip_view(proj, tr, c)
+
+    def beat_tune_op(self, part: dict, op: str, args: dict | None = None) -> dict[str, Any]:
+        """Ton/zamanlama islemi (tune_set, tune_note, tune_toggle, tune_clear, warp_fix, warp_toggle, warp_clear,
+        warp_anchor, scale_set, scale_sync). Projeye yazmaz: degismis tracks (+ key) doner; arayuz tek geri al adimi
+        olarak uygular. Soz metnine dokunmaz."""
+        from app.core import beat_tune
+        proj = self._beat_partial("", part)
+        if proj is None:
+            return {"ok": False, "error": "no_project"}
+        try:
+            info = beat_tune.apply_op(proj, str(op or ""), dict(args or {}))
+        except beat_tune.OpError as exc:
+            return {"ok": False, "error": exc.code, "message": exc.msg}
+        return {"ok": True, "tracks": proj["tracks"], "key": proj.get("key") or "", "key_known": bool(proj.get("key_known")),
+                "info": info}
+
+    def beat_timing_view(self, part: dict, track_id: str, grid: str = "1/16") -> dict[str, Any]:
+        """Kelime basina erken/gec (ms) + izgara sapma ozeti (simdiki eslemle)."""
+        from app.core import beat_tune
+        proj = self._beat_partial("", part)
+        tr = next((t for t in (proj or {}).get("tracks") or [] if t.get("id") == track_id), None)
+        if tr is None:
+            return {"ok": False, "error": "track_not_found"}
+        return beat_tune.timing_view(proj, tr, str(grid or "1/16"))
+
+    def beat_scale_detect(self, part: dict, mode: str = "beat", track_id: str = "vocal1") -> dict[str, Any]:
+        """(arka plan isi) Gam bul: mode 'beat' (kami_beat.detect_key) ya da 'vocal' (vokal notalari + KS). Yazmaz."""
+        from app.core import beat_tune
+        proj = self._beat_partial("", part)
+        if proj is None:
+            return {"ok": False, "error": "no_project"}
+        return beat_tune.detect_scale(proj, str(mode or "beat"), str(track_id or "vocal1"))
 
     def beat_whisper_status(self) -> dict[str, Any]:
         """Whisper kurulu mu / kuruluyor mu (kurulum: ortak ai_install('whisper') akisi)."""

@@ -474,6 +474,43 @@ def sync_scales(proj: dict[str, Any], force: bool = False, key: str | None = Non
     return {"key": k, "updated": updated, "flagged": flagged, "clips": clips}
 
 
+def detect_scale(proj: dict[str, Any], mode: str = "beat", track_id: str = "vocal1") -> dict[str, Any]:
+    """Gam bul (yazmaz): 'beat' -> beat klibinden kami_beat.detect_key; 'vocal' -> kanalin duyulan kliplerinin
+    notalari + Krumhansl-Schmuckler; 'project' -> projenin bilinen tonu."""
+    from app.core import beat_clips, beat_vstmap, kami_beat
+    mode = str(mode or "beat").lower()
+    if mode in ("project", "auto", "proje"):
+        k = beat_vstmap.project_key(proj)
+        return {"ok": bool(k), "mode": "project", "key": k, "error": "" if k else "key_unknown"}
+    if mode in ("beat", "beatten"):
+        for tr in proj.get("tracks") or []:
+            if tr.get("role") != "beat":
+                continue
+            for c in beat_clips.stack_view(tr.get("clips") or []):
+                p = str(c.get("path") or "")
+                if p and os.path.isfile(p) and not c.get("muted"):
+                    k = (kami_beat.detect_key(p) or {}).get("key") or ""
+                    if k:
+                        pk = beat_vstmap.parse_key(k)
+                        return {"ok": True, "mode": "beat", "key": k, "tr": beat_pitch.key_name(pk[0], pk[1], "tr") if pk else ""}
+        return {"ok": False, "mode": "beat", "error": "no_beat"}
+    tr = next((t for t in proj.get("tracks") or [] if t.get("id") == track_id), None)
+    if tr is None:
+        return {"ok": False, "mode": "vocal", "error": "track_not_found"}
+    notes: list[dict[str, Any]] = []
+    for c in beat_clips.stack_view(tr.get("clips") or []):
+        if c.get("muted") or not c.get("path"):
+            continue
+        an = beat_pitch.analyze_file(str(c["path"]))
+        if an.get("ok"):
+            notes += beat_pitch.clip_notes(c, an)
+    if not notes:
+        return {"ok": False, "mode": "vocal", "error": "no_notes"}
+    d = beat_pitch.detect_key_notes(notes)
+    return {"ok": bool(d.get("key")), "mode": "vocal", "key": d.get("key"), "tr": d.get("tr"),
+            "confidence": d.get("confidence"), "notes": len(notes)}
+
+
 # ---------------------------------------------------------------- islemler (saf: proje yerinde degisir)
 class OpError(Exception):
     def __init__(self, code: str, msg: str = ""):

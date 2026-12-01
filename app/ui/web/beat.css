@@ -1428,3 +1428,47 @@ body.kb-sim-on .kb-transport { box-shadow: 0 0 0 1px rgba(245, 158, 11, .55); bo
 .kb-ctx-t { padding: 4px 8px; font-size: 11px; color: var(--tx); border-bottom: 1px solid var(--line); margin-bottom: 4px; }
 .kb-ctx-sub { display: flex; flex-direction: column; padding: 2px 0 2px 8px; font-size: 11px; }
 .kb-ctx button:disabled { opacity: .45; cursor: default; }
+
+/* ================= Kami Beat B4: Ton & Zamanlama paneli, nota gorunumu, erken/gec isaretleri ================= */
+.kb-tn-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+.kb-tn-row .btn.on { border-color: var(--ac); color: var(--ac); }
+.kb-tn-sec { display: flex; gap: 8px; align-items: center; padding-top: 6px; border-top: 1px solid var(--line); font-size: 12px; }
+.kb-tn-sec b { font: 700 11px/1 var(--mono); letter-spacing: .08em; color: #14F195; text-transform: uppercase; }
+.kb-tn-ab { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; color: var(--mut); }
+.kb-tn-sl { display: grid; grid-template-columns: 64px 1fr 52px; gap: 6px; align-items: center; font-size: 12px; }
+.kb-tn-sl.sm { grid-template-columns: auto 80px auto; }
+.kb-tn-sl b { font: 11px var(--mono); color: var(--tx); text-align: right; }
+.kb-tn-rep, .kb-tn-hint { font-size: 11px; }
+.kb-tn-roll { position: relative; overflow: auto; max-height: 300px; min-height: 60px; background: var(--well); border: 1px solid var(--line); border-radius: 6px; }
+.kb-tn-roll canvas { display: block; }
+.kb-tn-notes { position: absolute; left: 0; top: 0; right: 0; }
+.kb-tn-note { position: absolute; border-radius: 3px; cursor: ns-resize; background: color-mix(in srgb, #9D6BFF 70%, transparent);
+  border: 1px solid rgba(237, 233, 246, .55); box-sizing: border-box; }
+.kb-tn-note:hover { border-color: #fff; }
+.kb-tn-note.oos { background: color-mix(in srgb, #F59E0B 70%, transparent); }
+.kb-tn-note.man { box-shadow: inset 0 -2px 0 #14F195; }
+.kb-tn-note.off { background: transparent; border-style: dashed; opacity: .65; }
+.kb-tn-note.drag { outline: 1px solid #14F195; }
+.kb-tn-ghost { position: absolute; height: 9px; border: 1px dashed rgba(20, 241, 149, .85); border-radius: 3px; pointer-events: none; box-sizing: border-box; }
+.kb-tn-menu { position: fixed; z-index: 9999; display: flex; flex-direction: column; min-width: 170px; padding: 4px;
+  background: var(--elev); border: 1px solid var(--line-hi); border-radius: 6px; box-shadow: 0 8px 28px rgba(0, 0, 0, .45); }
+.kb-tn-menu button { text-align: left; background: none; border: 0; color: var(--tx); padding: 5px 8px; border-radius: 4px; font-size: 12px; cursor: pointer; }
+.kb-tn-menu button:hover { background: rgba(157, 107, 255, .2); }
+.kb-tn-words { display: flex; flex-wrap: wrap; gap: 3px; }
+.kb-tn-w { padding: 1px 4px; border-radius: 4px; font-size: 11.5px; background: rgba(157, 107, 255, .08); border: 1px solid transparent; }
+.kb-tn-w i { font: 9.5px var(--mono); margin-left: 3px; font-style: normal; opacity: .85; }
+.kb-tn-w.late { border-color: rgba(249, 115, 22, .6); } .kb-tn-w.late i { color: #FB923C; }
+.kb-tn-w.early { border-color: rgba(56, 189, 248, .6); } .kb-tn-w.early i { color: #7DD3FC; }
+.kb-tn-w.ok i { color: #14F195; }
+.kb-tm-layer { position: absolute; left: 0; right: 0; top: 2px; height: 14px; z-index: 3; pointer-events: none; }
+.kb-tm-mk { position: absolute; top: 0; min-width: 2px; height: 12px; border-left: 2px solid; padding-left: 2px;
+  font: 9px/12px var(--mono); font-style: normal; white-space: nowrap; }
+.kb-tm-mk.ok { border-color: rgba(20, 241, 149, .7); }
+.kb-tm-mk.late { border-color: #FB923C; color: #FB923C; }
+.kb-tm-mk.early { border-color: #38BDF8; color: #7DD3FC; }
+.kb-tune-badge {
+  position: absolute; right: 22px; top: 1px; z-index: 4; padding: 0 5px; border-radius: 3px; cursor: pointer;
+  background: color-mix(in srgb, #14F195 18%, #110D17); border: 1px solid color-mix(in srgb, #14F195 55%, transparent);
+  color: #86EFAC; font: 700 10.5px/15px "Chakra Petch", system-ui, sans-serif;
+}
+.kb-tune-badge.off { opacity: .5; text-decoration: line-through; }
