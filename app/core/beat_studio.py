@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from app import paths
-from app.core import beat_clean, beat_clips, beat_fx, beat_mixbus, beat_transport, kami_beat
+from app.core import beat_clean, beat_clips, beat_fx, beat_mixbus, beat_transport, beat_tune, kami_beat
 
 log = logging.getLogger(__name__)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -865,6 +865,7 @@ def add_take_to_track(pid: str, track_id: str, audio_path: str, label: str = "",
                 if kinfo.get("key"):
                     proj["key"] = kinfo["key"]
                     proj["key_known"] = True      # B2: Graillon/MAutoPitch gami icin ton biliniyor
+                    beat_tune.sync_scales(proj)   # B4: VST/yerlesik ton adimlarinin gami yeni tona
             save_project(proj)
             return {"ok": True, "project": proj, "take": take, "clip": clip}
     return {"ok": False, "error": "track_not_found"}
@@ -981,11 +982,22 @@ def track_has_fx(tr: dict[str, Any], t0: float = 0.0, t1: float | None = None) -
     return False
 
 
+def track_has_correction(tr: dict[str, Any], t0: float = 0.0, t1: float | None = None) -> bool:
+    """B4: [t0, t1) araligindaki duyulan kliplerde ton/zamanlama duzeltmesi var mi."""
+    for raw in beat_clips.stack_view(list(tr.get("clips") or [])):
+        s, e = beat_clips.clip_bounds(raw)
+        if e <= t0 or (t1 is not None and s >= t1) or raw.get("muted"):
+            continue
+        if beat_tune.clip_active(raw):
+            return True
+    return False
+
+
 def render_track_audio(tr: dict[str, Any], sr: int = 48000, cache: dict[str, Any] | None = None,
                        t0: float = 0.0, t1: float | None = None, preroll: float | None = None,
                        info: dict[str, Any] | None = None):
     """Kanalin TEK render yolu (bounce ve efektli onizleme ayni fonksiyonu kullanir -> ayni duyulur).
-    Sira: klip kaynagi -> klip fx (klibin kendi zinciri) -> klip zarfi (gain + fade) -> klip pan'i (2a) -> klipler toplanir
+    Sira: klip kaynagi -> B4 ton/zamanlama duzeltmesi (beat_tune.process_clip) -> klip fx (klibin kendi zinciri) -> klip zarfi (gain + fade) -> klip pan'i (2a) -> klipler toplanir
     (2a: tail_sec/head_sec'li efektli klipte zarf efektten once, kuyruk klip sonrasina tasar)
     -> kanal fx (+ denoise; 'skip_track_fx' klipler bu adimi atlar) . Ses seviyesi/pan/master cagiranda.
     Pencere [t0, t1): t1 None ise kanalin sonuna kadar. Pencereli render'da efektler pencereden `preroll`
@@ -1020,6 +1032,9 @@ def render_track_audio(tr: dict[str, Any], sr: int = 48000, cache: dict[str, Any
         b = min(int(round(c["src_out"] * sr)), len(src))
         if b <= a:
             continue
+        if beat_tune.clip_active(c):              # B4: ton + zamanlama duzeltme (FX'ten once; tek time_stretch, onbellekli)
+            src = beat_tune.process_clip(c, src[a:b], sr, info)
+            a, b = 0, len(src)
         off = int(round(c["start"] * sr))
         hd = tl = 0
         if beat_fx.active_fx(c.get("fx")):        # 2a: klip fx kuyrugu (tail_sec) / on-kabarma (head_sec)
@@ -1127,7 +1142,7 @@ def preview_key(tr: dict[str, Any], t0: float, t1: float, sr: int = 48000, prero
             continue
         parts.append([_file_sig(beat_clean.source_path(c)), c["src_in"], c["src_out"], c["start"], c["gain_db"], c["fade_in"],
                       c["fade_out"], beat_fx.chain_hash(c.get("fx")), bool(c.get("skip_track_fx")),
-                      c.get("pan", 0.0), c.get("tail_sec", 0.0), c.get("head_sec", 0.0)])
+                      c.get("pan", 0.0), c.get("tail_sec", 0.0), c.get("head_sec", 0.0), beat_tune.sig_part(c)])
     raw_key = json.dumps({"c": parts, "fx": beat_fx.chain_hash(tr.get("fx"), bool(tr.get("denoise"))),
                           "w": [round(t0, 3), round(t1, 3)], "sr": sr, "pre": preroll}, sort_keys=True, default=str)
     return hashlib.sha1(raw_key.encode("utf-8")).hexdigest()[:20]
@@ -1248,6 +1263,8 @@ def _preview_ctx_sig(tr: dict[str, Any], ctx: dict[str, Any], t0: float, t1: flo
 def preview_needs_render(tr: dict[str, Any], ctx: dict[str, Any] | None, t0: float, t1: float) -> bool:
     ctx = ctx or {}
     if track_has_fx(tr, t0 - PREVIEW_PREROLL, t1):
+        return True
+    if track_has_correction(tr, t0 - PREVIEW_PREROLL, t1):     # B4: ton/zamanlama duzeltmesi Python'da islenir
         return True
     if beat_mixbus.active_sends(tr, ctx.get("buses") or []):
         return True

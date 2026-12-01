@@ -110,8 +110,18 @@ FX_SCHEMA: dict[str, dict[str, Any]] = {
         _p("damping", "Sönüm", "%", 0.0, 1.0, 0.5, 0.01),
         _p("wet_level", "Islak", "%", 0.0, 1.0, 0.5, 0.01),
         _p("dry_level", "Kuru", "%", 0.0, 1.0, 1.0, 0.01)]},
+    # B4: yerlesik ton duzeltici (cevrimdisi; YIN perde + nota bolutleme + gam, tek time_stretch cagrisi). Graillon 3
+    # bu PC'de pedalboard'da yuklenmiyor (B2) -> tarz onayarlarinin ton adimi buna duser. Gam fx['scale'] alaninda
+    # ('Am', 'auto' = proje tonu/vokalden); proje tonu degisince beat_tune.sync_scales esitler (scale_auto).
+    # Canli monitorde ATLANIR (cevrimdisi analiz ister).
+    "autotune": {"label": "Otomatik ton", "group": "Pitch", "pb": "time_stretch", "custom": True, "params": [
+        _p("amount", "Güç", "%", 0.0, 100.0, 100.0, 1.0),
+        _p("speed_ms", "Hız", "ms", 0.0, 200.0, 20.0, 1.0),
+        _p("humanize", "İnsanlık", "%", 0.0, 100.0, 30.0, 1.0),
+        _p("formant", "Formant koru", "", 0.0, 1.0, 1.0, 1.0)]},
 }
 CUSTOM_FX = {k for k, v in FX_SCHEMA.items() if v.get("custom")}
+LIVE_SKIP = {"autotune": "otomatik ton (yalnız çevrimdışı: canlı monitörde yok)"}
 
 VST_PARAM_TOP = 24          # cok parametreli eklentide arayuzde ilk gosterilen
 _IMPORTANT = ("mix", "dry", "wet", "gain", "output", "input", "volume", "level", "threshold", "ratio", "attack",
@@ -449,6 +459,9 @@ def build_plugins(pb, fx_list: list[dict[str, Any]] | None) -> tuple[list[Any], 
                 plugins.append(plg)
                 borrowed.append((vp, plg))
                 continue
+            if t in LIVE_SKIP:       # B4: cevrimdisi efekt canli zincire girmez (acik not)
+                skipped.append(LIVE_SKIP[t])
+                continue
             if t == "limiter":       # canli (nedensel) yaklasim: hizli kompresor + tavan kirpici
                 c = clamp_fx(fx)
                 thr = _f(c.get("threshold_db"), -1.0)
@@ -588,6 +601,12 @@ def _limiter_fx(data, sr: int, fx: dict[str, Any], pb=None):
     return np_limiter(data, sr, _f(c.get("threshold_db"), -1.0), _f(c.get("release_ms"), 100.0))
 
 
+def _autotune_fx(data, sr: int, fx: dict[str, Any], pb=None):
+    from app.core import beat_tune
+    c = clamp_fx(fx)
+    return beat_tune.fx_process(data, sr, c, pb)
+
+
 def _reverse_reverb(data, sr: int, fx: dict[str, Any], pb=None):
     import numpy as np
     c = clamp_fx(fx)
@@ -648,13 +667,17 @@ def process(data, sr: int, fx_list: list[dict[str, Any]] | None, denoise: bool =
             runs.append((cu, [fx]))
     for cu, run in runs:
         if cu:
+            ct = str(run[0].get("type") or "").lower()
+            if ct == "autotune" and (pb is None or not hasattr(pb, "time_stretch")):
+                info["skipped"].append("otomatik ton (pedalboard time_stretch yok)")
+                continue
             try:
-                fn = _limiter_fx if str(run[0].get("type") or "").lower() == "limiter" else _reverse_reverb
+                fn = {"limiter": _limiter_fx, "autotune": _autotune_fx}.get(ct, _reverse_reverb)
                 out = fn(out, sr, run[0], pb)
                 info["applied"] += 1
             except Exception:
                 log.debug("ozel efekt atlandi", exc_info=True)
-                info["skipped"].append(str(run[0].get("type") or "?"))
+                info["skipped"].append(ct or "?")
         elif pb is not None:
             if any(str(f.get("type") or "").lower() == "vst3" for f in run):
                 out = vst_run(_process_pb, pb, out, sr, run, info)

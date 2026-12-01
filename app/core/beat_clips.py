@@ -108,6 +108,15 @@ def normalize(clip: dict[str, Any]) -> dict[str, Any]:
             c["comp"] = cp
         else:
             c.pop("comp", None)
+    if "tune" in c or "warp" in c:     # B4: ton / zamanlama duzeltme (alan yoksa eklenmez)
+        from app.core import beat_tune, beat_warp
+        for k, fn in (("tune", beat_tune.normalize_tune), ("warp", beat_warp.normalize)):
+            if k in c:
+                v = fn(c.get(k))
+                if v is None:
+                    c.pop(k, None)
+                else:
+                    c[k] = v
     return _clamp_fades(c)
 
 

@@ -2109,6 +2109,8 @@ def kb_sections_analyze(apply: bool = True, wait: float = JOB_WAIT, pid: str = "
                 if r.get("key"):
                     pr["key"] = r["key"]
                     pr["key_known"] = True            # B2: Graillon gami icin ton biliniyor
+                    from app.core import beat_tune
+                    beat_tune.sync_scales(pr)         # B4: ton adimlarinin gami yeni tona
                 pr["sections"] = secs
             mutate(pid_, f"Claude: analiz — {len(secs)} bölüm", fn)
         return {"ok": True, "applied": bool(apply), "bpm": r.get("bpm"), "key": r.get("key"), "camelot": r.get("camelot"),

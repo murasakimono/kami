@@ -97,12 +97,13 @@ def test_resolve_with_and_without_vst(st):
     tune = next(f for f in with_v["fx"] if f.get("name") == "Graillon 3")
     assert tune["bypass"] is True                                  # ton duzeltme kapali eklenir
     assert (with_v["vst_installed"], with_v["vst_total"]) == (8, 9) and not any("bulunamayan" in n for n in with_v["notes"])
-    # hicbir eklenti yok -> tamamen yerlesik; ton duzeltmenin yerlesik karsiligi yok -> atlanir
+    # hicbir eklenti yok -> tamamen yerlesik; B4: ton duzeltme artik yerlesik 'Otomatik ton'a duser (kapali eklenir)
     none = st.resolve("hard", [], 50, True, 140, lookup)
     assert all(f["type"] != "vst3" for f in none["fx"])
-    assert [f["type"] for f in none["fx"]] == ["highpass", "deesser", "compressor", "highshelf", "distortion", "compressor",
-                                               "reverb", "limiter"]
-    assert none["vst_installed"] == 0 and any(s["engine"] == "skip" and s["role"] == "tune" for s in none["steps"])
+    assert [f["type"] for f in none["fx"]] == ["autotune", "highpass", "deesser", "compressor", "highshelf", "distortion",
+                                               "compressor", "reverb", "limiter"]
+    assert none["fx"][0]["bypass"] is True
+    assert none["vst_installed"] == 0 and any(s["engine"] == "builtin" and s["role"] == "tune" for s in none["steps"])
     # eklenti kurulu ama "kurulu eklentileri kullan" kapali -> yerlesik
     off = st.resolve("hard", PLUGINS, 50, False, 140, lookup)
     assert [f["type"] for f in off["fx"]] == [f["type"] for f in none["fx"]]

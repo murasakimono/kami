@@ -151,7 +151,10 @@ def _b_tune(a, ctx, f):
                      "wet_db": 0.0, "dry_db": beat_vstmap.NEG_INF, "pitch_st": 0.0, "scale": key},
         "mautopitch": {"correction": corr, "speed": max(0.0, min(100.0, 100.0 - smooth * 2.0)), "scale": key},
     }
-    return {"fallback": [], "logic": logic, "note": note}
+    # B4: Graillon/MAutoPitch yoksa ya da yuklenemiyorsa yerlesik 'Otomatik ton' (cevrimdisi; once 'atlandi'ydi)
+    from app.core import beat_tune
+    fb = beat_tune.style_fx(corr, smooth, key)
+    return {"fallback": [fb], "logic": logic, "note": note}
 
 
 def _b_eq_clean(a, ctx, f):
@@ -313,6 +316,7 @@ BUILDERS: dict[str, Callable[[dict[str, Any], dict[str, Any], float], dict[str, 
 def tune(on: bool = False, correction: float = 60.0, smooth: float = 12.0):
     return _st("tune", "Ton düzeltme", None, ("graillon", "mautopitch"), bypass=not on, kind="tune",
                args={"correction": correction, "smooth": smooth},
+               fb_note="yerleşik Otomatik ton (çevrimdışı; canlı monitörde duyulmaz)",
                note="" if on else "kapalı eklendi: LED ile aç (gam projenin tonundan)")
 def eq_clean(hp, mud=None, lp=None, prefer=("nova", "mequalizer")):
     lab = f"Temizlik EQ: HPF {int(hp)} Hz" + (f" · {int(mud[0])} Hz {mud[1]:+g} dB" if mud else "")

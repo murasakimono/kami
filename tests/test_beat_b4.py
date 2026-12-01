@@ -173,3 +173,300 @@ def test_analyze_file_cache(tmp_path, monkeypatch):
     assert b["cached"] and [n["id"] for n in b["notes"]] == [n["id"] for n in a["notes"]]
     clip = {"src_in": 0.5, "src_out": 2.0}
     assert len(P.clip_notes(clip, b)) == 2
+
+
+# ================================================================ 3. ton duzeltme egrisi
+def _curve_case(tune, midi_dev=None, cents=35.0):
+    """Tek nota (A3 + cents), 5 ms cerceveler; dev: nota ici sapma (vibrato) dizisi."""
+    from app.core import beat_tune as T
+    t = np.arange(0, 1.0, 0.005)
+    m = np.full(len(t), 57.0 + cents / 100.0)
+    if midi_dev is not None:
+        m = m + midi_dev(t)
+    m[t < 0.1] = 0.0
+    m[t > 0.9] = 0.0
+    notes = [{"id": "n1", "t0": 0.1, "t1": 0.9, "midi": 57.0 + cents / 100.0, "voiced_ratio": 1.0}]
+    full = dict(T.DEFAULTS, **tune)
+    return t, m, T.correction_frames(t, m, notes, full, [0, 2, 4, 5, 7, 9, 11])
+
+
+def test_curve_amount_zero_untouched():
+    t, m, s = _curve_case({"amount": 0.0})
+    assert np.all(s == 0.0)
+
+
+def test_curve_speed_zero_is_step_and_speed_ramps():
+    t, m, s = _curve_case({"amount": 100.0, "speed_ms": 0.0, "humanize": 0.0})
+    inside = (t >= 0.1) & (t < 0.9)
+    assert np.allclose(s[inside], -0.35, atol=1e-9) and np.all(s[~inside] == 0.0)
+    t, m, s2 = _curve_case({"amount": 100.0, "speed_ms": 60.0, "humanize": 0.0})
+    i0 = int(np.searchsorted(t, 0.1))
+    assert abs(s2[i0]) < 0.02 and abs(s2[i0 + 2]) < abs(s2[i0 + 20]) and abs(s2[i0 + 120] + 0.35) < 0.01
+    t, m, s3 = _curve_case({"amount": 50.0, "speed_ms": 0.0, "humanize": 0.0})
+    assert np.allclose(s3[inside], -0.175, atol=1e-9)
+
+
+def test_curve_humanize_keeps_vibrato():
+    vib = lambda t: 0.4 * np.sin(2 * np.pi * 5.5 * t)
+    t, m, flat = _curve_case({"amount": 100.0, "speed_ms": 0.0, "humanize": 0.0}, vib)
+    t, m, keep = _curve_case({"amount": 100.0, "speed_ms": 0.0, "humanize": 100.0}, vib)
+    inside = (t >= 0.1) & (t < 0.9)
+    out_flat, out_keep = (m + flat)[inside], (m + keep)[inside]
+    assert np.std(out_flat) < 1e-6 and abs(np.mean(out_flat) - 57.0) < 1e-6        # robot: duz hedef
+    assert abs(np.std(out_keep) - np.std(m[inside])) < 1e-6                           # vibrato birebir korunur
+    assert abs(np.mean(out_keep) - 57.0) < 0.05
+
+
+def test_curve_manual_target_and_off():
+    t, m, s = _curve_case({"amount": 30.0, "speed_ms": 0.0, "humanize": 0.0, "notes": {"n1": {"target": 59}}})
+    inside = (t >= 0.1) & (t < 0.9)
+    assert np.allclose((m + s)[inside], 59.0)                                        # elle hedef: tam guc
+    t, m, s = _curve_case({"amount": 100.0, "notes": {"n1": {"target": None}}})
+    assert np.all(s == 0.0)                                                          # kapali nota dokunulmaz
+    t, m, s = _curve_case({"amount": 100.0, "speed_ms": 0.0, "humanize": 0.0, "notes": {"n1": {"shift": 2}}})
+    assert np.allclose((m + s)[inside], 59.0)                                        # gama oturt + 2 yarim ton
+
+
+def test_tune_normalize_and_presets():
+    from app.core import beat_clips as BC
+    from app.core import beat_tune as T
+    assert T.normalize_tune(None) is None
+    t = T.normalize_tune({"amount": 500, "speed_ms": -3, "scale": "La minör", "notes": {"a": {"off": True}, "b": {"target": 61.6},
+                                                                                         "c": {"shift": 0.2}, "d": "x"}})
+    assert t["amount"] == 100.0 and t["speed_ms"] == 0.0 and t["formant"] is True and t["scale"] == "La minör"
+    assert t["notes"] == {"a": {"target": None}, "b": {"target": 62}}
+    assert T.normalize_tune({"scale": ["A", "C", "E"]})["scale"] == [0, 4, 9]
+    assert T.normalize_tune({"scale": "kromatik"})["scale"] == "chromatic"
+    s = T.tune_settings({"preset": "Robot/Hyperpop"})
+    assert (s["amount"], s["speed_ms"], s["humanize"]) == (100.0, 0.0, 0.0)
+    assert (T.tune_settings({"preset": "doğal"})["amount"], T.tune_settings({"preset": "sıkı"})["speed_ms"]) == (60.0, 20.0)
+    with pytest.raises(T.OpError):
+        T.tune_settings({"preset": "yok"})
+    # klip normalize: alan yoksa eklenmez, varsa sikistirilir
+    c = BC.normalize({"id": "c", "path": "x", "src_in": 0, "src_out": 1})
+    assert "tune" not in c and "warp" not in c
+    c = BC.normalize({"id": "c", "path": "x", "src_in": 0, "src_out": 1, "tune": {"amount": 101}, "warp": "bozuk"})
+    assert c["tune"]["amount"] == 100.0 and "warp" not in c
+
+
+# ================================================================ 4. render (time_stretch MOCK)
+class FakePB:
+    """pedalboard yerine: yalniz time_stretch. Dizileri kaydeder, uzunlugu bilerek degistirir (cikis sabitlenmeli)."""
+
+    def __init__(self, delta=-37):
+        self.calls = []
+        self.delta = delta
+
+    def time_stretch(self, input_audio, samplerate, stretch_factor=1.0, pitch_shift_in_semitones=0.0, high_quality=True,
+                     transient_mode="crisp", transient_detector="compound", retain_phase_continuity=True,
+                     use_long_fft_window=None, use_time_domain_smoothing=False, preserve_formants=True):
+        x = np.asarray(input_audio, dtype="float32")
+        n = x.shape[-1]
+        self.calls.append({"n": n, "shape": x.shape, "stretch": stretch_factor, "pitch": pitch_shift_in_semitones,
+                           "formants": preserve_formants, "hq": high_quality, "sr": samplerate})
+        y = x * 0.5
+        if self.delta < 0:
+            y = y[..., : n + self.delta]
+        else:
+            y = np.concatenate([y, np.zeros(x.shape[:-1] + (self.delta,), dtype="float32")], -1)
+        return y
+
+
+@pytest.fixture()
+def B(tmp_path, monkeypatch):
+    from app.core import beat_fx, beat_mcp_server, beat_pitch, beat_studio, beat_style, beat_tune, beat_words
+    monkeypatch.setattr(beat_studio, "projects_dir", lambda: (tmp_path / "proj").mkdir(exist_ok=True) or tmp_path / "proj")
+    monkeypatch.setattr(beat_studio, "recordings_dir", lambda: (tmp_path / "rec").mkdir(exist_ok=True) or tmp_path / "rec")
+    monkeypatch.setattr(beat_studio, "_GLOBAL_LATENCY_GETTER", None)
+    monkeypatch.setattr(beat_studio, "scan_vst3", lambda: {"ok": True, "plugins": []})
+    monkeypatch.setattr(beat_style, "settings_dir", lambda: (tmp_path / "set").mkdir(exist_ok=True) or tmp_path / "set")
+    monkeypatch.setattr(beat_pitch, "pitch_dir", lambda: (tmp_path / "pitch").mkdir(exist_ok=True) or tmp_path / "pitch")
+    monkeypatch.setattr(beat_words, "words_dir", lambda: (tmp_path / "words").mkdir(exist_ok=True) or tmp_path / "words")
+    monkeypatch.setattr(beat_words, "settings", lambda: {"whisper_model": "test-model"})
+    monkeypatch.setattr(beat_words, "whisper_available", lambda: False)
+    beat_words._ALIGN_CACHE.clear()
+    beat_pitch._MEM.clear()
+    beat_tune._MEM.clear()
+    from app.core.settings import Settings
+    monkeypatch.setattr(beat_mcp_server, "_settings", lambda: Settings(tmp_path / "settings.json"))
+    if hasattr(beat_mcp_server._plugins, "_c"):
+        monkeypatch.delattr(beat_mcp_server._plugins, "_c")
+    fake = FakePB()
+    monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", fake)
+    yield fake
+    monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", None)
+
+
+def _wav(path, x, sr=SR):
+    from app.core import beat_studio
+    x = np.asarray(x, dtype="float32")
+    if x.ndim == 1:
+        x = np.stack([x, x], axis=1)
+    beat_studio._write_wav_np(str(path), x, sr)
+    return str(path)
+
+
+def _tune_track(tmp_path, tune=None, warp=None, start=1.0):
+    p = _wav(tmp_path / "mel.wav", _melody([57, 59, 60, 62, 64], sr=SR, cents=35.0))
+    c = {"id": "c1", "take_id": "t1", "path": p, "src_in": 0.0, "src_out": 2.4, "start": start, "src_len": 2.4}
+    if tune is not None:
+        c["tune"] = tune
+    if warp is not None:
+        c["warp"] = warp
+    return {"id": "vocal1", "role": "vocal", "clips": [c], "fx": []}
+
+
+def test_render_tune_single_call_arrays_and_cache(tmp_path, B):
+    from app.core import beat_studio, beat_tune
+    tr = _tune_track(tmp_path, {"amount": 100, "speed_ms": 0, "humanize": 0, "scale": "Am", "formant": False})
+    info = {}
+    out = beat_studio.render_track_audio(tr, SR, info=info)
+    assert len(B.calls) == 1                                         # tek time_stretch cagrisi
+    call = B.calls[0]
+    n = int(round(2.4 * SR))
+    assert call["n"] == n and call["shape"] == (2, n) and call["hq"] is True and call["formants"] is False
+    assert isinstance(call["pitch"], np.ndarray) and len(call["pitch"]) == n and call["pitch"].dtype == np.float64
+    assert call["stretch"] == 1.0                                    # warp yok: sabit
+    p = call["pitch"]
+    mid = p[int(0.25 * SR):int(0.35 * SR)]                           # 1. notanin ortasi (A3 +35 cent)
+    assert abs(np.median(mid) + 0.35) < 0.06
+    assert np.all(p[: int(0.05 * SR)] == 0.0)                        # sessizlik: 0
+    assert len(out) == int(round(3.4 * SR)) and not info["skipped"]
+    # cikis giris uzunluguna sabitlendi (mock 37 ornek kisaltti) ve islenmis ses (x0.5) kullanildi
+    raw = beat_studio._read_audio_np(tr["clips"][0]["path"], SR)[0]
+    seg = out[int(1.0 * SR): int(1.0 * SR) + n]
+    assert np.allclose(seg[: n - 37], raw[: n - 37] * 0.5, atol=1e-4) and np.all(seg[n - 37:] == 0)
+    # ikinci render: onbellek (yeni cagri yok); bellek temizlense de diskten
+    beat_studio.render_track_audio(tr, SR)
+    beat_tune._MEM.clear()
+    out2 = beat_studio.render_track_audio(tr, SR)
+    assert len(B.calls) == 1 and np.allclose(out2, out, atol=1e-6)
+    assert len(list((tmp_path / "rec" / "_tune").glob("*.wav"))) == 1
+    # ayar degisti -> imza degisti -> yeni cagri
+    tr["clips"][0]["tune"]["amount"] = 50
+    beat_studio.render_track_audio(tr, SR)
+    assert len(B.calls) == 2
+    a, b = beat_studio.preview_key(tr, 0, 3), beat_studio.preview_key(dict(tr, clips=[dict(tr["clips"][0], tune=None)]), 0, 3)
+    assert a != b and beat_studio.preview_needs_render(tr, {}, 0, 3)
+
+
+def test_preview_equals_bounce_and_skip_reason(tmp_path, B, monkeypatch):
+    from app.core import beat_fx, beat_studio, beat_tune
+    tr = _tune_track(tmp_path, {"amount": 90, "speed_ms": 20, "humanize": 30, "scale": "Am"})
+    full = beat_studio.render_track_audio(tr, SR)
+    win = beat_studio.render_track_audio(tr, SR, t0=1.5, t1=2.5)
+    assert np.allclose(full[int(1.5 * SR):int(2.5 * SR)], win, atol=1e-6)
+    # pedalboard yok: duzeltme atlanir, iki yolda da ayni acik neden + ham ses
+    monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", False)
+    beat_tune._MEM.clear()
+    i1, i2 = {}, {}
+    f2 = beat_studio.render_track_audio(tr, SR, info=i1)
+    w2 = beat_studio.render_track_audio(tr, SR, t0=1.5, t1=2.5, info=i2)
+    assert beat_tune.SKIP_NO_PB in i1["skipped"] and i1["skipped"] == i2["skipped"]
+    raw = beat_studio._read_audio_np(tr["clips"][0]["path"], SR)[0]
+    assert np.allclose(f2[SR:SR + len(raw)], raw, atol=1e-6) and np.allclose(f2[int(1.5 * SR):int(2.5 * SR)], w2, atol=1e-6)
+
+
+def test_tune_off_and_old_project_no_call(tmp_path, B):
+    from app.core import beat_studio
+    tr = _tune_track(tmp_path, {"on": False, "amount": 100})
+    beat_studio.render_track_audio(tr, SR)
+    tr2 = _tune_track(tmp_path)
+    old = beat_studio.render_track_audio(tr2, SR)
+    assert B.calls == [] and not beat_studio.preview_needs_render(tr2, {}, 0, 3)
+    assert len(old) == int(round(3.4 * SR))
+
+
+def test_comp_virtual_clip_carries_member_tune(tmp_path, B):
+    from app.core import beat_clips as BC
+    from app.core import beat_studio
+    tr = _tune_track(tmp_path, {"amount": 100, "speed_ms": 0, "humanize": 0, "scale": "Am"})
+    c1 = dict(tr["clips"][0], stack_id="s1", stack_active=True)
+    c2 = dict(c1, id="c2", stack_active=False, tune=None)
+    c2.pop("tune")
+    c1["comp"] = [{"s0": 1.0, "s1": 1.6, "clip": "c2", "take": ""}]
+    tr["clips"] = [c2, c1]
+    v = BC.stack_view(tr["clips"])
+    assert len(v) == 3 and "tune" in v[0] and "tune" not in v[1] and "tune" in v[2]
+    beat_studio.render_track_audio(tr, SR)
+    assert len(B.calls) == 2 and all(isinstance(c["pitch"], np.ndarray) for c in B.calls)
+
+
+# ================================================================ 5. yerlesik otomatik ton (kanal) + tarz dususu + gam esitleme
+def test_autotune_fx_process_and_skip(B, monkeypatch):
+    from app.core import beat_fx
+    x = _melody([57, 60, 64], sr=SR, cents=35.0).astype("float32")
+    data = np.stack([x, x], 1)
+    fx = {"type": "autotune", "amount": 100, "speed_ms": 0, "humanize": 0, "formant": 1, "scale": "Am"}
+    out, info = beat_fx.process(data, SR, [fx])
+    assert len(B.calls) == 1 and len(out) == len(data) and info["applied"] == 1
+    p = B.calls[0]["pitch"]
+    assert len(p) == len(data) and abs(np.median(p[int(0.2 * SR):int(0.4 * SR)]) + 0.35) < 0.06
+    assert B.calls[0]["formants"] is True
+    monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", False)
+    out2, info2 = beat_fx.process(data, SR, [fx])
+    assert np.allclose(out2, data) and any("otomatik ton" in s for s in info2["skipped"])
+    # canli monitor zinciri: cevrimdisi efekt atlanir + acik not
+    plugins, borrowed, skipped = beat_fx.build_plugins(B, [fx])
+    assert plugins == [] and skipped and "çevrimdışı" in skipped[0]
+    assert "autotune" in beat_fx.schema_public() and beat_fx.FX_SCHEMA["autotune"]["custom"]
+
+
+def test_style_tune_falls_back_to_builtin(monkeypatch, tmp_path):
+    from app.core import beat_fx, beat_style
+    monkeypatch.setattr(beat_style, "settings_dir", lambda: (tmp_path / "set").mkdir(exist_ok=True) or tmp_path / "set")
+    plugins = [{"name": "Graillon 3", "path": "/vst/Graillon 3.vst3"}, {"name": "MAutoPitch", "path": "/vst/MAutoPitch.vst3"}]
+    monkeypatch.setattr(beat_fx, "is_unloadable", lambda p: "main thread" if "Graillon" in str(p) or "MAuto" in str(p) else "")
+    r = beat_style.resolve("hyperpop", plugins, 50, True, 140, lambda p: [], key="Am")
+    tune = r["fx"][0]
+    assert tune["type"] == "autotune" and not tune.get("bypass")
+    assert (tune["amount"], tune["speed_ms"], tune["humanize"], tune["scale"]) == (100.0, 0.0, 0.0, "Am")
+    st = next(s for s in r["steps"] if s["role"] == "tune")
+    assert st["engine"] == "builtin" and "Otomatik ton" in st["note"]
+    r2 = beat_style.resolve("temiz_trap", [], 50, True, 140, lambda p: [])
+    assert r2["fx"][0]["type"] == "autotune" and r2["fx"][0]["bypass"] is True
+
+
+def test_sync_scales_vst_builtin_and_custom_flag():
+    from app.core import beat_tune, beat_vstmap
+    g = {"type": "vst3", "path": "/vst/Graillon 3.vst3", "name": "Graillon 3", "vst_key": "graillon", "style_role": "tune",
+         "values": beat_vstmap._graillon_scale({"scale": "Am"}, {}, "")}
+    m = {"type": "vst3", "path": "/vst/MAutoPitch.vst3", "name": "MAutoPitch", "vst_key": "mautopitch", "style_role": "tune",
+         "values": {}}
+    at = {"type": "autotune", "amount": 100, "scale": "Am", "scale_auto": True}
+    at_manual = {"type": "autotune", "amount": 100, "scale": "Dm", "scale_auto": False}
+    g_custom = dict(g, values=dict(g["values"]))
+    proj = {"key": "Em", "key_known": True, "tracks": [
+        {"id": "v1", "fx": [g, m, at, at_manual], "clips": [{"id": "c", "tune": {"scale": "auto", "auto_key": "Am"}},
+                                                           {"id": "d", "tune": {"scale": "Dm"}}]},
+        {"id": "v2", "preset": "custom", "preset_base": "clean_rap", "fx": [g_custom], "clips": []}]}
+    r = beat_tune.sync_scales(proj)
+    want = set(beat_vstmap.scale_notes("Em"))
+    assert {k[6:] for k, v in g["values"].items() if k.startswith("allow_") and v} == want
+    assert {k for k, v in m["values"].items() if v is True} == want and g["scale_key"] == "Em"
+    assert at["scale"] == "Em" and at_manual["scale"] == "Dm"
+    assert proj["tracks"][0]["clips"][0]["tune"]["auto_key"] == "Em" and "auto_key" not in proj["tracks"][0]["clips"][1]["tune"]
+    assert g_custom["values"]["allow_a"] is True and not g_custom["values"].get("allow_f_sharp")    # Ozel zincir ezilmedi
+    assert any(f["track"] == "v2" and "Özel" in f["reason"] for f in r["flagged"])
+    assert any("elle seçilmiş" in f["reason"] for f in r["flagged"])
+    # kullanici Graillon gamini elle degistirdi -> sonraki esitleme ezmez, isaretler; force ile ezer
+    g["values"]["allow_c_sharp"] = True
+    proj["key"] = "Am"
+    r2 = beat_tune.sync_scales(proj)
+    assert any("elle ayarlanmış" in f["reason"] for f in r2["flagged"]) and g["scale_key"] == "Em"
+    beat_tune.sync_scales(proj, force=True)
+    assert g["scale_key"] == "Am" and at_manual["scale"] == "Am"
+
+
+def test_add_beat_updates_vst_scale(tmp_path, B, monkeypatch):
+    from app.core import beat_studio, kami_beat
+    pr = beat_studio.create_project("B4")["project"]
+    v = next(t for t in pr["tracks"] if t["id"] == "vocal1")
+    v["fx"] = [{"type": "autotune", "amount": 100, "scale": "auto", "scale_auto": True}]
+    beat_studio.save_project(pr)
+    p = _wav(tmp_path / "beat.wav", np.zeros(SR))
+    monkeypatch.setattr(kami_beat, "analyze_bpm", lambda path: 140.0)
+    monkeypatch.setattr(kami_beat, "detect_key", lambda path: {"key": "F#m"})
+    r = beat_studio.add_take_to_track(pr["id"], "beat", p)
+    v2 = next(t for t in r["project"]["tracks"] if t["id"] == "vocal1")
+    assert r["project"]["key"] == "F#m" and v2["fx"][0]["scale"] == "F#m"
