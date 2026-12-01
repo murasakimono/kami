@@ -922,9 +922,9 @@ def list_presets(plugins: list[dict[str, Any]] | None = None) -> dict[str, Any]:
 # ---------------- seviye esleme (01.12) ----------------
 # Windows dogrulamasi: onayar zinciri vokalin seviyesini -15..+7 LU oynatiyordu (VST kompresorleri makeup'siz,
 # yerlesik Distortion surusu kazanc ekler). Vokal-beat dengesi bozulur, A/B'de yuksek olan "daha iyi" duyulur.
-# Zincir kanalin kesitinde (en enerjik 10 sn) bir kez islenir, LUFS farki kadar SABIT kazanc sinirlayicidan once
+# Zincir kanalin kesitinde (en enerjik 6 sn) bir kez islenir, LUFS farki kadar SABIT kazanc sinirlayicidan once
 # eklenir: onizleme == bounce bozulmaz. Kesit ya da pedalboard yoksa dokunulmaz.
-LEVEL_MATCH_S = 10.0
+LEVEL_MATCH_S = 6.0           # LUFS icin yeterli; VST zinciri gercek zamanin ~7-11 kati hizli -> ~0.6-0.9 sn
 LEVEL_MATCH_MAX_DB = 18.0
 _LM_CACHE: dict[tuple, float | None] = {}
 
