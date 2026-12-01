@@ -991,7 +991,20 @@ def test_reset_silence_falls_back_and_drains(monkeypatch, tmp_path):
     x[SR // 2] = 0.8
     outs = [beat_fx.process(x, SR, [{"type": "vst3", "path": str(vp)}])[0] for _ in range(4)]
     assert all(float(np.max(np.abs(o))) == pytest.approx(0.8, abs=1e-6) for o in outs)
-    assert str(vp) in beat_fx.NORESET
+    assert str(vp) not in beat_fx.NORESET            # donusumlu sifirlama: ikinci reset=True denemesi yetti
+    beat_fx.POOL.clear()
+
+    class Dead(Dly):                                 # sifirlama hep sessiz: sifirlamasiz yol + bosaltma
+        def __call__(self, x, sr, reset=True):
+            if reset:
+                return np.zeros_like(x)
+            return Dly.__call__(self, x, sr, reset=False)
+    vp2 = tmp_path / "Dead.vst3"
+    vp2.write_bytes(b"x")
+    FakePb.load_plugin = staticmethod(lambda path: Dead())
+    outs = [beat_fx.process(x, SR, [{"type": "vst3", "path": str(vp2)}])[0] for _ in range(3)]
+    assert all(float(np.max(np.abs(o))) == pytest.approx(0.8, abs=1e-6) for o in outs)
+    assert str(vp2) in beat_fx.NORESET
     assert all(float(np.max(np.abs(o[:200]))) < 1e-4 for o in outs)    # bosaltma: hayalet kuyruk yok
     beat_fx.POOL.clear()
 

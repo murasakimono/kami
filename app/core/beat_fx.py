@@ -799,9 +799,13 @@ def _run_chain_each(plugins: list[Any], paths: dict[int, str], x2, sr: int):
             # pedalboard'da da: 0.9 / 0 / 0.9 / 0). Sesli girise tam sessiz cikti -> sifirlamasiz yolla tekrar ve
             # eklentiyi bir daha sifirlama (NORESET). Gercekten sessiz cikmasi gereken durumda da sonuc ayni (sessiz).
             if path and float(np.max(np.abs(y))) == 0.0 and float(np.max(np.abs(x_in))) > 1e-4:
-                NORESET.add(path)
-                log.info("VST sifirlaninca sessiz kaldi, sifirlamasiz yol: %s", path)
-                y = _noreset_call(plg, x_in, sr)
+                # Once bir kez daha reset=True: MDelay'de sifirlama donusumlu calisiyor, ikinci deneme temiz ve gercek
+                # sifirlanmis sonuc verir (sifirlamasiz yolda MDelay gecikme degisiminde yankiyi yanlis yere koyuyordu).
+                y = np.asarray(plg(np.ascontiguousarray(x_in), sr, reset=True), dtype="float32")
+                if float(np.max(np.abs(y))) == 0.0:
+                    NORESET.add(path)
+                    log.info("VST sifirlaninca sessiz kaldi, sifirlamasiz yol: %s", path)
+                    y = _noreset_call(plg, x_in, sr)
         except RuntimeError as exc:
             if not (path and _is_main_thread_reload(exc)):
                 raise
