@@ -509,6 +509,11 @@ def apply_fx_chain(in_path: str, out_path: str, fx_list: list[dict[str, Any]], u
         return {"ok": False, "error": str(exc)[:160]}
 
 
+MASTER_DEFAULT = {"preset": "genel", "target_lufs": -14.0, "ceiling_db": -1.0, "mode": "platform", "ref_path": "",
+                  "ref_start": 0.0, "amount": 100.0, "tone": "notr", "glue": 0.0, "width": 50.0, "level": "platform",
+                  "bypass": False}
+
+
 def _default_project(name: str = "Yeni Parça") -> dict[str, Any]:
     pid = uuid.uuid4().hex[:10]
     return {
@@ -527,6 +532,7 @@ def _default_project(name: str = "Yeni Parça") -> dict[str, Any]:
         "lyric_times": {"bars_per_line": 1, "anchors": []},  # 1c: teleprompter; anchors=[{line, t, text}]
         "buses": beat_mixbus.default_buses(None, 120.0),    # 2b: send/bus (api eklenti taramasiyla yeniler)
         "buses_auto": True,
+        "master": dict(MASTER_DEFAULT),                     # B5a: beat_master.normalize ile ayni varsayilan
         "tracks": [
             {
                 "id": "beat",
@@ -761,6 +767,11 @@ def migrate_project(proj: dict[str, Any]) -> bool:
     if not isinstance(proj.get("buses"), list):          # 2b: varsayilan Reverb/Delay bus'lari (yerlesik)
         proj["buses"] = beat_mixbus.default_buses(None, float(proj.get("bpm") or 120.0))
         proj["buses_auto"] = True                         # arayuz eklenti taramasiyla (Supermassive/MDelay) yeniler
+        changed = True
+    from app.core import beat_master                      # B5a: master ayari (yoksa varsayilan = eski -14 / -1)
+    mst = beat_master.normalize(proj.get("master"))
+    if proj.get("master") != mst:
+        proj["master"] = mst
         changed = True
     return changed
 
@@ -1595,11 +1606,15 @@ def render_stems(proj: dict[str, Any], sr: int = 48000, fx_info: dict[str, Any] 
 
 
 def mix_stems(proj: dict[str, Any], rendered_tracks: list, max_len: int, sr: int = 48000,
-              fx_info: dict[str, Any] | None = None):
-    """render_stems ciktisini surgu/pan/otomasyon + post-fader send -> bus ile toplar (master, normalizasyonsuz)."""
+              fx_info: dict[str, Any] | None = None, parts: dict[str, Any] | None = None):
+    """render_stems ciktisini surgu/pan/otomasyon + post-fader send -> bus ile toplar (master, normalizasyonsuz).
+    B5a: parts verilirse her kanalin post-fader katkisi parts[track_id] ve her bus donusu parts['bus:<id>'] olarak
+    (miksle ayni uzunlukta) doldurulur: stem ciktisi; toplamlari miksin kendisidir.
+    B5a: bir bus solo'daysa kuru kanallar miksten cikar (yalniz solo bus'larin donusu duyulur)."""
     import numpy as np
     fx_info = {} if fx_info is None else fx_info
     buses = proj.get("buses") if isinstance(proj.get("buses"), list) else []
+    bus_solo = beat_mixbus.bus_solo_active(buses)
     sends_any = any(beat_mixbus.active_sends(meta["tr"], buses) for _, meta in rendered_tracks)
     total_len = max_len + (int(beat_mixbus.BUS_TAIL * sr) if sends_any else 0)
     mix = np.zeros((total_len, 2), dtype="float32")
@@ -1609,18 +1624,38 @@ def mix_stems(proj: dict[str, Any], rendered_tracks: list, max_len: int, sr: int
         off = meta["offset"]
         end = off + len(data)
         # 2b: surgu + pan (+ ses/pan otomasyonu, ornek duzeyinde zarf); otomasyonsuz kanal eskisiyle birebir
-        mix[off:end] += beat_mixbus.apply_fader(data, tr, sr, off)
+        if not bus_solo:
+            dry = beat_mixbus.apply_fader(data, tr, sr, off)
+            mix[off:end] += dry
+            if parts is not None:
+                tid = str(tr.get("id"))
+                p = parts.get(tid)
+                if p is None:
+                    p = parts[tid] = np.zeros((total_len, 2), dtype="float32")
+                p[off:end] += dry
         for bid, g in beat_mixbus.active_sends(tr, buses).items():     # post-fader send'ler bus'a toplanir
             a = acc.get(bid)
             if a is None:
                 a = acc[bid] = np.zeros((total_len, 2), dtype="float32")
             a[off:end] += beat_mixbus.apply_send(beat_mixbus.post_fader(data, tr, sr, off), tr, bid, g, sr, off)
     if acc:
-        bus_out = beat_mixbus.render_buses(acc, buses, sr, float(proj.get("bpm") or 120.0), fx_info)
+        per_bus: dict[str, Any] | None = {} if parts is not None else None
+        if per_bus is None:
+            bus_out = beat_mixbus.render_buses(acc, buses, sr, float(proj.get("bpm") or 120.0), fx_info)
+        else:
+            bus_out = beat_mixbus.render_buses(acc, buses, sr, float(proj.get("bpm") or 120.0), fx_info, per_bus=per_bus)
         if bus_out is not None:
             mix[:len(bus_out)] += bus_out[:len(mix)]
+        if parts is not None:
+            for bid, y in (per_bus or {}).items():
+                p = np.zeros((total_len, 2), dtype="float32")
+                p[:min(len(y), total_len)] = y[:total_len]
+                parts[f"bus:{bid}"] = p
         nz = np.flatnonzero(np.max(np.abs(mix[max_len:]), axis=1) > 1e-5) if len(mix) > max_len else []
         mix = mix[:max_len + (int(nz[-1]) + 1 if len(nz) else 0)]      # sessiz kuyruk kirpilir
+        if parts is not None:
+            for k in list(parts):
+                parts[k] = parts[k][:len(mix)]
     return mix
 
 
@@ -1658,11 +1693,23 @@ def master_to_target(mix, sr: int, target_lufs: float = -14.0, ceiling_db: float
       3) son guvenlik: gercek tepe hala tavanin ustundeyse duz kazancla tavana indir (LUFS hedefin biraz altinda
          kalabilir; bu durumda dogru davranis budur).
     Saf numpy: pedalboard gerekmez."""
+    return master_to_target_ex(mix, sr, target_lufs, ceiling_db)[0]
+
+
+def master_to_target_ex(mix, sr: int, target_lufs: float = -14.0, ceiling_db: float = TP_CEILING_DB,
+                        solve: bool = False):
+    """master_to_target + uygulanan toplam dogrusal kazanc (B5a: alternatif surumler -enstrumantal, akapella,
+    canli- tam sarkinin AYNI kazancini alir; her biri ayri normalize edilmez). Dondurur (out, {gain, limited}).
+    gain = tum _to_target carpanlari ve son guvenlik kisisinin carpimi (sinirlayici dogrusal degildir; o ayri).
+    solve=True (B5a master): eski 4 turluk dongu hedefi 0.3 LU'dan fazla kacirdiysa (yuksek hedefte -10 LUFS gibi:
+    her tur sinirlanmis sesi yeniden sinirladigi icin tikaniyor) ham sese TEK sinirlayici ile on-kazanc aranir
+    (sekant): LUFS(limiter(x * G)) = hedef. Eski dongu hedefe ulastiysa sonuc birebir aynidir."""
     import numpy as np
     from app.core import beat_analysis as ba
     mix = np.asarray(mix, dtype="float32")
+    info: dict[str, Any] = {"gain": 1.0, "limited": False}
     if mix.size == 0 or float(np.max(np.abs(mix))) < 1e-6:
-        return mix
+        return mix, info
 
     def _lufs(x):
         v = ba.loudness(x).get("integrated")
@@ -1672,7 +1719,9 @@ def master_to_target(mix, sr: int, target_lufs: float = -14.0, ceiling_db: float
         cur = _lufs(x)
         if target_lufs >= 0 or cur is None:
             return x
-        return x * np.float32(10.0 ** (max(-24.0, min(24.0, target_lufs - cur)) / 20.0))
+        g = np.float32(10.0 ** (max(-24.0, min(24.0, target_lufs - cur)) / 20.0))
+        info["gain"] *= float(g)
+        return x * g
 
     out = _to_target(mix)
     from app.core import beat_fx
@@ -1681,16 +1730,76 @@ def master_to_target(mix, sr: int, target_lufs: float = -14.0, ceiling_db: float
         if tp <= ceiling_db:
             break
         # onden bakan numpy sinirlayici (tavan 0.15 dB pay): LUFS dusunce yeniden hedefe tasinir, tekrar sinirlanir
+        info["limited"] = True
         out = _to_target(beat_fx.np_limiter(out, sr, ceiling_db - 0.15, 120.0))
     tp = ba.true_peak_db(out)
     if tp > ceiling_db:
-        out = out * np.float32(10.0 ** ((ceiling_db - 0.05 - tp) / 20.0))
-    return out.astype("float32")
+        g = np.float32(10.0 ** ((ceiling_db - 0.05 - tp) / 20.0))
+        info["gain"] *= float(g)
+        out = out * g
+    if solve and target_lufs < 0:
+        got = _lufs(out)
+        if got is not None and abs(got - target_lufs) > 0.3:
+            alt = _solve_limited(mix, sr, target_lufs, ceiling_db, _lufs)
+            if alt is not None and abs((_lufs(alt[0]) or -99.0) - target_lufs) < abs(got - target_lufs):
+                out, info = alt
+    return out.astype("float32"), info
 
 
-def render_mixdown(pid: str, out_path: str = "", target_lufs: float = -14.0) -> dict[str, Any]:
-    """Projedeki aktif kanallari efektleriyle isleyip tek WAV/MP3 dosyasinda birlestirir."""
+LIMITER_STEPS = ((120.0, 5.0), (50.0, 5.0), (20.0, 2.0), (10.0, 1.5))   # (birakma ms, onden bakma ms)
+
+
+def _solve_limited(mix, sr: int, target: float, ceiling: float, lufs_fn):
+    """B5a: hedef LUFS'e TEK sinirlayici gecisiyle ulasan on-kazanc -> (out, {gain, limited, lim}). Yavas birakmali
+    sinirlayici yogun sinyalde bir yerden sonra doyar (cikti kazanctan bagimsizlasir): sirayla daha hizli birakma
+    denenir (yuksek hedefte daha fazla 'pompalama' = beklenen bedel). Ilk hedefe 0.3 LU yaklasan ayar secilir."""
     import numpy as np
+    from app.core import beat_analysis as ba, beat_fx
+    l0 = lufs_fn(mix)
+    if l0 is None:
+        return None
+    best_all = None
+    for rel, look in LIMITER_STEPS:
+        def ev(gdb):
+            y = beat_fx.np_limiter(mix * np.float32(10.0 ** (gdb / 20.0)), sr, ceiling - 0.15, rel, look)
+            tp = ba.true_peak_db(y)
+            k = 10.0 ** ((ceiling - 0.05 - tp) / 20.0) if tp > ceiling else 1.0
+            if k != 1.0:
+                y = y * np.float32(k)
+            return y, (lufs_fn(y) or -99.0), k
+        g0 = target - l0
+        ys, fs, _ = ev(g0 + 12.0)                    # doyma: bu ayarla ulasilabilecek en yuksek seviye (yaklasik)
+        cand = None
+        if fs >= target - 0.3:
+            y0, f0, k0 = ev(g0)
+            g1 = g0 + (target - f0)
+            y1, f1, k1 = ev(g1)
+            cand = min(((abs(f0 - target), g0, y0, k0), (abs(f1 - target), g1, y1, k1)), key=lambda t: t[0])
+            for _ in range(8):
+                if abs(f1 - target) < 0.05 or abs(f1 - f0) < 1e-6:
+                    break
+                g2 = max(g1 - 12.0, min(g1 + 12.0, g1 + (target - f1) * (g1 - g0) / (f1 - f0)))
+                g0, f0 = g1, f1
+                g1 = g2
+                y1, f1, k1 = ev(g1)
+                if abs(f1 - target) < cand[0]:
+                    cand = (abs(f1 - target), g1, y1, k1)
+        else:
+            cand = (abs(fs - target), g0 + 12.0, ys, 1.0)
+        if best_all is None or cand[0] < best_all[0][0]:
+            best_all = (cand, (rel, look))
+        if cand[0] <= 0.3:
+            break
+    (_, gdb, y, k), lim = best_all
+    return y.astype("float32"), {"gain": float(10.0 ** (gdb / 20.0) * k), "limited": True, "lim": list(lim)}
+
+
+def render_mixdown(pid: str, out_path: str = "", target_lufs: float | None = None) -> dict[str, Any]:
+    """Projedeki aktif kanallari efektleriyle isleyip tek WAV/MP3 dosyasinda birlestirir.
+    B5a: master proje alanindan (beat_master: platform hedefi, referansa gore / ton, glue, genislik). target_lufs
+    verilirse (eski cagiranlar, MCP) yalniz hedef LUFS onu ezer. Master alani yoksa eskisiyle birebir (-14 / -1)."""
+    import numpy as np
+    from app.core import beat_master
 
     loaded = load_project(pid)
     if not loaded.get("ok"):
@@ -1706,7 +1815,11 @@ def render_mixdown(pid: str, out_path: str = "", target_lufs: float = -14.0) -> 
         safe_name = re.sub(r'[<>:"/\\|?*]', "_", str(proj.get("name") or pid)).strip() or pid
         out_path = str(recordings_dir() / f"{safe_name}_mixdown.wav")
 
-    mix = master_to_target(mix, sr, target_lufs)
+    cfg = beat_master.normalize(proj.get("master"))
+    ceiling = float(cfg["ceiling_db"])
+    # target_lufs >= 0: eski anlam (LUFS dengelemesi kapali, yalniz tavan)
+    mix, plan = beat_master.process(mix, cfg, proj, sr, fx_info,
+                                    target=None if target_lufs is None else float(target_lufs))
     _write_wav_np(out_path, mix, sr)
     proj["last_mixdown"] = out_path
     save_project(proj)
@@ -1715,8 +1828,8 @@ def render_mixdown(pid: str, out_path: str = "", target_lufs: float = -14.0) -> 
     # (FFT) yeniden kurulumdan ~0.3-0.4 dB yuksek okuyabiliyor; yayin platformlari da bu tur olcer kullanir.
     # Olcer tavani asiyorsa fark kadar kisip yeniden yaz (LUFS o kadar duser; dogru davranis).
     pk = lufs_info.get("peak_db") if not lufs_info.get("approx") else None
-    if isinstance(pk, (int, float)) and pk > TP_CEILING_DB + 0.02:
-        mix = mix * np.float32(10.0 ** ((TP_CEILING_DB - 0.05 - float(pk)) / 20.0))
+    if isinstance(pk, (int, float)) and pk > ceiling + 0.02:
+        mix = mix * np.float32(10.0 ** ((ceiling - 0.05 - float(pk)) / 20.0))
         _write_wav_np(out_path, mix, sr)
         lufs_info = measure_lufs(out_path)
     try:   # 1e: yayin oncesi lisans uyarisi (raftan gelen beat ticari kullanima kapali / lisans / kredi)
@@ -1726,10 +1839,13 @@ def render_mixdown(pid: str, out_path: str = "", target_lufs: float = -14.0) -> 
         log.debug("lisans uyarisi hesaplanamadi", exc_info=True)
         release = []
     return {"ok": True, "path": out_path, "lufs": lufs_info.get("lufs"), "peak_db": lufs_info.get("peak_db"), "duration": lufs_info.get("duration"),
-            "fx_skipped": sorted(set(fx_info.get("skipped") or [])), "release_warnings": release}
+            "fx_skipped": sorted(set(fx_info.get("skipped") or [])), "release_warnings": release,
+            "master": {"summary": beat_master.describe(cfg), "target_lufs": plan.get("target"), "ceiling_db": ceiling,
+                       "stages": plan.get("stages") or [], "notes": plan.get("notes") or [],
+                       "advice": beat_master.advice(cfg)}}
 
 
-def bounce(pid: str, out_path: str = "", target_lufs: float = -14.0) -> dict[str, Any]:
+def bounce(pid: str, out_path: str = "", target_lufs: float | None = None) -> dict[str, Any]:
     """Klip tabanli bounce (render_mixdown'in ince sarmalayicisi)."""
     return render_mixdown(pid, out_path=out_path, target_lufs=target_lufs)
 

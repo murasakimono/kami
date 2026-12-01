@@ -175,6 +175,53 @@ def default_buses(plugins: list[dict[str, Any]] | None = None, bpm: float = 0.0,
     return out
 
 
+# ---------------- B5a: bus onayarlari + bus ekleme ----------------
+MAX_BUSES = 4
+BUS_PRESETS: list[dict[str, Any]] = [
+    {"id": "kisa_oda", "name": "Kısa oda", "kind": "bus_verb", "args": {"size": 0.25, "damp": 0.6},
+     "desc": "Küçük, sıkı oda: vokali kuru olmaktan çıkarır, geri itmez."},
+    {"id": "buyuk_salon", "name": "Büyük salon", "kind": "bus_verb", "args": {"size": 0.9, "damp": 0.35},
+     "desc": "Uzun, geniş kuyruk: nakarat / melodik kısımlar."},
+    {"id": "plate", "name": "Plate", "kind": "bus_verb", "args": {"size": 0.5, "damp": 0.15},
+     "desc": "Parlak, yoğun kuyruk (klasik vokal plate'i)."},
+    {"id": "delay_14", "name": "1/4 delay", "kind": "bus_delay", "args": {"sync": "1/4", "fb": 0.32},
+     "desc": "Her vuruşta bir yankı (BPM'e kilitli)."},
+    {"id": "delay_18d", "name": "1/8 noktalı delay", "kind": "bus_delay", "args": {"sync": "1/8d", "fb": 0.35},
+     "desc": "Trap/pop klasiği: noktalı sekizlik yankı (BPM'e kilitli)."},
+    {"id": "slap", "name": "Slap", "kind": "bus_delay", "args": {"sync": "1/16", "fb": 0.06},
+     "desc": "Tek, kısa geri tepme (1/16; eski okul rap / rock vokali)."},
+]
+_BUS_PRESET_BY = {p["id"]: p for p in BUS_PRESETS}
+
+
+def bus_preset_fx(preset_id: str, plugins: list[dict[str, Any]] | None = None, bpm: float = 0.0, use_vst: bool = True,
+                  param_lookup=None) -> dict[str, Any]:
+    """Onayar -> {fx, engine, name, steps}. Reverb'lerde Supermassive / MCharmVerb, delay'lerde MDelay kuruluysa
+    gercek parametre adlariyla (beat_vstmap; B2 kalibi), yoksa yerlesik %100 islak karsiligi."""
+    from app.core import beat_style as bst
+    p = _BUS_PRESET_BY.get(str(preset_id or ""))
+    if p is None:
+        raise KeyError(preset_id)
+    vst = ("supermassive", "mcharmverb") if p["kind"] == "bus_verb" else ("mdelay",)
+    st = bst._st("verb" if p["kind"] == "bus_verb" else "delay", f"{p['name']} (bus)", None, vst, kind=p["kind"],
+                 args=dict(p["args"]), sync=str(p["args"].get("sync") or ""), note="%100 ıslak (bus)")
+    r = bst.resolve_steps([st], plugins, use_vst, bpm, param_lookup)
+    fx = r["fx"]
+    for f in fx:
+        f.pop("style_role", None)
+        f.setdefault("name", p["name"] if f.get("type") != "vst3" else f.get("name"))
+    return {"fx": fx, "engine": r["steps"][0]["engine"] if r["steps"] else "builtin", "name": p["name"],
+            "steps": r["steps"], "preset": p["id"]}
+
+
+def new_bus_id(buses: list[dict[str, Any]]) -> str:
+    ids = {str(b.get("id")) for b in buses or [] if isinstance(b, dict)}
+    i = 1
+    while f"bus{i}" in ids:
+        i += 1
+    return f"bus{i}"
+
+
 def normalize_buses(buses: Any) -> list[dict[str, Any]]:
     out = []
     seen = set()
@@ -188,8 +235,21 @@ def normalize_buses(buses: Any) -> list[dict[str, Any]]:
         out.append({"id": bid, "name": str(b.get("name") or bid)[:32],
                     "fx": [f for f in b.get("fx") or [] if isinstance(f, dict)],
                     "volume_db": max(-60.0, min(12.0, _num(b.get("volume_db"), 0.0))), "mute": bool(b.get("mute")),
+                    **({"solo": True} if b.get("solo") else {}),
                     **({"engine": b["engine"]} if b.get("engine") else {})})
     return out
+
+
+def bus_solo_active(buses: Any) -> bool:
+    """B5a: herhangi bir bus solo'da mi (o zaman kuru kanallar ve solo olmayan bus'lar duyulmaz)."""
+    return any(b.get("solo") and not b["mute"] for b in normalize_buses(buses))
+
+
+def live_bus_ids(buses: Any) -> set[str]:
+    """Duyulan bus'lar: mute degil; bir bus solo'daysa yalniz solo olanlar."""
+    nb = normalize_buses(buses)
+    solo = any(b.get("solo") and not b["mute"] for b in nb)
+    return {b["id"] for b in nb if not b["mute"] and (not solo or b.get("solo"))}
 
 
 def active_sends(tr: dict[str, Any], buses: list[dict[str, Any]] | None) -> dict[str, float]:
@@ -199,7 +259,7 @@ def active_sends(tr: dict[str, Any], buses: list[dict[str, Any]] | None) -> dict
     th = normalize_throws(tr.get("throws"))
     if (not isinstance(s, dict) or not s) and not th:
         return {}
-    live = {b["id"] for b in normalize_buses(buses) if not b["mute"]}
+    live = live_bus_ids(buses)
     out = {}
     for bid, db in (s.items() if isinstance(s, dict) else []):
         if bid not in live or db is None:
@@ -303,15 +363,18 @@ def process_bus(data, sr: int, bus: dict[str, Any], bpm: float, info: dict[str, 
 
 
 def render_buses(acc: dict[str, Any], buses: list[dict[str, Any]] | None, sr: int, bpm: float,
-                 info: dict[str, Any] | None = None):
-    """{bus_id: (N,2) toplanmis send} -> bus ciktilarinin toplami (N,2) ya da None."""
+                 info: dict[str, Any] | None = None, per_bus: dict[str, Any] | None = None):
+    """{bus_id: (N,2) toplanmis send} -> bus ciktilarinin toplami (N,2) ya da None. per_bus: bus basina cikti (stem)."""
     import numpy as np
     total = None
+    live = live_bus_ids(buses)
     for b in normalize_buses(buses):
         x = acc.get(b["id"])
-        if x is None or b["mute"] or not len(x):
+        if x is None or b["id"] not in live or not len(x):
             continue
         y = process_bus(x, sr, b, bpm, info)
+        if per_bus is not None:
+            per_bus[b["id"]] = y
         if total is None:
             total = np.zeros_like(y)
         if len(y) > len(total):
