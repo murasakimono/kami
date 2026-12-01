@@ -30,6 +30,7 @@
   // ---- Asama 1d/1e ----
   let LIB = null;             // BeatLibrary (beat rafi + fikirler)
   let ALIGN = null;           // bekleyen hizalama onerisi { tid, cid, clips, before, label }
+  let COMP = null;            // B3: BeatComp (Kelimeler paneli, comping, kelime katmani)
   const PROTECTED_TRACKS = new Set(["beat", "vocal1"]);
   const LAYER_LBL = { double: "Double", adlib: "Adlib", chant: "Chant" };
   // 1c: sonuk kafiye paleti (koyu temada goz yormaz); beat_studio.RHYME_PALETTE_SIZE ile ayni uzunluk
@@ -797,7 +798,15 @@
       onBreathToggle: (tid, cid, i) => CLEAN?.toggleBreath(tid, cid, i),
       onCleanOpen: (tid, cid) => openClean(tid, cid),
       breathSuggest: (c) => CLEAN?.breathSuggest(c),
+      // B3: kelime / atma katmani
+      afterRender: () => COMP?.afterRender(),
     });
+    if (window.BeatComp) {
+      COMP = BeatComp.create({
+        api, getProj: () => PROJ, TL: () => TL, selTid: () => SEL_TID, snap, commitFrom, onStatus: setStatus, runJob,
+        onRegionFx: (tid, cid, a, b) => regionFx(tid, cid, a, b),
+      });
+    }
     TL.setSnap(gridMode());
     initPreview();
     initClean();
@@ -895,6 +904,7 @@
     FX_OPEN = null;
     renderFxRack();
     PREV?.refresh(true);
+    COMP?.setTrack(tid);
   }
 
   async function pickAudioFor(tid, startSec) {
@@ -959,6 +969,7 @@
     }
     if (t && t.tagName === "BUTTON" && e.key === " ") t.blur();   // bosluk odakli dugmeyi ikinci kez tetiklemesin
     if ($("#studioPane").hidden || !TL) return;
+    if (COMP?.onKey(e)) return;                                   // B3: dokunarak oturt (T) / comp ↑↓
     const k = e.key;
     const ctrl = e.ctrlKey || e.metaKey;
     if (k === " ") { e.preventDefault(); $("#trPlay").click(); }
@@ -1337,7 +1348,9 @@
   document.querySelectorAll(".kb-side-tabs button").forEach((b) => {
     b.onclick = () => {
       document.querySelectorAll(".kb-side-tabs button").forEach((x) => x.classList.toggle("on", x === b));
-      ["booth", "lyrics", "vst", "shelf", "ideas"].forEach((k) => { $(`#pane-${k}`).hidden = b.dataset.side !== k; });
+      ["booth", "lyrics", "words", "vst", "shelf", "ideas"].forEach((k) => { $(`#pane-${k}`).hidden = b.dataset.side !== k; });
+      if (b.dataset.side === "words") COMP?.onShow();
+      else COMP?.afterRender();
       if (b.dataset.side === "shelf") LIB?.refreshShelf();
       if (b.dataset.side === "ideas") LIB?.refreshIdeas();
     };

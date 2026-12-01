@@ -1382,3 +1382,47 @@ body.kb-sim-on .kb-transport { box-shadow: 0 0 0 1px rgba(245, 158, 11, .55); bo
   opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity .18s ease, transform .18s ease;
 }
 .kb-mcp-toast.on { opacity: 1; transform: none; }
+
+/* ================= Kami Beat B3: Kelimeler paneli, comping, kelime katmani ================= */
+.kb-wd-body { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; flex: 1; }
+.kb-wd-tools, .kb-wd-acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.kb-wd-tools .btn.on { border-color: var(--bad); color: var(--bad); }
+.kb-wd-tapbar { padding: 6px 8px; border: 1px dashed var(--line-hi); border-radius: 6px; font-size: 12px; }
+.kb-wd-tapbar b { color: var(--ac); font-size: 14px; }
+.kb-wd-selbar { display: flex; flex-direction: column; gap: 6px; padding: 6px; background: var(--well); border: 1px solid var(--line); border-radius: 6px; }
+.kb-wd-lines { display: flex; flex-direction: column; gap: 4px; }
+.kb-wl { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; padding: 2px 0; border-bottom: 1px solid rgba(157, 107, 255, .08); }
+.kb-wl-h { cursor: grab; color: var(--mut); font-style: normal; padding: 0 4px; user-select: none; }
+.kb-wd-chip { padding: 1px 5px; border-radius: 4px; background: rgba(157, 107, 255, .08); font-size: 12px; cursor: pointer; user-select: none; border: 1px solid transparent; }
+.kb-wd-chip:hover { border-color: var(--line-hi); }
+.kb-wd-chip.sel { background: rgba(157, 107, 255, .35); color: #fff; }
+.kb-wd-chip.est { font-style: italic; opacity: .75; }
+.kb-wd-chip.extra { color: var(--amb); }
+.kb-wd-chip.src-manual { box-shadow: inset 0 -2px 0 var(--ok); }
+.kb-wd-chip.src-energy { min-width: 14px; text-align: center; }
+.kb-wd-empty { padding: 10px 2px; font-size: 12px; }
+.kb-mut { color: var(--mut); }
+.kb-comp { display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid var(--line); border-radius: 6px; }
+.kb-comp-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.kb-comp-sum, .kb-comp-hint { font-size: 11px; }
+.kb-comp-strip { position: relative; height: 8px; border-radius: 3px; background: var(--well); overflow: hidden; }
+.kb-comp-strip i { position: absolute; top: 0; bottom: 0; opacity: .9; }
+.kb-cl { display: flex; align-items: center; gap: 4px; }
+.kb-cl-lbl { width: 14px; font: 11px var(--mono); color: var(--tk); text-align: right; }
+.kb-cl-track { position: relative; flex: 1; height: 20px; background: var(--well); border-radius: 3px; cursor: crosshair; overflow: hidden; }
+.kb-cb { position: absolute; top: 2px; bottom: 2px; border-radius: 3px; background: color-mix(in srgb, var(--tk) 22%, transparent); border: 1px solid color-mix(in srgb, var(--tk) 45%, transparent);
+  font: 10px/14px var(--mono); font-weight: 400; color: var(--tx); overflow: hidden; white-space: nowrap; padding: 0 2px; cursor: pointer; }
+.kb-cb.on { background: var(--tk); color: #0b0812; font-weight: 600; }
+.kb-cl-band { position: absolute; top: 0; bottom: 0; background: rgba(255, 255, 255, .18); pointer-events: none; }
+.kb-wd-layer { position: absolute; left: 0; right: 0; bottom: 2px; height: 18px; z-index: 3; pointer-events: none; }
+.kb-wb { position: absolute; top: 0; height: 16px; border-radius: 3px; background: rgba(8, 6, 13, .72); border: 1px solid rgba(237, 233, 246, .25);
+  font: 10px/14px var(--mono); font-weight: 400; color: var(--tx); overflow: hidden; white-space: nowrap; padding: 0 3px; pointer-events: auto; cursor: pointer; box-sizing: border-box; }
+.kb-wb.sel { border-color: var(--ac); background: rgba(157, 107, 255, .55); }
+.kb-wb.src-manual { border-bottom: 2px solid var(--ok); }
+.kb-wb-e { position: absolute; top: 0; bottom: 0; width: 5px; cursor: ew-resize; }
+.kb-wb-e.l { left: -1px; } .kb-wb-e.r { right: -1px; }
+.kb-th-mk { position: absolute; top: -16px; height: 4px; border-radius: 2px; pointer-events: auto; cursor: context-menu; }
+.kb-th-mk.vrb { background: #38BDF8; } .kb-th-mk.dly { background: var(--amb); }
+.kb-ctx-t { padding: 4px 8px; font-size: 11px; color: var(--tx); border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.kb-ctx-sub { display: flex; flex-direction: column; padding: 2px 0 2px 8px; font-size: 11px; }
+.kb-ctx button:disabled { opacity: .45; cursor: default; }

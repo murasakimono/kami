@@ -114,6 +114,7 @@
       drawPlayhead();
       drawRuler();
       scheduleWaves();
+      opts.afterRender?.();          // B3: kelime / atma katmani (beat-comp.js)
     }
 
     // ---------------- 2b: otomasyon seritleri (ses / pan) ----------------
@@ -1890,6 +1891,8 @@
       autoDeleteSelected, hasAutoSel: () => !!AUTO.sel, clearAutoSel: () => { AUTO.sel = null; },
       setCleanAB: (m) => { S.cleanAB = m === "raw" ? "raw" : "clean"; render(); restartIfPlaying(); return S.cleanAB; },
       getCleanAB: () => S.cleanAB, srcOf,
+      // B3: kelime katmani icin koordinat donusumu
+      t2x, x2t, contentEl: () => el.content, currentTime,
       openStackMenu: (id) => { const h = findClip(id); const card = el.content.querySelector(`.kb-clip[data-clip="${CSS.escape(id)}"]`); if (h && card) openStackMenu(card, h); },
     };
   }

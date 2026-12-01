@@ -7195,7 +7195,8 @@ class Api(StudioMixin, EnhanceMixin):
         if isinstance(part, dict) and isinstance(part.get("tracks"), list):
             return {"id": str(pid or part.get("id") or ""), "tracks": part["tracks"],
                     "buses": part.get("buses") if isinstance(part.get("buses"), list) else [],
-                    "bpm": part.get("bpm") or 120.0, "lyrics": str(part.get("lyrics") or "")}
+                    "bpm": part.get("bpm") or 120.0, "lyrics": str(part.get("lyrics") or ""),
+                    "lyric_times": part.get("lyric_times") if isinstance(part.get("lyric_times"), dict) else {}}
         ld = beat_studio.load_project(str(pid or ""))
         return ld.get("project") if ld.get("ok") else None
 
@@ -7220,18 +7221,23 @@ class Api(StudioMixin, EnhanceMixin):
             ev.set()
         return {"ok": True}
 
-    def beat_words_get(self, track: dict, lyrics: str = "", member_id: str = "") -> dict[str, Any]:
-        """Kanalin duyulan kelimeleri (zaman cizelgesi) ya da destedeki bir take'in kelimeleri (member_id)."""
+    def beat_words_get(self, part: dict, track_id: str, member_id: str = "") -> dict[str, Any]:
+        """Kanalin duyulan kelimeleri (zaman cizelgesi) ya da destedeki bir take'in kelimeleri (member_id).
+        Kullanicinin elle satir zamanlari (lyric_times) ve elle kelime isaretleri (words_manual) otoritedir."""
         from app.core import beat_words
-        tr = track if isinstance(track, dict) else {}
+        proj = self._beat_partial("", part) or {}
+        tr = next((t for t in proj.get("tracks") or [] if t.get("id") == track_id), None)
+        if tr is None:
+            return {"ok": False, "error": "track_not_found"}
         member = None
         if member_id:
             member = next((c for c in tr.get("clips") or [] if c.get("id") == member_id), None)
             if member is None:
                 return {"ok": False, "error": "clip_not_found"}
             member = {k: v for k, v in member.items() if k != "comp"}
-        r = beat_words.timeline_words({"lyrics": str(lyrics or "")}, tr, member=member)
-        return {"ok": True, **r, "whisper": beat_words.whisper_available()}
+        r = beat_words.timeline_words(proj, tr, member=member)
+        lw = [{k: x[k] for k in ("li", "w", "f", "line")} for x in beat_words.lyric_words(proj.get("lyrics") or "")]
+        return {"ok": True, **r, "whisper": beat_words.whisper_available(), "lyric_words": lw}
 
     def beat_comp_suggest(self, pid: str, track_id: str, stack_id: str, part: dict | None = None) -> dict[str, Any]:
         """(arka plan isi) Destenin comp onerisi; projeye yazmaz (arayuz 'Uygula' ile comp_apply yapar)."""

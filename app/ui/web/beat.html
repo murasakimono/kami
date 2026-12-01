@@ -277,6 +277,7 @@
       <nav class="kb-side-tabs">
         <button type="button" class="on" data-side="booth">🎙 Kabin</button>
         <button type="button" data-side="lyrics">📝 Söz &amp; Kafiye</button>
+        <button type="button" data-side="words" title="Sözle düzenleme, dokunarak oturt, akıllı comping">🗣 Kelimeler</button>
         <button type="button" data-side="vst">🔌 VST3 (<span id="vstCount">0</span>)</button>
         <button type="button" data-side="shelf">🎚 Beat rafı</button>
         <button type="button" data-side="ideas">💡 Fikirler</button>
@@ -425,6 +426,17 @@
         </div>
       </div>
 
+      <div class="kb-side-pane" id="pane-words" hidden>
+        <div class="kb-mod full-h">
+          <div class="kb-mod-head">
+            <b>Kelimeler (sözle düzenleme)</b>
+            <select class="kb-sel" id="wdTrack" title="Kanal"></select>
+            <span class="kb-badge-em" id="wdEngine">—</span>
+          </div>
+          <div class="kb-wd-body" id="wdBody"></div>
+        </div>
+      </div>
+
       <div class="kb-side-pane" id="pane-vst" hidden>
         <div class="kb-mod full-h">
           <div class="kb-mod-head">
@@ -512,6 +524,7 @@
   <script src="beat-auto.js"></script>
   <script src="beat-clean.js"></script>
   <script src="beat-timeline.js"></script>
+  <script src="beat-comp.js"></script>
   <script src="beat-fx.js"></script>
   <script src="beat-sim.js"></script>
   <script src="beat-style.js"></script>

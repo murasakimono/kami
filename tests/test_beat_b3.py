@@ -696,3 +696,25 @@ def test_tap_sync_without_whisper(tmp_path, W):
     assert ok["word"] == "Gece"
     assert "allow_manual_override" in _err(M, "kb_word_time", track="vocal1", action="clear")
     assert _call(M, "kb_word_time", track="vocal1", action="clear", allow_manual_override=True)["cleared"] == 4
+
+
+# ================================================================ 11. arayuz baglantilari
+def test_ui_wiring_and_js_syntax():
+    node = shutil.which("node")
+    if node:
+        for f in sorted(WEB.glob("beat*.js")):
+            p = subprocess.run([node, "--check", str(f)], capture_output=True, text=True, timeout=60)
+            assert p.returncode == 0, f"{f.name}: {p.stderr}"
+    html = (WEB / "beat.html").read_text(encoding="utf-8")
+    assert html.index("beat-timeline.js") < html.index("beat-comp.js") < html.index('src="beat.js"')
+    assert 'id="pane-words"' in html and 'data-side="words"' in html and 'id="wdBody"' in html
+    js = (WEB / "beat-comp.js").read_text(encoding="utf-8")
+    from app.ui.api import Api
+    import re as _re
+    for name in set(_re.findall(r"api\(\)\??\.(\w+)", js)) | set(_re.findall(r"A\??\.(\w+)", js)):
+        assert hasattr(Api, name), name
+    for job in _re.findall(r'runJob\("(\w+)"', js):
+        assert job in Api.JOB_METHODS, job
+    assert "P0.lyrics" not in js and ".lyrics =" not in js            # arayuz soz metnine yazmaz
+    bj = (WEB / "beat.js").read_text(encoding="utf-8")
+    assert "BeatComp.create" in bj and "COMP?.onKey(e)" in bj and "afterRender: () => COMP?.afterRender()" in bj
