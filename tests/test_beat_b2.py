@@ -905,3 +905,5 @@ def test_xcorr_lag():
         b = np.concatenate([np.zeros(lag, "float32"), a, np.zeros(500, "float32")])
         assert beat_fx._xcorr_lag(a, b, 512) == lag
     assert beat_fx._xcorr_lag(np.zeros(SR), np.zeros(SR + 10), 64) == 0
+    s = np.sin(2 * np.pi * 330 * np.arange(SR) / SR)                     # periyodik: en erken tepe
+    assert beat_fx._xcorr_lag(s, np.concatenate([np.zeros(4), s, np.zeros(9000)]), 8192) == 4

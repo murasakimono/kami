@@ -646,7 +646,14 @@ def _xcorr_lag(a, b, max_lag: int) -> int:
     y = b[s0:s0 + w + max_lag]
     m = 1 << int(np.ceil(np.log2(len(x) + len(y))))
     c = np.fft.irfft(np.fft.rfft(y, m) * np.conj(np.fft.rfft(x, m)), m)[:max_lag + 1]
-    return int(np.argmax(c))
+    top = float(np.max(c))
+    if top <= 0.0:
+        return 0
+    # periyodik seste (uzatilmis nota) esit tepeler olur: maksimumun %95'ine ulasan EN ERKEN yerel tepe
+    left = np.concatenate([[-np.inf], c[:-1]])
+    right = np.concatenate([c[1:], [-np.inf]])
+    ok = (c >= left) & (c >= right) & (c >= 0.95 * top)
+    return int(np.argmax(ok)) if bool(np.any(ok)) else int(np.argmax(c))
 
 
 def _noreset_call(plg, x2, sr: int):
