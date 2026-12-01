@@ -539,15 +539,19 @@ def test_compute_pull_manual_far_small():
     assert all(0.8 - 1e-6 <= (xs[i + 1] - xs[i]) / (ys[i + 1] - ys[i]) <= 1.25 + 1e-6 for i in range(len(xs) - 1))
 
 
-def test_render_warp_and_tune_single_call(tmp_path, B):
+def test_render_warp_and_tune_two_passes(tmp_path, B):
+    """01.12: degisken esnetme + perde ayni Rubber Band cagrisinda notalari 30 ms kaydiriyordu (Windows'ta olculdu)
+    -> iki gecis: once yalniz perde (kaynak zamaninda), sonra yalniz esnetme."""
     from app.core import beat_studio
     tr = _tune_track(tmp_path, {"amount": 100, "speed_ms": 0, "humanize": 0, "scale": "Am"},
                      {"anchors": [[0.5, 0.53], [1.5, 1.47]]})
     out = beat_studio.render_track_audio(tr, SR)
-    assert len(B.calls) == 1
+    assert len(B.calls) == 2
     n = int(round(2.4 * SR))
-    st, p = B.calls[0]["stretch"], B.calls[0]["pitch"]
-    assert isinstance(st, np.ndarray) and len(st) == n and len(p) == n
+    p1, s1 = B.calls[0]["pitch"], B.calls[0]["stretch"]
+    p2, st = B.calls[1]["pitch"], B.calls[1]["stretch"]
+    assert isinstance(p1, np.ndarray) and len(p1) == n and not isinstance(s1, np.ndarray) and float(s1) == 1.0
+    assert isinstance(st, np.ndarray) and len(st) == n and not isinstance(p2, np.ndarray) and float(p2) == 0.0
     assert st[int(0.2 * SR)] == pytest.approx(0.5 / 0.53) and st[int(1.0 * SR)] == pytest.approx(1.0 / 0.94)
     assert len(out) == int(round(3.4 * SR))                              # klip uzunlugu degismedi
 

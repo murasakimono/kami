@@ -31,7 +31,7 @@ from app.core import beat_pitch, beat_warp
 
 log = logging.getLogger(__name__)
 
-TUNE_VER = 2          # 01.12: egri sinirlari (eski ton onbellegi gecersiz)
+TUNE_VER = 3          # 01.12: egri sinirlari + ton/zamanlama iki gecis (eski ton onbellegi gecersiz)
 PRESETS: dict[str, dict[str, Any]] = {
     "dogal": {"label": "Doğal", "amount": 60.0, "speed_ms": 60.0, "humanize": 70.0},
     "siki": {"label": "Sıkı", "amount": 90.0, "speed_ms": 20.0, "humanize": 30.0},
@@ -276,12 +276,19 @@ def time_stretch_fn():
 
 
 def run_stretch(fn, seg, sr: int, stretch, pitch, formant: bool):
-    """TEK time_stretch cagrisi; cikis giris uzunluguna sabitlenir. seg (n, 2) float32."""
+    """time_stretch; cikis giris uzunluguna sabitlenir. seg (n, 2) float32.
+    01.12 (Windows'ta gercek Rubber Band ile olculdu): degisken esnetme + degisken perde AYNI cagrida verilince bazi
+    notalar 30 ms kayiyordu (yalniz perde <= 1 ms, yalniz esnetme dogru). Ikisi birden varsa iki gecis: once perde
+    (kaynak zamaninda, uzunluk korunur), sonra esnetme."""
     import numpy as np
+    has_p = pitch is not None and bool(np.any(np.abs(np.asarray(pitch)) > 1e-6))
+    if stretch is not None and has_p:
+        mid = run_stretch(fn, seg, sr, None, pitch, formant)
+        return run_stretch(fn, mid, sr, stretch, None, formant)
     n = len(seg)
     x = np.ascontiguousarray(np.asarray(seg, dtype="float32").T)
     kw: dict[str, Any] = {"stretch_factor": stretch if stretch is not None else 1.0,
-                          "pitch_shift_in_semitones": pitch if pitch is not None else 0.0,
+                          "pitch_shift_in_semitones": pitch if has_p else 0.0,
                           "high_quality": True, "preserve_formants": bool(formant)}
     y = np.asarray(fn(x, sr, **kw), dtype="float32")
     if y.ndim == 1:
