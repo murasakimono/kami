@@ -122,8 +122,9 @@ def detect_key(audio_path: str, ffmpeg: str = "") -> dict[str, str]:
     return {"key": best_name, "camelot": best_cam, "scale": best_scale}
 
 
-def separate_stems(audio_path: str, out_dir: str = "", model: str = "htdemucs_ft.yaml") -> dict[str, Any]:
-    """UVR5 ile 4 kanali (vokal, davul, bas, diger) ayirir."""
+def separate_stems(audio_path: str, out_dir: str = "", model: str = "htdemucs_ft.yaml",
+                   on_progress: Any = None, cancel: Any = None) -> dict[str, Any]:
+    """UVR5 ile 4 kanali (vokal, davul, bas, diger) ayirir. B5b: on_progress(0..1) + cancel (threading.Event)."""
     p = Path(audio_path)
     if not p.is_file():
         return {"ok": False, "error": "Ses dosyası bulunamadı"}
@@ -133,8 +134,8 @@ def separate_stems(audio_path: str, out_dir: str = "", model: str = "htdemucs_ft
     dest.mkdir(parents=True, exist_ok=True)
     res = aitools._run_json(
         ["app.tools.uvr_run", str(p), str(dest), model, aitools.models_dir("uvr"), "wav", "fast"],
-        lambda _m: None,
-        threading.Event(),
+        (lambda m: "p" in m and on_progress(float(m["p"]))) if on_progress else (lambda _m: None),
+        cancel if cancel is not None else threading.Event(),
         "uvr",
     )
     if "error" in res:

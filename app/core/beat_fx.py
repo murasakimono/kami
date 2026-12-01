@@ -119,9 +119,15 @@ FX_SCHEMA: dict[str, dict[str, Any]] = {
         _p("speed_ms", "Hız", "ms", 0.0, 200.0, 20.0, 1.0),
         _p("humanize", "İnsanlık", "%", 0.0, 100.0, 30.0, 1.0),
         _p("formant", "Formant koru", "", 0.0, 1.0, 1.0, 1.0)]},
+    # B5b: "Bu sarkidaki vokal gibi" esleme EQ'su. fx['curve'] = [[hz, dB], ...] (1/3 oktav noktalari, +-8 dB);
+    # beat_master'in dogrusal fazli FIR yolu (design_fir + fir_apply; gecikme telafili, boy degismez). Ozel
+    # (numpy) islem: her makinede ayni; canli monitorde ATLANIR (FIR gecikmesi).
+    "match_eq": {"label": "Eşleme EQ", "group": "EQ", "pb": "match_eq", "custom": True, "params": [
+        _p("strength_pct", "Güç", "%", 0.0, 150.0, 100.0, 1.0)]},
 }
 CUSTOM_FX = {k for k, v in FX_SCHEMA.items() if v.get("custom")}
-LIVE_SKIP = {"autotune": "otomatik ton (yalnız çevrimdışı: canlı monitörde yok)"}
+LIVE_SKIP = {"autotune": "otomatik ton (yalnız çevrimdışı: canlı monitörde yok)",
+             "match_eq": "eşleme EQ (yalnız çevrimdışı: canlı monitörde yok)"}
 
 VST_PARAM_TOP = 24          # cok parametreli eklentide arayuzde ilk gosterilen
 _IMPORTANT = ("mix", "dry", "wet", "gain", "output", "input", "volume", "level", "threshold", "ratio", "attack",
@@ -628,6 +634,53 @@ def _reverse_reverb(data, sr: int, fx: dict[str, Any], pb=None):
     return (data * dry_l + wet[::-1] * wet_l).astype("float32")
 
 
+MATCH_EQ_TAPS = 4097
+_MEQ_CACHE: dict[str, Any] = {}
+
+
+def match_eq_curve(fx: dict[str, Any]) -> list[list[float]]:
+    """fx['curve'] -> temiz [[hz, dB]] listesi (artan hz, +-12 dB sinirli, en fazla 64 nokta)."""
+    pts = []
+    for it in (fx or {}).get("curve") or []:
+        try:
+            hz, db = float(it[0]), float(it[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if math.isfinite(hz) and math.isfinite(db) and 10.0 <= hz <= 24000.0:
+            pts.append([hz, max(-12.0, min(12.0, db))])
+    pts.sort(key=lambda p: p[0])
+    return pts[:64]
+
+
+def match_eq_gain(fx: dict[str, Any], f):
+    """Analiz izgarasinda (f, Hz) kazanc egrisi dB: noktalar arasi log-frekans dogrusal, uclar sabit; x guc."""
+    import numpy as np
+    pts = match_eq_curve(fx)
+    if not pts:
+        return np.zeros(len(f))
+    k = _f(clamp_fx(fx).get("strength_pct"), 100.0) / 100.0
+    lx = np.log2([p[0] for p in pts])
+    ly = np.array([p[1] for p in pts], dtype="float64")
+    return np.interp(np.log2(np.maximum(np.asarray(f, dtype="float64"), 1.0)), lx, ly) * k
+
+
+def _match_eq_fx(data, sr: int, fx: dict[str, Any], pb=None):
+    import numpy as np
+    from app.core import beat_master
+    f = beat_master.freqs(sr)
+    g = match_eq_gain(fx, f)
+    if float(np.max(np.abs(g))) < 0.01:
+        return np.asarray(data, dtype="float32")
+    key = hashlib.sha1(json.dumps([match_eq_curve(fx), clamp_fx(fx).get("strength_pct"), sr]).encode()).hexdigest()
+    h = _MEQ_CACHE.get(key)
+    if h is None:
+        h = beat_master.design_fir(g, sr, MATCH_EQ_TAPS)
+        if len(_MEQ_CACHE) > 32:
+            _MEQ_CACHE.clear()
+        _MEQ_CACHE[key] = h
+    return np.asarray(beat_master.fir_apply(data, h), dtype="float32")
+
+
 def _numpy_fallback(data, fx: dict[str, Any], sr: int = 48000):
     """pedalboard yokken birebir (dogrusal) yapilabilen efektler: gain, delay. Desteklenmiyorsa None."""
     t = str(fx.get("type") or "").lower()
@@ -672,7 +725,7 @@ def process(data, sr: int, fx_list: list[dict[str, Any]] | None, denoise: bool =
                 info["skipped"].append("otomatik ton (pedalboard time_stretch yok)")
                 continue
             try:
-                fn = {"limiter": _limiter_fx, "autotune": _autotune_fx}.get(ct, _reverse_reverb)
+                fn = {"limiter": _limiter_fx, "autotune": _autotune_fx, "match_eq": _match_eq_fx}.get(ct, _reverse_reverb)
                 out = fn(out, sr, run[0], pb)
                 info["applied"] += 1
             except Exception:
