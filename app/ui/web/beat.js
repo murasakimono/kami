@@ -436,8 +436,8 @@
     $("#vstCount").textContent = String(VSTS.length);
     $("#vstList").innerHTML = VSTS.length ? VSTS.map((v) => `
       <div class="kb-vst-row">
-        <div><b>${esc(v.name)}</b><small>${esc(v.category)}</small></div>
-        <button type="button" class="btn" data-addvst="${esc(v.path)}" data-vstname="${esc(v.name)}">+ Ekle</button>
+        <div><b>${esc(v.name)}</b><small>${esc(v.category)}${v.unloadable ? ` · <span class="kb-warn" title="${esc(v.unloadable)}">bu bilgisayarda yüklenemiyor</span>` : ""}</small></div>
+        <button type="button" class="btn" data-addvst="${esc(v.path)}" data-vstname="${esc(v.name)}"${v.unloadable ? " disabled" : ""}>+ Ekle</button>
       </div>`).join("") : '<div class="kb-mut">Sistemde VST3 bulunamadı (Common Files\\VST3 taranır).</div>';
   }
 

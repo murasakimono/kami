@@ -182,6 +182,14 @@ def scan_vst3() -> dict[str, Any]:
                 })
         except OSError:
             continue
+    try:     # 01.12: pedalboard'da yuklenemedigi kayitli eklentiler isaretlenir (arayuz rozet gosterir)
+        from app.core import beat_fx
+        for f in found:
+            e = beat_fx.is_unloadable(f["path"])
+            if e:
+                f["unloadable"] = e
+    except Exception:
+        pass
     found.sort(key=lambda x: (x["category"], x["name"].lower()))
     return {"ok": True, "plugins": found, "dirs": [str(d) for d in _vst3_search_dirs()]}
 
@@ -1175,14 +1183,14 @@ def track_level(tr: dict[str, Any] | None, sr: int = 24000) -> dict[str, Any]:
                           c.get("stack_id"), bool(c.get("stack_active")), (c.get("clean") or {}).get("file") if isinstance(c.get("clean"), dict) else None])
     sig = hashlib.sha1(json.dumps([sig_items, sr], default=str).encode("utf-8")).hexdigest()[:20]
     hit = _LEVEL_CACHE.get(sig)
-    if hit is not None:
+    if hit is not None and (not hit.get("det_key") or hit["det_key"] in beat_vstmap.DET_CACHE):
         return dict(hit, cached=True)
     try:
         data = render_track_audio(dry, sr)
     except Exception as exc:
         log.debug("kanal seviyesi olculemedi", exc_info=True)
         return {"ok": False, "error": str(exc)[:160]}
-    m = beat_vstmap.measure_level(data, sr)
+    m = beat_vstmap.level_info(data, sr, sig)      # 01.12: + det_key (yerlesik kompresor esigi kesitten)
     res = {"ok": m.get("loud_db") is not None, **m}
     if len(_LEVEL_CACHE) > 64:
         _LEVEL_CACHE.clear()
@@ -1627,11 +1635,11 @@ def master_to_target(mix, sr: int, target_lufs: float = -14.0, ceiling_db: float
     """30.11 (Windows'ta gercek pedalboard ile bulundu): eski yol yalniz ORNEK tepesini -1 dBFS'e kisiyordu;
     -14 LUFS'te ara ornek tepesi +1.3 dBTP'ye cikiyordu (tasma). Yeni yol:
       1) entegre LUFS'i hedefe getir,
-      2) gercek tepe (4x ust ornekleme) tavani asiyorsa sinirlayici esigini tasma kadar indirip tekrar dene
-         (en fazla 4 tur), her turda LUFS'i yeniden hedefe tasi,
+      2) gercek tepe (4x ust ornekleme) tavani asiyorsa beat_fx.np_limiter ile tavana sinirla, LUFS'i yeniden
+         hedefe tasi (en fazla 4 tur; 01.12: JUCE pb.Limiter makeup + sert kirpma yaptigi icin birakildi),
       3) son guvenlik: gercek tepe hala tavanin ustundeyse duz kazancla tavana indir (LUFS hedefin biraz altinda
          kalabilir; bu durumda dogru davranis budur).
-    pedalboard yoksa 2. adim atlanir, 3. adim yine calisir."""
+    Saf numpy: pedalboard gerekmez."""
     import numpy as np
     from app.core import beat_analysis as ba
     mix = np.asarray(mix, dtype="float32")
@@ -1649,22 +1657,13 @@ def master_to_target(mix, sr: int, target_lufs: float = -14.0, ceiling_db: float
         return x * np.float32(10.0 ** (max(-24.0, min(24.0, target_lufs - cur)) / 20.0))
 
     out = _to_target(mix)
-    try:
-        import pedalboard as pb
-    except Exception:
-        pb = None
-    if pb is not None:
-        thr = ceiling_db - 0.3
-        for _ in range(4):
-            tp = ba.true_peak_db(out)
-            if tp <= ceiling_db:
-                break
-            lim = pb.Pedalboard([pb.Limiter(threshold_db=float(thr), release_ms=120.0)])
-            # JUCE Limiter cikisi esik kadar yukseltir (makeup): once esige gore kazanci geri al
-            y = lim(out.T.astype("float32"), sr).T * np.float32(10.0 ** (thr / 20.0))
-            out = _to_target(y)
-            thr -= max(0.5, ba.true_peak_db(out) - ceiling_db)
-            thr = max(thr, -24.0)
+    from app.core import beat_fx
+    for _ in range(4):
+        tp = ba.true_peak_db(out)
+        if tp <= ceiling_db:
+            break
+        # onden bakan numpy sinirlayici (tavan 0.15 dB pay): LUFS dusunce yeniden hedefe tasinir, tekrar sinirlanir
+        out = _to_target(beat_fx.np_limiter(out, sr, ceiling_db - 0.15, 120.0))
     tp = ba.true_peak_db(out)
     if tp > ceiling_db:
         out = out * np.float32(10.0 ** ((ceiling_db - 0.05 - tp) / 20.0))
@@ -1694,6 +1693,14 @@ def render_mixdown(pid: str, out_path: str = "", target_lufs: float = -14.0) -> 
     proj["last_mixdown"] = out_path
     save_project(proj)
     lufs_info = measure_lufs(out_path)
+    # 01.12: ffmpeg ebur128 gercek tepesi (BS.1770 olcer, 192 kHz yeniden ornekleme) gecici sinyallerde ideal
+    # (FFT) yeniden kurulumdan ~0.3-0.4 dB yuksek okuyabiliyor; yayin platformlari da bu tur olcer kullanir.
+    # Olcer tavani asiyorsa fark kadar kisip yeniden yaz (LUFS o kadar duser; dogru davranis).
+    pk = lufs_info.get("peak_db") if not lufs_info.get("approx") else None
+    if isinstance(pk, (int, float)) and pk > TP_CEILING_DB + 0.02:
+        mix = mix * np.float32(10.0 ** ((TP_CEILING_DB - 0.05 - float(pk)) / 20.0))
+        _write_wav_np(out_path, mix, sr)
+        lufs_info = measure_lufs(out_path)
     try:   # 1e: yayin oncesi lisans uyarisi (raftan gelen beat ticari kullanima kapali / lisans / kredi)
         from app.core import beat_shelf
         release = beat_shelf.release_warnings(proj)

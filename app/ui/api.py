@@ -6881,7 +6881,7 @@ class Api(StudioMixin, EnhanceMixin):
         if tr is not None:
             try:
                 m = beat_studio.track_level(tr)
-                level = m.get("loud_db") if m.get("ok") else None
+                level = m if m.get("ok") else None      # loud_db + det_key
             except Exception:
                 level = None
         return beat_style.resolve(str(preset_id or ""), self._beat_plugins(), float(intensity), bool(use_vst),

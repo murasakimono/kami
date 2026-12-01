@@ -67,7 +67,7 @@ def installed_map(plugins: list[dict[str, Any]] | None) -> dict[str, dict[str, A
     out: dict[str, dict[str, Any]] = {}
     for p in plugins or []:
         stem = str(p.get("name") or Path(str(p.get("path") or "")).stem).strip().lower()
-        if not stem:
+        if not stem or beat_fx.is_unloadable(str(p.get("path") or "")):    # 01.12: pedalboard yukleyemiyor
             continue
         for k, spec in VST_CATALOG.items():
             if k not in out and re.search(spec["re"], stem):
@@ -218,7 +218,7 @@ def _b_comp(a, ctx, f):
     att, rel = float(a.get("att", 8.0)), float(a.get("rel", 90.0))
     g = max(0.0, gr * f)
     r = 1.0 + (ratio - 1.0) * f
-    thr = beat_vstmap.auto_threshold(ctx.get("level_db"), g, r, -60.0, 0.0)
+    thr = beat_vstmap.builtin_comp_threshold(ctx, g, r, att, rel)    # 01.12: kanalin kendi kesitiyle
     fb = dict(_comp(thr, max(1.0, r), att, rel), style_gr=_f2(g))
     return {"fallback": [fb], "gr": g, "logic": {
         "kotelnikov": {"gr_db": g, "ratio": r, "attack_ms": att, "release_ms": rel,
@@ -239,7 +239,7 @@ def _b_sat(a, ctx, f):
 def _b_ott(a, ctx, f):
     d = max(0.0, min(100.0, float(a.get("depth", 25.0)) * f))
     g = d / 10.0                              # yerlesik yedek: hafif hizli kompresyon (depth 30 ~ 3 dB GR)
-    thr = beat_vstmap.auto_threshold(ctx.get("level_db"), g, 2.5, -60.0, 0.0)
+    thr = beat_vstmap.builtin_comp_threshold(ctx, g, 2.5, 3.0, 60.0)
     return {"fallback": [_comp(thr, 2.5, 3.0, 60.0)], "logic": {
         "ott": {"depth_pct": d, "time_pct": float(a.get("time", 100.0)), "input_db": 0.0, "output_db": -d * 0.04,
                 "upward_pct": float(a.get("up", 70.0)), "downward_pct": 100.0}}}
@@ -580,8 +580,13 @@ def _sync_fx(fx: dict[str, Any], sync: str, bpm: float) -> dict[str, Any]:
     return fx
 
 
-def make_ctx(level_db: float | None = None, key: str | None = "", bpm: float = 0.0) -> dict[str, Any]:
-    return {"level_db": level_db, "key": str(key or ""), "bpm": float(bpm or 0.0)}
+def make_ctx(level_db: Any = None, key: str | None = "", bpm: float = 0.0) -> dict[str, Any]:
+    """level_db: dBFS sayi ya da beat_studio.track_level / beat_vstmap.level_info sonucu (loud_db + det_key)."""
+    det = ""
+    if isinstance(level_db, dict):
+        det = str(level_db.get("det_key") or "")
+        level_db = level_db.get("loud_db")
+    return {"level_db": level_db, "key": str(key or ""), "bpm": float(bpm or 0.0), "det_key": det}
 
 
 def resolve_steps(steps: list[dict[str, Any]], plugins: list[dict[str, Any]] | None = None, use_vst: bool = True,
@@ -606,8 +611,25 @@ def resolve_steps(steps: list[dict[str, Any]], plugins: list[dict[str, Any]] | N
         logic = (built or {}).get("logic") or {}
         if st["vst"]:
             vst_total += 1
-        key = next((k for k in st["vst"] if k in inst and (k in logic or st["want"] or not built)), None)
         step_note = " · ".join(x for x in (st["note"], (built or {}).get("note", "")) if x)
+        key, keys, dropped = None, None, []
+        for k in st["vst"]:
+            if k not in inst or not (k in logic or st["want"] or not built):
+                continue
+            kp = str(inst[k].get("path") or "")
+            kk = None
+            if k in logic or st["want"]:
+                try:
+                    kk = lookup(kp)
+                except Exception:
+                    log.debug("VST parametre listesi okunamadi: %s", kp, exc_info=True)
+            if beat_fx.is_unloadable(kp):          # 01.12: bu sirada yuklenemedigi anlasildi -> siradaki
+                dropped.append(VST_CATALOG[k]["label"])
+                continue
+            key, keys = k, kk
+            break
+        if dropped:
+            step_note = " · ".join(x for x in (step_note, ", ".join(dropped) + " bu bilgisayarda yüklenemiyor") if x)
         if key:
             vst_inst += 1
             plg = inst[key]
@@ -615,12 +637,6 @@ def resolve_steps(steps: list[dict[str, Any]], plugins: list[dict[str, Any]] | N
             fx: dict[str, Any] = {"type": "vst3", "path": path, "name": VST_CATALOG[key]["label"], "vst_key": key,
                                   "style_role": st["role"]}
             note = step_note
-            keys = None
-            if key in logic or st["want"]:
-                try:
-                    keys = lookup(path)
-                except Exception:
-                    log.debug("VST parametre listesi okunamadi: %s", path, exc_info=True)
             if key in logic:
                 check = (lambda real, _k=set(keys): real in _k) if keys else None
                 vals, missing = beat_vstmap.to_values(key, logic[key], ctx, check)
@@ -658,7 +674,8 @@ def resolve_steps(steps: list[dict[str, Any]], plugins: list[dict[str, Any]] | N
         fallback = (built or {}).get("fallback") if built else st["fallback"]
         if not fallback:
             report.append({"role": st["role"], "label": st["label"], "engine": "skip", "plugin": "",
-                           "note": "eklenti kurulu değil, yerleşik karşılığı yok — atlandı"})
+                           "note": (", ".join(dropped) + " bu bilgisayarda yüklenemiyor; " if dropped else
+                                    "eklenti kurulu değil, ") + "yerleşik karşılığı yok — atlandı"})
             continue
         for fb in fallback:
             fxb = _sync_fx(dict(fb), st.get("sync", ""), ctx["bpm"])
@@ -668,8 +685,11 @@ def resolve_steps(steps: list[dict[str, Any]], plugins: list[dict[str, Any]] | N
             fx_out.append(beat_fx.clamp_fx(fxb))
         if not built:            # statik (2a) adim: yogunluk sonradan
             fx_out[-len(fallback):] = scale_chain(fx_out[-len(fallback):], intensity)
-        report.append({"role": st["role"], "label": st["label"], "engine": "builtin", "plugin": "",
-                       "note": st.get("fb_note") or ("" if not st["vst"] else "tercih edilen eklenti yok — yerleşik efekt")})
+        bnote = st.get("fb_note") or ("" if not st["vst"] else "tercih edilen eklenti yok — yerleşik efekt")
+        if dropped:
+            bnote = " · ".join(x for x in (", ".join(dropped) + " bu bilgisayarda yüklenemiyor — yerleşik efekt",
+                                          st.get("fb_note") or "") if x)
+        report.append({"role": st["role"], "label": st["label"], "engine": "builtin", "plugin": "", "note": bnote})
     return {"fx": fx_out, "steps": report, "vst_total": vst_total, "vst_installed": vst_inst}
 
 
@@ -901,7 +921,7 @@ def list_presets(plugins: list[dict[str, Any]] | None = None) -> dict[str, Any]:
 
 def resolve(preset_id: str, plugins: list[dict[str, Any]] | None = None, intensity: float = DEFAULT_INTENSITY,
             use_vst: bool = True, bpm: float = 0.0, param_lookup=None, use_sends: bool = False,
-            level_db: float | None = None, key: str = "") -> dict[str, Any]:
+            level_db: Any = None, key: str = "") -> dict[str, Any]:
     """Onayar kimligi ('hard', 'hard:double', 'u_ab12cd34') -> {fx, steps, name, ...}.
     B2: yerlesik tarzlar adim kurucularla cozulur: level_db (kanalin olculen yuksek bolum seviyesi, dBFS;
     beat_vstmap.measure_level) kompresor/de-esser esigini hedef kazanc azaltmaya gore belirler, key (proje tonu,
@@ -943,7 +963,7 @@ def resolve(preset_id: str, plugins: list[dict[str, Any]] | None = None, intensi
             "denoise": denoise, "steps": res["steps"], "vst_total": res["vst_total"],
             "vst_installed": res["vst_installed"], "notes": notes, "intensity": float(intensity), "use_vst": bool(use_vst),
             "use_sends": bool(use_sends), "sends": sends,
-            "level_db": None if level_db is None else round(float(level_db), 2),
+            "level_db": None if ctx.get("level_db") is None else round(float(ctx["level_db"]), 2),
             "key": ctx["key"] if beat_vstmap.parse_key(ctx["key"]) else ""}
 
 

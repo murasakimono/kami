@@ -408,7 +408,7 @@ def _role_only(fx: list[dict[str, Any]], role: str) -> list[dict[str, Any]]:
 def verify_styles(plugins: list[dict[str, Any]], quick: bool = False, bpm: float = 140.0) -> list[dict[str, Any]]:
     from app.core import beat_studio, beat_style, beat_vstmap
     voc = synth_vocal(SR, 8.0, level_db=-18.0)
-    lvl = beat_vstmap.measure_level(voc, SR)["loud_db"]
+    lvl = beat_vstmap.level_info(voc, SR)        # loud_db + det_key (gercek uygulamadaki track_level gibi)
     lin = lufs(voc)
     w_in = width_pct(voc)
     rows = []
@@ -421,7 +421,7 @@ def verify_styles(plugins: list[dict[str, Any]], quick: bool = False, bpm: float
             r = beat_style.resolve(p["id"], plugins, 50, mode == "vst", bpm, level_db=lvl, key="Am")
             fx = r["fx"]
             m: dict[str, Any] = {"id": p["id"], "mode": mode, "chain": [f.get("name") or f.get("type") for f in fx],
-                                 "level_in_db": lvl, "lufs_in": lin, "width_in_pct": w_in}
+                                 "level_in_db": lvl.get("loud_db"), "lufs_in": lin, "width_in_pct": w_in}
             try:
                 y, info = _process(fx, voc)
                 m["skipped_fx"] = sorted(set(info.get("skipped") or []))
@@ -483,7 +483,7 @@ def verify_bounce(plugins: list[dict[str, Any]], bpm: float = 140.0) -> dict[str
             tr["clips"] = [beat_studio._new_clip_for(str(bb), "tb", 0.0, dur)]
         elif tr["id"] == "vocal1":
             tr["clips"] = [beat_studio._new_clip_for(str(vb), "tv", 0.0, dur)]
-            lv = beat_vstmap.measure_level(voc, SR)["loud_db"]
+            lv = beat_vstmap.level_info(voc, SR)
             tr["fx"] = beat_style.resolve("temiz_trap", plugins, 50, True, bpm, level_db=lv, key="Am")["fx"]
     beat_studio.save_project(p)
     out = tmp / "bounce.wav"

@@ -1328,7 +1328,7 @@ def kb_style_apply(preset_id: str, track: str = "", clip_id: str = "", intensity
             m = _bs().track_level(tr_or_none) if tr_or_none else {}
         except Exception:
             m = {}
-        return m.get("loud_db") if m.get("ok") else None
+        return m if m.get("ok") else None      # loud_db + det_key (yerlesik kompresor esigi)
     if clip_id:
         _, c0 = _clip(pr0, clip_id)
         lvl = _lvl({"id": "clip", "clips": [c0]})

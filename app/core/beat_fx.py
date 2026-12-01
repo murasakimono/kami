@@ -72,7 +72,12 @@ FX_SCHEMA: dict[str, dict[str, Any]] = {
         _p("ratio", "Oran", ":1", 1.0, 20.0, 6.0, 0.1),
         _p("attack_ms", "Atak", "ms", 0.1, 100.0, 1.0, 0.1, scale="log"),
         _p("release_ms", "Bırakma", "ms", 5.0, 1000.0, 100.0, 1.0, scale="log")]},
-    "limiter": {"label": "Limiter", "group": "Dinamik", "pb": "Limiter", "params": [
+    # 01.12 (Windows'ta gercek pedalboard ile olculdu): pb.Limiter (JUCE) bir tavan sinirlayici DEGIL: -10 dBFS'te
+    # sabit 4:1 ilk kademe + esikte tugla duvar + (3.75 - esik) dB makeup + 0 dBFS'te sert kirpma. Esik -1'de bile
+    # tum sesi +4.75 dB yukseltiyor, duvar devreye girdiginde cikis kirpiliyordu. Artik ozel islem: cevrimdisi
+    # np_limiter (onden bakan, 4x tepe tahmini, tavani asmaz, esigin altinda birim kazanc); canli monitorde
+    # hizli kompresor + tavan kirpici (nedensel yaklasim).
+    "limiter": {"label": "Limiter", "group": "Dinamik", "pb": "Limiter", "custom": True, "params": [
         _p("threshold_db", "Eşik", "dB", -24.0, 0.0, -1.0, 0.1),
         _p("release_ms", "Bırakma", "ms", 1.0, 1000.0, 100.0, 1.0, scale="log")]},
     "gain": {"label": "Gain", "group": "Dinamik", "pb": "Gain", "params": [
@@ -174,13 +179,16 @@ def active_fx(fx_list: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     return [fx for fx in (fx_list or []) if isinstance(fx, dict) and not fx.get("bypass")]
 
 
+CHAIN_HASH_VER = 2          # 01.12: limiter davranisi degisti -> eski onizleme onbellegi gecersiz
+
+
 def chain_hash(fx_list: list[dict[str, Any]] | None, denoise: bool = False) -> str:
     """Zincirin duyulan icerigini ozetler (bypass'li moduller ve gorsel alanlar haric)."""
     keep = []
     for fx in active_fx(fx_list):
         d = {k: v for k, v in fx.items() if k not in ("name", "ui", "id", "bypass")}
         keep.append(d)
-    raw = json.dumps({"fx": keep, "dn": bool(denoise)}, sort_keys=True, ensure_ascii=True, default=str)
+    raw = json.dumps({"fx": keep, "dn": bool(denoise), "v": CHAIN_HASH_VER}, sort_keys=True, ensure_ascii=True, default=str)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -205,6 +213,78 @@ def available() -> dict[str, Any]:
             "editor": pb is not None and os.name == "nt"}
 
 
+# ---------------- yuklenemeyen eklentiler (01.12) ----------------
+# Bazi VST3'ler pedalboard'da hic yuklenmez (Windows'ta: Auburn Sounds Graillon 3 "unsupported plugin format or
+# scan failure"). Ilk hatada (yol, mtime) kalici kayda yazilir: tarz cozumu siradaki eklentiye / yerlesik yedege
+# duser, her islemede tekrar denenip gunluk dolmaz. Eklenti guncellenince (mtime degisir) yeniden denenir.
+_UNLOAD_LOCK = threading.Lock()
+_UNLOAD: dict[str, dict[str, Any]] | None = None
+
+
+def _unload_file() -> Path:
+    from app import paths
+    d = paths.DATA_DIR / "beat_settings"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "vst_unloadable.json"
+
+
+def _unload_map() -> dict[str, dict[str, Any]]:
+    global _UNLOAD
+    if _UNLOAD is None:
+        try:
+            raw = json.loads(_unload_file().read_text(encoding="utf-8"))
+            _UNLOAD = raw if isinstance(raw, dict) else {}
+        except Exception:
+            _UNLOAD = {}
+    return _UNLOAD
+
+
+def _mtime(path: str) -> float:
+    try:
+        return round(os.path.getmtime(path), 1)
+    except OSError:
+        return 0.0
+
+
+def is_unloadable(path: str) -> str:
+    """Yuklenemedigi kayitliysa hata metni, degilse ''."""
+    if not path:
+        return ""
+    with _UNLOAD_LOCK:
+        e = _unload_map().get(os.path.normcase(str(path)))
+    if not e or float(e.get("mtime") or 0.0) != _mtime(path):
+        return ""
+    return str(e.get("error") or "yüklenemiyor")
+
+
+def mark_unloadable(path: str, error: str) -> None:
+    with _UNLOAD_LOCK:
+        m = _unload_map()
+        m[os.path.normcase(str(path))] = {"error": str(error)[:240], "mtime": _mtime(path)}
+        try:
+            _unload_file().write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception:
+            log.debug("vst_unloadable yazilamadi", exc_info=True)
+
+
+def forget_unloadable(path: str = "") -> None:
+    """Kaydi sil (tek yol ya da hepsi): kullanici 'yeniden dene' dediginde."""
+    with _UNLOAD_LOCK:
+        m = _unload_map()
+        if path:
+            m.pop(os.path.normcase(str(path)), None)
+        else:
+            m.clear()
+        try:
+            _unload_file().write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
+        except Exception:
+            pass
+
+
+class PluginUnloadable(ImportError):
+    pass
+
+
 # ---------------- VST3 havuzu ----------------
 class _PluginPool:
     """Ayni yoldaki eklenti icin bos ornek havuzu: ayni ornek iki is parcaciginda ayni anda kullanilmaz;
@@ -220,7 +300,17 @@ class _PluginPool:
             lst = self._free.get(path) or []
             if lst:
                 return lst.pop()
-        plg = pb.load_plugin(path)
+        prev = is_unloadable(path)
+        if prev:
+            raise PluginUnloadable(prev)
+        try:
+            plg = pb.load_plugin(path)
+        except (ImportError, RuntimeError, ValueError) as exc:
+            msg = str(exc)
+            if "load plugin" in msg.lower() or "scan" in msg.lower() or "unsupported" in msg.lower():
+                mark_unloadable(path, msg.strip().splitlines()[-1] if msg.strip() else "yüklenemiyor")
+                raise PluginUnloadable(is_unloadable(path)) from exc
+            raise
         # B2: ilk (varsayilan) durum saklanir; havuzdan tekrar alinan ornek onceki kanalin ayarini tasimasin
         try:
             self._init[id(plg)] = bytes(plg.raw_state)
@@ -309,6 +399,14 @@ def build_plugins(pb, fx_list: list[dict[str, Any]] | None) -> tuple[list[Any], 
                 plugins.append(plg)
                 borrowed.append((vp, plg))
                 continue
+            if t == "limiter":       # canli (nedensel) yaklasim: hizli kompresor + tavan kirpici
+                c = clamp_fx(fx)
+                thr = _f(c.get("threshold_db"), -1.0)
+                plugins.append(pb.Compressor(threshold_db=thr, ratio=20.0, attack_ms=0.5,
+                                             release_ms=_f(c.get("release_ms"), 100.0)))
+                if hasattr(pb, "Clipping"):
+                    plugins.append(pb.Clipping(threshold_db=thr))
+                continue
             spec = fx_kwargs(fx)
             if spec is None or not hasattr(pb, spec[0]):
                 skipped.append(t or "?")
@@ -366,6 +464,78 @@ def _np_reverb_wet(x, sr: int, room: float, damping: float):
         wr += y if k % 2 == 0 else -y * 0.6 + y * 0.4
     norm = (1.0 - g) * 1.6
     return (np.stack([wl, wr], axis=1) * norm).astype("float32")
+
+
+def _run_min(a, w: int):
+    """out[i] = min(a[i:i+w]) (van Herk / Gil-Werman, vektorel). len(a) >= w."""
+    import numpy as np
+    n = len(a)
+    m = -(-n // w) * w
+    buf = np.full(m, np.inf)
+    buf[:n] = a
+    b = buf.reshape(-1, w)
+    g = np.minimum.accumulate(b, axis=1).ravel()
+    h = np.minimum.accumulate(b[:, ::-1], axis=1)[:, ::-1].ravel()
+    k = n - w + 1
+    return np.minimum(h[:k], g[w - 1:w - 1 + k])
+
+
+def _peak_env(x, floor_lin: float):
+    """Ornek basina tepe (kanallarin en buyugu); floor_lin*0.7 ustune cikan parcalarda 4x ust orneklemeyle ara
+    ornek tepeleri de dahil (ara tepe ornek tepesini ~3 dB'den fazla asmaz, alttakiler tavana ulasamaz)."""
+    import numpy as np
+    ax = np.max(np.abs(x), axis=1).astype("float64")
+    n = len(x)
+    chunk, pad, up = 1 << 14, 64, 4
+    for s in range(0, n, chunk):
+        if float(np.max(ax[s:s + chunk])) < floor_lin * 0.70:
+            continue
+        a, b = max(0, s - pad), min(n, s + chunk + pad)
+        seg = np.asarray(x[a:b], dtype="float64")
+        m = len(seg)
+        if m < 8:
+            continue
+        S = np.fft.rfft(seg, axis=0)
+        Z = np.zeros((m * up // 2 + 1, seg.shape[1]), dtype=complex)
+        Z[:len(S)] = S
+        y = np.max(np.abs(np.fft.irfft(Z, m * up, axis=0) * up), axis=1)
+        lo = s - a
+        cnt = min(chunk, n - s)
+        ax[s:s + cnt] = np.maximum(ax[s:s + cnt], y[lo * up:(lo + cnt) * up].reshape(cnt, up).max(axis=1))
+    return ax
+
+
+def np_limiter(data, sr: int, ceiling_db: float = -1.0, release_ms: float = 100.0, look_ms: float = 5.0):
+    """Onden bakan tepe sinirlayici (cevrimdisi, gecikmesiz, saf numpy). Gereken kazanc g=min(1, tavan/tepe);
+    once ortalanmis minimum (yaricap 2A), sonra nedensel tutma (release_ms), sonra kutu yumusatma (yaricap A).
+    Her adim minimumu korudugu icin sonuc her ornekte gereken kazancin altinda: (tahmini gercek) tepe tavani
+    asmaz; tavanin altindaki ses birim kazancla gecer. Atak = 2A rampa (A = look_ms), birakma = tutma + 2A rampa."""
+    import numpy as np
+    x = np.asarray(data, dtype="float32")
+    if x.ndim == 1:
+        x = x[:, None]
+    n = len(x)
+    if n == 0:
+        return x
+    c = 10.0 ** (float(ceiling_db) / 20.0)
+    need = np.minimum(1.0, c / np.maximum(_peak_env(x, c), 1e-12))
+    if float(need.min()) >= 1.0:
+        return x
+    a = max(1, int(round(look_ms * sr / 1000.0)))
+    hold = max(a, int(round(max(0.0, release_ms) * sr / 1000.0)))
+    r1 = 2 * a
+    g1 = _run_min(np.concatenate([np.ones(r1), need, np.ones(r1)]), 2 * r1 + 1)
+    gh = _run_min(np.concatenate([np.ones(hold), g1]), hold + 1)
+    pad = np.concatenate([np.full(a, gh[0]), gh, np.full(a, gh[-1])])
+    cs = np.concatenate([[0.0], np.cumsum(pad)])
+    g = (cs[2 * a + 1:] - cs[:-(2 * a + 1)]) / (2 * a + 1)
+    g = np.minimum(g, 1.0)
+    return (x * g[:n, None].astype("float32")).astype("float32")
+
+
+def _limiter_fx(data, sr: int, fx: dict[str, Any], pb=None):
+    c = clamp_fx(fx)
+    return np_limiter(data, sr, _f(c.get("threshold_db"), -1.0), _f(c.get("release_ms"), 100.0))
 
 
 def _reverse_reverb(data, sr: int, fx: dict[str, Any], pb=None):
@@ -429,7 +599,8 @@ def process(data, sr: int, fx_list: list[dict[str, Any]] | None, denoise: bool =
     for cu, run in runs:
         if cu:
             try:
-                out = _reverse_reverb(out, sr, run[0], pb)
+                fn = _limiter_fx if str(run[0].get("type") or "").lower() == "limiter" else _reverse_reverb
+                out = fn(out, sr, run[0], pb)
                 info["applied"] += 1
             except Exception:
                 log.debug("ozel efekt atlandi", exc_info=True)
@@ -528,6 +699,9 @@ def vst_params(path: str, query: str = "", limit: int = VST_PARAM_TOP, refresh: 
             plg = POOL.acquire(pb, path)
             table = getattr(plg, "parameters", {}) or {}
             cached = [_describe_param(k, prm) for k, prm in table.items()]
+        except PluginUnloadable as exc:
+            log.info("VST yuklenemiyor (pedalboard): %s — %s", path, exc)
+            return {"ok": False, "error": "unloadable", "message": str(exc)[:160], "params": []}
         except Exception as exc:
             log.warning("VST parametreleri okunamadi: %s", path, exc_info=True)
             return {"ok": False, "error": str(exc)[:160], "params": []}

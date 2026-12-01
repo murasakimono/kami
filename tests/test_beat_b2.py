@@ -259,7 +259,9 @@ def test_auto_threshold_follows_recording_level(st, vm):
     cq = next(f for f in q["fx"] if f["type"] == "compressor")
     cl = next(f for f in l["fx"] if f["type"] == "compressor")
     assert cl["threshold_db"] - cq["threshold_db"] == pytest.approx(20.0)
-    assert vm.expected_gr(-30.0, cq["threshold_db"], cq["ratio"]) == pytest.approx(6.0, abs=0.05) == cq["style_gr"]
+    # 01.12: yerlesik (JUCE) kompresorun peak dedektoru sesi loud_db'den D dB yuksek gorur; kesit yokken model
+    d = vm.d_model(cq["attack_ms"])
+    assert vm.expected_gr(-30.0 + d, cq["threshold_db"], cq["ratio"]) == pytest.approx(6.0, abs=0.05) == cq["style_gr"]
     kq = next(f for f in st.resolve("temiz_trap", ALL_PLUGINS, 50, True, 120, nolookup, level_db=-30.0)["fx"]
               if f.get("vst_key") == "kotelnikov")["values"]
     assert kq["threshold_db"] == pytest.approx(-38.0)
@@ -577,7 +579,9 @@ def test_api_style_resolve_measures_track(tmp_path, monkeypatch, st):
     r = api.beat_style_resolve("temiz_trap", 50, True, 120, False, proj["id"], "vocal1", lite)
     assert r["ok"] and r["key"] == "Eb" and r["level_db"] == pytest.approx(20 * math.log10(0.05 / math.sqrt(2)), abs=0.3)
     comp = next(f for f in r["fx"] if f["type"] == "compressor")
-    assert comp["threshold_db"] == pytest.approx(r["level_db"] - 8.0, abs=0.05)
+    # kesit var ama pedalboard yok (_PB_OVERRIDE False) -> model: L + D(atak) - GR/(1-1/R)
+    from app.core import beat_vstmap as vmm
+    assert comp["threshold_db"] == pytest.approx(r["level_db"] + vmm.d_model(comp["attack_ms"]) - 8.0, abs=0.05)
     r0 = api.beat_style_resolve("temiz_trap", 50, True, 120, False)            # eski imza calisir
     assert r0["ok"] and r0["level_db"] is None
     mp = api.beat_vst_main_params("C:/VST3/OTT.vst3")
@@ -697,3 +701,109 @@ def test_verify_comp_only_strips_makeup(V, st):
     co = V._comp_only(r["fx"])
     assert len(co) == 1 and co[0]["values"]["makeup"] == 0.0 and co[0]["values"]["compress"] > 0
     assert next(f for f in r["fx"] if f.get("vst_key") == "mjuc")["values"]["makeup"] > 0      # asil zincir degismedi
+
+
+# ---------------- 01.12: Windows dogrulamasindan cikan duzeltmeler ----------------
+def test_np_limiter_ceiling_and_transparency():
+    """JUCE pb.Limiter makeup + sert kirpma yapiyordu; np_limiter tavani asmaz, altindaki sese dokunmaz."""
+    from app.core import beat_fx, beat_analysis as ba
+    rng = np.random.default_rng(4)
+    t = np.arange(SR * 6) / SR
+    x = np.stack([0.3 * np.sin(2 * np.pi * 150 * t)] * 2, 1) + 0.03 * rng.standard_normal((len(t), 2))
+    x = x.astype("float32")
+    for k in range(30):
+        i = int(rng.integers(0, len(t) - 400))
+        x[i:i + 300] *= 3.5
+    for c in (-1.0, -3.0, -6.0):
+        y = beat_fx.np_limiter(x, SR, c, 80.0)
+        assert ba.true_peak_db(y) <= c + 0.05
+        assert y.shape == x.shape and np.all(np.isfinite(y))
+    q = (0.1 * np.sin(2 * np.pi * 220 * t))[:, None].repeat(2, 1).astype("float32")
+    assert np.array_equal(beat_fx.np_limiter(q, SR, -1.0), q)
+    # tepeden uzaktaki ornekler degismez (tutma + rampa disi)
+    z = np.zeros((SR * 2, 2), "float32")
+    z[SR] = 0.99
+    zz = 0.2 * np.sin(2 * np.pi * 100 * np.arange(SR * 2) / SR)
+    z += zz[:, None].astype("float32")
+    y = beat_fx.np_limiter(z, SR, -6.0, 50.0)
+    assert np.allclose(y[:SR // 2], z[:SR // 2]) and np.allclose(y[-SR // 3:], z[-SR // 3:])
+
+
+def test_limiter_fx_routes_to_numpy_and_live_approx(monkeypatch):
+    from app.core import beat_fx, beat_analysis as ba
+    monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", False)
+    t = np.arange(SR * 2) / SR
+    x = np.stack([0.9 * np.sin(2 * np.pi * 200 * t)] * 2, 1).astype("float32")
+    y, info = beat_fx.process(x, SR, [{"type": "limiter", "threshold_db": -6.0, "release_ms": 60.0}])
+    assert info["applied"] == 1 and not info["skipped"] and ba.true_peak_db(y) <= -5.95
+    assert "limiter" in beat_fx.CUSTOM_FX
+
+    class Comp:
+        def __init__(self, **kw): self.kw = kw
+
+    class Clip(Comp):
+        pass
+    fake = type("pb", (), {"Compressor": Comp, "Clipping": Clip})
+    plugins, _, skipped = beat_fx.build_plugins(fake, [{"type": "limiter", "threshold_db": -2.0, "release_ms": 90.0}])
+    assert not skipped and isinstance(plugins[0], Comp) and plugins[0].kw["threshold_db"] == -2.0
+    assert plugins[0].kw["ratio"] >= 20 and isinstance(plugins[1], Clip) and plugins[1].kw["threshold_db"] == -2.0
+    h1 = beat_fx.chain_hash([{"type": "limiter", "threshold_db": -1.0}])
+    assert beat_fx.CHAIN_HASH_VER >= 2 and len(h1) == 16
+
+
+def test_builtin_comp_threshold_bisects_on_excerpt(vm):
+    """Kesit + pedalboard varsa esik ikili aramayla bulunur: sahte kompresor (gercek GR egrisi) ile hedef tutar."""
+    t = np.arange(SR * 4) / SR
+    env = 0.02 + 0.2 * (np.sin(2 * np.pi * 0.7 * t) > 0)
+    x = (env * np.sin(2 * np.pi * 220 * t)).astype("float32")
+    key = vm.register_det(x, SR)
+
+    class Comp:
+        def __init__(self, threshold_db, ratio, attack_ms, release_ms):
+            self.t, self.r = threshold_db, ratio
+
+    class Board:
+        def __init__(self, plugins): self.c = plugins[0]
+
+        def __call__(self, a, sr):
+            lv = 20 * np.log10(np.maximum(np.abs(a), 1e-9)) + 4.0     # peak dedektor gibi +4 dB gorur
+            over = np.maximum(0.0, lv - self.c.t)
+            return a * 10 ** (-(over * (1 - 1 / self.c.r)) / 20)
+    fake = type("pb", (), {"Compressor": Comp, "Pedalboard": Board})
+    ctx = {"level_db": vm.measure_level(x, SR)["loud_db"], "det_key": key}
+    for g, r in ((4.0, 3.0), (7.0, 5.0)):
+        thr = vm.builtin_comp_threshold(ctx, g, r, 8.0, 90.0, pb=fake)
+        y = Board([Comp(thr, r, 8.0, 90.0)])(x[None, :], SR)[0]
+        assert vm.comp_gr_db(x, y, SR) == pytest.approx(g, abs=0.15)
+    assert vm.builtin_comp_threshold(ctx, 0.0, 4.0, 8.0, 90.0, pb=fake) == 0.0
+    # kesit yoksa model
+    m = vm.builtin_comp_threshold({"level_db": -20.0}, 6.0, 4.0, 3.0, 90.0)
+    assert m == pytest.approx(vm.auto_threshold(-20.0 + vm.d_model(3.0), 6.0, 4.0))
+    assert vm.d_model(3.0) > vm.d_model(8.0) > vm.d_model(30.0) >= 1.0
+
+
+def test_unloadable_plugin_falls_back(monkeypatch, tmp_path, st):
+    """Graillon 3 pedalboard'da yuklenemiyor: ilk denemede kayda yazilir, tarz siradakine / yerlesige duser."""
+    from app.core import beat_fx
+    from app import paths
+    monkeypatch.setattr(paths, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(beat_fx, "_UNLOAD", None)
+    vp = tmp_path / "Graillon 3.vst3"
+    vp.write_bytes(b"x")
+
+    class FakePb:
+        @staticmethod
+        def load_plugin(path):
+            raise ImportError("Failed to load plugin as VST3Plugin. Errors were:\n\tVST3Plugin: Unable to scan plugin")
+    with pytest.raises(beat_fx.PluginUnloadable):
+        beat_fx.POOL.acquire(FakePb, str(vp))
+    assert beat_fx.is_unloadable(str(vp))
+    assert (tmp_path / "beat_settings" / "vst_unloadable.json").is_file()
+    plugins = [{"name": "Auburn Sounds Graillon 3", "path": str(vp)}]
+    assert "graillon" not in st.installed_map(plugins)
+    import os
+    os.utime(vp, (1, 1))                          # eklenti guncellendi -> yeniden denenir
+    assert not beat_fx.is_unloadable(str(vp))
+    beat_fx.mark_unloadable(str(vp), "scan failure")
+    beat_fx.forget_unloadable(str(vp))
+    assert not beat_fx.is_unloadable(str(vp))

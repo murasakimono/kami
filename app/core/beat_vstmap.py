@@ -509,6 +509,134 @@ def measure_level(data: Any, sr: int = 48000, win: float = 0.05) -> dict[str, An
     return out
 
 
+# ---------------- yerlesik kompresor esigi (01.12, Windows'ta olculdu) ----------------
+# pedalboard Compressor (JUCE) dedektoru tam ornek hizinda PEAK izleyici, zaman sabiti t/(2*pi): sesi loud_db'den
+# D dB yuksek gorur. D ataga, release'e ve kaydin tepe/ortalama farkina bagli (sentetik vokal 3 ms'de 6.6, gercek
+# mikrofon kayitlarinda 4.1-5.3 dB): sabit bir duzeltme yanlis olur. Bu yuzden esik, kanalin kendi kesitinde
+# gercek pb.Compressor + ayni GR olcusuyle ikili aramayla bulunur (GR esige gore monoton). Kesit yoksa ya da
+# pedalboard yoksa gercek kayit ortalamasindan bir model (D_model) kullanilir.
+DET_CACHE: dict[str, tuple[Any, int]] = {}
+_THR_CACHE: dict[tuple, float] = {}
+DET_MAX_S = 30.0
+
+
+def det_excerpt(data: Any, sr: int, max_s: float = DET_MAX_S) -> Any:
+    """Mono float32 kesit: max_s'den uzunsa enerjisi en yuksek pencere (kompresorun asil calistigi bolum)."""
+    import numpy as np
+    x = np.asarray(data, dtype="float32")
+    if x.ndim == 2:
+        x = x.mean(axis=1)
+    w = int(max_s * sr)
+    if x.size <= w:
+        return np.ascontiguousarray(x)
+    hop = max(1, sr // 10)
+    e = np.cumsum(np.concatenate([[0.0], (x.astype("float64") ** 2)]))
+    starts = np.arange(0, x.size - w + 1, hop)
+    best = int(starts[int(np.argmax(e[starts + w] - e[starts]))])
+    return np.ascontiguousarray(x[best:best + w])
+
+
+def register_det(data: Any, sr: int, key: str | None = None) -> str:
+    import hashlib
+    ex = det_excerpt(data, sr)
+    k = key or hashlib.sha1(ex.tobytes()[:400000] + str((ex.size, sr)).encode()).hexdigest()[:20]
+    if len(DET_CACHE) > 64:
+        DET_CACHE.clear()
+        _THR_CACHE.clear()
+    DET_CACHE[k] = (ex, int(sr))
+    return k
+
+
+def level_info(data: Any, sr: int, key: str | None = None) -> dict[str, Any]:
+    """measure_level + det_key (yerlesik kompresor esigi icin kesit DET_CACHE'te)."""
+    m = measure_level(data, sr)
+    if m.get("loud_db") is not None:
+        m["det_key"] = register_det(data, sr, key)
+    return m
+
+
+def comp_gr_db(inp: Any, out: Any, sr: int, win: float = 0.05) -> float | None:
+    """Kompresor GR olcusu: girdinin aktif pencerelerinin en yuksek %30'unda (giris dB - cikis dB) medyani.
+    (tools/beat_verify_windows.gain_reduction_db ile ayni tanim; gecikmesiz zincir icin hizalama yok.)"""
+    import numpy as np
+
+    def fdb(v):
+        v = np.asarray(v, dtype="float64")
+        if v.ndim == 2:
+            v = v.mean(axis=1)
+        n = int(round(win * sr))
+        k = len(v) // n
+        fr = v[:k * n].reshape(k, n)
+        return 10.0 * np.log10(np.maximum(np.mean(fr * fr, axis=1), 1e-14))
+    a, b = fdb(inp), fdb(out)
+    k = min(len(a), len(b))
+    if k == 0:
+        return None
+    a, b = a[:k], b[:k]
+    act = a > max(-60.0, float(np.max(a)) - 40.0)
+    if not np.any(act):
+        return None
+    sel = act & (a >= float(np.percentile(a[act], 70)))
+    return float(np.median(a[sel] - b[sel]))
+
+
+def d_model(attack_ms: float) -> float:
+    """Kesit yokken dedektor kaymasi tahmini (gercek mikrofon kayitlari: 3 ms ~4.6, 8 ms ~3.3, 20 ms ~2 dB)."""
+    a = max(0.1, float(attack_ms))
+    return max(1.0, min(7.0, 4.6 - 1.25 * math.log(a / 3.0)))
+
+
+def builtin_comp_threshold(ctx: dict[str, Any] | None, target_gr_db: float, ratio: float, attack_ms: float,
+                           release_ms: float, pb: Any = None) -> float:
+    """Yerlesik (pedalboard) kompresorun hedef GR'yi verecegi esik (dBFS, -60..0)."""
+    g = max(0.0, float(target_gr_db))
+    r = max(1.01, float(ratio))
+    if g <= 0.05:
+        return 0.0
+    ctx = ctx or {}
+    det = DET_CACHE.get(str(ctx.get("det_key") or ""))
+    if det is not None:
+        if pb is None:
+            try:
+                from app.core import beat_fx
+                pb = beat_fx.pedalboard_module()
+            except Exception:
+                pb = None
+        if pb is not None and hasattr(pb, "Compressor"):
+            ck = (ctx.get("det_key"), round(g, 2), round(r, 3), round(float(attack_ms), 2), round(float(release_ms), 1))
+            if ck in _THR_CACHE:
+                return _THR_CACHE[ck]
+            try:
+                thr = _solve_thr(pb, det[0], det[1], g, r, float(attack_ms), float(release_ms))
+                _THR_CACHE[ck] = thr
+                return thr
+            except Exception:
+                pass
+    return auto_threshold(_level(ctx) + d_model(attack_ms), g, r, -60.0, 0.0)
+
+
+def _solve_thr(pb, x, sr: int, g: float, r: float, att: float, rel: float) -> float:
+    import numpy as np
+    x2 = np.ascontiguousarray(x[None, :], dtype="float32")
+
+    def gr(t):
+        y = pb.Pedalboard([pb.Compressor(threshold_db=float(t), ratio=r, attack_ms=att, release_ms=rel)])(x2, sr)
+        v = comp_gr_db(x, np.asarray(y)[0], sr)
+        return 0.0 if v is None else v
+    lo, hi = -60.0, 0.0
+    if gr(hi) >= g:
+        return hi
+    if gr(lo) <= g:
+        return lo
+    for _ in range(16):
+        mid = 0.5 * (lo + hi)
+        if gr(mid) > g:
+            lo = mid
+        else:
+            hi = mid
+    return round(0.5 * (lo + hi), 2)
+
+
 def auto_threshold(level_db: float | None, target_gr_db: float, ratio: float, lo: float = -60.0,
                    hi: float = 0.0) -> float:
     """Kazanc-azaltma hedefli esik: esigin L kadar ustundeki sinyalde GR = (L - T)(1 - 1/R).
