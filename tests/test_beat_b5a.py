@@ -640,3 +640,49 @@ def test_ui_wiring_static():
         for f in sorted(WEB.glob("beat*.js")):
             r = subprocess.run([node, "--check", str(f)], capture_output=True, text=True)
             assert r.returncode == 0, (f.name, r.stderr)
+
+
+# ================================================================ 7. Windows dogrulama araci (saf kisimlar + hizli calisma)
+def test_verify_tool_quick(W):
+    import importlib
+    V = importlib.import_module("tools.beat_verify_b5a")
+    assert V.check_platform(-14.2, -1.0, -14.0, -1.0) == []
+    assert len(V.check_platform(-13.0, -0.5, -14.0, -1.0)) == 2
+    assert V.check_ref({"low": 4.0}, {"low": 0.5}) == [] and V.check_ref({"low": 1.0}, {"low": 1.5})
+    out = W / "verify"
+    out.mkdir()
+    rc = V.main(["--quick", "--out", str(out)])
+    rep = json.loads((out / "b5a_rapor.json").read_text("utf-8"))
+    assert rc == 0, V.summarize(rep)
+    assert rep["platforms"] and rep["reference_match"]["after"] and len(rep["bus_presets"]) == 2
+    assert "SORUN YOK" in V.summarize(rep)
+
+
+# ================================================================ 8. MCP stdio senaryosu (gercek sunucu sureci)
+@pytest.mark.skipif(not HAS_FF, reason="ffmpeg yok")
+def test_mcp_stdio_spotify_instrumental_acapella(tmp_path):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_beat_mcp_scenario import Server
+    data = tmp_path / "data"
+    a = tmp_path / "audio"
+    a.mkdir()
+    beat = _wav(a / "beat.wav", _tone(100, 12.0, 0.12) + _tone(3000, 12.0, 0.05))
+    voc = _wav(a / "voc.wav", _tone(1000, 12.0, 0.1, 1.0, 11.0))
+    srv = Server(data)
+    try:
+        srv.tool("kb_new", name="Stdio Şarkı", bpm=120)
+        srv.tool("kb_add_audio", path=beat, track="beat", start=0)
+        srv.tool("kb_add_audio", path=voc, track="vocal1", start=0)
+        m = srv.tool("kb_master", preset="spotify")
+        assert m["settings"]["preset"] == "spotify"
+        ex = srv.tool("kb_export", kinds=["full", "instrumental", "acapella"], folder=str(tmp_path / "out"))
+        names = sorted(f["name"] for f in ex["files"])
+        assert names == ["Stdio Şarkı (Acapella).wav", "Stdio Şarkı (Instrumental).wav", "Stdio Şarkı.wav"]
+        full = next(f for f in ex["files"] if f["kind"] == "full")
+        assert abs(full["lufs"] + 14.0) < 0.5 and full["peak_db"] <= -0.95
+        assert len({f["gain_db"] for f in ex["files"]}) == 1
+        rep = srv.tool("kb_master_report")
+        assert "Spotify" in rep["summary"]
+    finally:
+        assert srv.close() == 0

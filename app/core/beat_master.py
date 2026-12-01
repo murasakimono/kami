@@ -196,7 +196,7 @@ def freqs(sr: int = SR):
 
 
 def loud_segments(m, s, sr: int = SR, seg: float = SEG_SEC, frac: float = LOUD_FRAC) -> list[tuple[int, int]]:
-    """RMS'i (M+S enerjisi) en yuksek %frac'lik seg sn'lik dilimler (sirali). Kisa sinyalde tamami."""
+    """RMS'i (M+S enerjisi) en yuksek %frac'lik (en az 3) seg sn'lik dilimler (sirali). Kisa sinyalde tamami."""
     import numpy as np
     n = len(m)
     L = int(seg * sr)
@@ -204,7 +204,7 @@ def loud_segments(m, s, sr: int = SR, seg: float = SEG_SEC, frac: float = LOUD_F
         return [(0, n)]
     k = n // L
     e = (m[:k * L] ** 2 + s[:k * L] ** 2).reshape(k, L).mean(axis=1)
-    cnt = max(1, int(math.ceil(k * frac)))
+    cnt = max(min(k, 3), int(math.ceil(k * frac)))      # kisa dosyada en az 3 dilim (tek dilim gurultulu tahmin)
     idx = np.sort(np.argsort(-e, kind="stable")[:cnt])
     return [(int(i) * L, int(i + 1) * L) for i in idx]
 
