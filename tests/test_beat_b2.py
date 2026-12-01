@@ -907,3 +907,49 @@ def test_xcorr_lag():
     assert beat_fx._xcorr_lag(np.zeros(SR), np.zeros(SR + 10), 64) == 0
     s = np.sin(2 * np.pi * 330 * np.arange(SR) / SR)                     # periyodik: en erken tepe
     assert beat_fx._xcorr_lag(s, np.concatenate([np.zeros(4), s, np.zeros(9000)]), 8192) == 4
+
+
+def test_all_vst_work_on_single_vst_thread(monkeypatch, tmp_path):
+    """JUCE mesaj is parcacigi: yukleme, parametre okuma ve isleme hep ayni 'kami-vst' is parcaciginda."""
+    import threading
+    from app.core import beat_fx
+    vp = tmp_path / "TDR Kotelnikov.vst3"
+    vp.write_bytes(b"x")
+    seen = []
+
+    class Prm:
+        raw_value, min_value, max_value, units, label = 0.5, 0.0, 1.0, "", ""
+
+    class Plg:
+        parameters = {"threshold": Prm()}
+        raw_state = b"s"
+
+        def __call__(self, x, sr, reset=True):
+            seen.append(("proc", threading.current_thread().name))
+            return x
+
+    class FakePb:
+        @staticmethod
+        def load_plugin(path):
+            seen.append(("load", threading.current_thread().name))
+            return Plg()
+    monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", FakePb)
+    beat_fx.POOL.clear()
+    x = np.zeros((SR // 10, 2), "float32")
+    res = {}
+
+    def worker(i):
+        res[i] = beat_fx.process(x, SR, [{"type": "vst3", "path": str(vp)}])[1]
+    ths = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+    for t in ths:
+        t.start()
+    for t in ths:
+        t.join()
+    beat_fx.vst_params(str(vp), refresh=True)
+    assert all(r["applied"] == 1 for r in res.values())
+    assert seen and {name for _, name in seen} == {"kami-vst"}
+    assert beat_fx.vst_run(lambda: threading.current_thread().name) == "kami-vst"
+    assert beat_fx.vst_run(lambda: beat_fx.vst_run(lambda: 7)) == 7           # yeniden girisli
+    with pytest.raises(ZeroDivisionError):
+        beat_fx.vst_run(lambda: 1 / 0)                                        # hata cagirana iletilir
+    beat_fx.POOL.clear()

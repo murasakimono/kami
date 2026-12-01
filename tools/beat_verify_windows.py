@@ -358,7 +358,13 @@ def _test_values_for(key: str) -> dict[str, Any]:
 
 
 def verify_params(pb, inst: dict[str, Any]) -> dict[str, Any]:
-    from app.core import beat_vstmap
+    """Tum is VST is parcaciginda (Kami'deki gibi): JUCE mesaj is parcacigi tutarli kalsin."""
+    from app.core import beat_fx
+    return beat_fx.vst_run(_verify_params, pb, inst)
+
+
+def _verify_params(pb, inst: dict[str, Any]) -> dict[str, Any]:
+    from app.core import beat_fx, beat_vstmap
     out: dict[str, Any] = {}
     for key, plg in inst.items():
         if key not in beat_vstmap.PLUGINS:

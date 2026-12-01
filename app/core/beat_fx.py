@@ -285,6 +285,52 @@ class PluginUnloadable(ImportError):
     pass
 
 
+# ---------------- tek VST is parcacigi (01.12, Windows'ta olculdu) ----------------
+# JUCE, VST'ye ILK dokunan is parcacigini "mesaj is parcacigi" yapar; baska is parcaciklari sonradan eklenti
+# yukleyemez/sifirlayamaz ("must be reloaded on the main thread": TDR Kotelnikov, IVGI2, MJUCjr ...). Kami'de
+# isler her seferinde farkli pywebview/MCP is parcacigindan gelir -> VST'ler rastgele yuklenemiyor ya da
+# atlaniyordu. Tum pedalboard VST isleri (yukleme, parametre okuma, isleme) bu tek kalici is parcacigindan gecer.
+class _VstThread:
+    def __init__(self) -> None:
+        import queue
+        self._q: Any = queue.Queue()
+        self._t: threading.Thread | None = None
+        self._lock = threading.Lock()
+
+    def _loop(self) -> None:
+        while True:
+            fn, a, kw, fut = self._q.get()
+            if not fut.set_running_or_notify_cancel():
+                continue
+            try:
+                fut.set_result(fn(*a, **kw))
+            except BaseException as exc:          # noqa: BLE001 - cagirana aynen iletilir
+                fut.set_exception(exc)
+
+    def is_current(self) -> bool:
+        return self._t is not None and threading.current_thread() is self._t
+
+    def run(self, fn, *a, **kw):
+        if self.is_current():
+            return fn(*a, **kw)
+        with self._lock:
+            if self._t is None or not self._t.is_alive():
+                self._t = threading.Thread(target=self._loop, name="kami-vst", daemon=True)
+                self._t.start()
+        from concurrent.futures import Future
+        fut: Future = Future()
+        self._q.put((fn, a, kw, fut))
+        return fut.result()
+
+
+VST_THREAD = _VstThread()
+
+
+def vst_run(fn, *a, **kw):
+    """fn'i VST is parcaciginda calistir (zaten oradaysa dogrudan)."""
+    return VST_THREAD.run(fn, *a, **kw)
+
+
 # ---------------- VST3 havuzu ----------------
 class _PluginPool:
     """Ayni yoldaki eklenti icin bos ornek havuzu: ayni ornek iki is parcaciginda ayni anda kullanilmaz;
@@ -304,7 +350,7 @@ class _PluginPool:
         if prev:
             raise PluginUnloadable(prev)
         try:
-            plg = pb.load_plugin(path)
+            plg = vst_run(pb.load_plugin, path)
         except (ImportError, RuntimeError, ValueError) as exc:
             msg = str(exc)
             if "load plugin" in msg.lower() or "scan" in msg.lower() or "unsupported" in msg.lower():
@@ -322,6 +368,10 @@ class _PluginPool:
         return self._init.get(id(plugin))
 
     def release(self, path: str, plugin: Any) -> None:
+        if id(plugin) in TAINTED:
+            TAINTED.discard(id(plugin))
+            self._init.pop(id(plugin), None)
+            return
         with self._lock:
             lst = self._free.setdefault(path, [])
             if len(lst) < 3:
@@ -606,7 +656,10 @@ def process(data, sr: int, fx_list: list[dict[str, Any]] | None, denoise: bool =
                 log.debug("ozel efekt atlandi", exc_info=True)
                 info["skipped"].append(str(run[0].get("type") or "?"))
         elif pb is not None:
-            out = _process_pb(pb, out, sr, run, info)
+            if any(str(f.get("type") or "").lower() == "vst3" for f in run):
+                out = vst_run(_process_pb, pb, out, sr, run, info)
+            else:
+                out = _process_pb(pb, out, sr, run, info)
         else:
             for fx in run:
                 r = _numpy_fallback(out, fx, sr)
@@ -625,6 +678,7 @@ def process(data, sr: int, fx_list: list[dict[str, Any]] | None, denoise: bool =
 # on-dolgusu (ic durum bosalir; MJUCjr'de ana is parcacigi sonucuyla fark -75 dB) + gecikme telafisi (reset=False
 # yolunda pedalboard eklenti gecikmesini telafi etmez; IVGI2 4 ornek) capraz korelasyonla.
 NORESET: set[str] = set()
+TAINTED: set[int] = set()           # basarisiz reset gormus ornekler: havuza geri konmaz
 NORESET_FLUSH_S = 1.0
 NORESET_PAD = 8192
 
@@ -690,8 +744,11 @@ def _run_chain_each(plugins: list[Any], paths: dict[int, str], x2, sr: int):
         except RuntimeError as exc:
             if not (path and _is_main_thread_reload(exc)):
                 raise
+            # Normalde VST is parcacigi mesaj is parcacigidir ve buraya dusulmez. Dusulduyse (JUCE'ye once baska is
+            # parcacigi dokunmus): basarisiz reset ornegi kalici bozar (olculdu: -24.7 dB fark) -> taze ornek.
             NORESET.add(path)
-            log.info("VST ana is parcacigi disinda sifirlanamiyor, on-dolgu yolu: %s", path)
+            log.info("VST sifirlanamiyor (mesaj is parcacigi baska), on-dolgu yolu: %s", path)
+            TAINTED.add(id(plg))
             y = _noreset_call(plg, y, sr)
         if y.ndim == 1:
             y = y[None, :]
@@ -778,20 +835,21 @@ def vst_params(path: str, query: str = "", limit: int = VST_PARAM_TOP, refresh: 
     with _PARAM_LOCK:
         cached = None if refresh else _PARAM_CACHE.get(key)
     if cached is None:
-        plg = None
-        try:
+        def _read():
             plg = POOL.acquire(pb, path)
-            table = getattr(plg, "parameters", {}) or {}
-            cached = [_describe_param(k, prm) for k, prm in table.items()]
+            try:
+                table = getattr(plg, "parameters", {}) or {}
+                return [_describe_param(k, prm) for k, prm in table.items()]
+            finally:
+                POOL.release(path, plg)
+        try:
+            cached = vst_run(_read)
         except PluginUnloadable as exc:
             log.info("VST yuklenemiyor (pedalboard): %s — %s", path, exc)
             return {"ok": False, "error": "unloadable", "message": str(exc)[:160], "params": []}
         except Exception as exc:
             log.warning("VST parametreleri okunamadi: %s", path, exc_info=True)
             return {"ok": False, "error": str(exc)[:160], "params": []}
-        finally:
-            if plg is not None:
-                POOL.release(path, plg)
         with _PARAM_LOCK:
             _PARAM_CACHE[key] = cached
     q = str(query or "").strip().lower()

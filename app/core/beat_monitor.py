@@ -199,7 +199,7 @@ class Monitor:
             self._board, self._air, self._borrowed = None, None, []
             pb = beat_fx.pedalboard_module()
             if ch["fx"] and pb is not None:
-                plugins, borrowed, skipped = beat_fx.build_plugins(pb, ch["fx"])
+                plugins, borrowed, skipped = beat_fx.vst_run(beat_fx.build_plugins, pb, ch["fx"])   # 01.12: VST is parcacigi
                 self._borrowed = borrowed
                 if skipped:
                     self._notes.append("skipped:" + ",".join(skipped))
