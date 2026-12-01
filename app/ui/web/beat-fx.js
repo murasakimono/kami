@@ -297,7 +297,8 @@
   function activeSends(tr, buses) {
     const s = tr?.sends && typeof tr.sends === "object" ? tr.sends : {};
     if (!Object.keys(s).length && !(Array.isArray(tr?.throws) && tr.throws.length)) return {};
-    const live = new Set((buses || []).filter((b) => b && !b.mute).map((b) => b.id));
+    const solo = (buses || []).some((b) => b && b.solo && !b.mute);       // B5a: bus solo -> yalniz solo bus'lar duyulur
+    const live = new Set((buses || []).filter((b) => b && !b.mute && (!solo || b.solo)).map((b) => b.id));
     const out = {};
     for (const [k, v] of Object.entries(s)) if (live.has(k) && v !== null && Number(v) > SEND_OFF_DB) out[k] = Number(v);
     // B3: yalniz efekt atmasi olan bus da aktif (Python active_sends ile ayni; zarf sunucuda render edilir)

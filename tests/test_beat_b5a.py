@@ -617,3 +617,26 @@ def test_mcp_master_export_scenario(W):
     assert "bus1" not in proj["tracks"][1]["sends"] and len(proj["buses"]) == 3
     _call(M, "kb_undo")
     assert any(x["id"] == "bus1" for x in bs.load_project(pid)["project"]["buses"]), "kb_undo bus'i geri getirir"
+
+
+def test_ui_wiring_static():
+    """Arayuz: master paneli, cikti penceresi, bus FX rafi baglantilari ve JS sozdizimi."""
+    html = (WEB / "beat.html").read_text("utf-8")
+    js = (WEB / "beat.js").read_text("utf-8")
+    mjs = (WEB / "beat-master.js").read_text("utf-8")
+    for el in ("masterPanel", "mstPreset", "mstMode", "mstReport", "exportDlg", "expRun", "beat-master.js"):
+        assert el in html, el
+    for call in ("beat_master_info", "beat_master_preview", "beat_master_report", "beat_export_start", "beat_export_status",
+                 "beat_export_cancel", "beat_open_folder"):
+        assert call in mjs, call
+    assert "beat_bus_preset" in js and "data-busfx" in js and "data-bussolo" in js and "master: PROJ?.master" in js
+    from app.ui.api import Api
+    for m in ("beat_master_info", "beat_master_preview", "beat_master_report", "beat_bus_preset", "beat_export_start",
+              "beat_export_status", "beat_export_cancel", "beat_export_tracks", "beat_pick_folder", "beat_open_folder"):
+        assert callable(getattr(Api, m)), m
+    assert {"beat_master_preview", "beat_master_report", "beat_bus_preset"} <= Api.JOB_METHODS
+    node = shutil.which("node")
+    if node:
+        for f in sorted(WEB.glob("beat*.js")):
+            r = subprocess.run([node, "--check", str(f)], capture_output=True, text=True)
+            assert r.returncode == 0, (f.name, r.stderr)

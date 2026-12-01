@@ -1472,3 +1472,44 @@ body.kb-sim-on .kb-transport { box-shadow: 0 0 0 1px rgba(245, 158, 11, .55); bo
   color: #86EFAC; font: 700 10.5px/15px "Chakra Petch", system-ui, sans-serif;
 }
 .kb-tune-badge.off { opacity: .5; text-decoration: line-through; }
+
+/* ---------------- B5a: Master paneli, Ciktilar penceresi, bus FX ---------------- */
+.kb-master { width: 420px; max-height: calc(100vh - 80px); overflow: auto; }
+.kb-export { width: 460px; max-height: calc(100vh - 80px); overflow: auto; }
+.kb-mst-desc { color: var(--mut); line-height: 1.45; }
+.kb-mst-seg { display: flex; gap: 0; border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
+.kb-mst-seg button { flex: 1; height: 28px; background: var(--well); color: var(--mut); border: 0; border-right: 1px solid var(--line); cursor: pointer; font: inherit; }
+.kb-mst-seg button:last-child { border-right: 0; }
+.kb-mst-seg button.on { background: rgba(56, 189, 248, .14); color: #38BDF8; }
+.kb-mst-chips { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; }
+.kb-mst-chip { height: 26px; padding: 0 9px; border-radius: 3px; border: 1px solid var(--line); background: var(--well); color: var(--tx); cursor: pointer; font: inherit; }
+.kb-mst-chip.on { border-color: #38BDF8; color: #38BDF8; background: rgba(56, 189, 248, .08); }
+.kb-mst-chip:disabled { opacity: .4; cursor: default; }
+.kb-mst-advice { color: #38BDF8; line-height: 1.45; }
+.kb-mst-advice div + div { color: #F59E0B; }
+.kb-mst-abrow { display: flex; align-items: center; gap: 8px; }
+.kb-mst-report:empty { display: none; }
+.kb-mst-report { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--well); }
+.kb-mst-nums { display: flex; gap: 12px; flex-wrap: wrap; }
+.kb-mst-nums b { font-size: 15px; color: var(--tx); }
+.kb-mst-ref { line-height: 1.45; }
+.kb-exp-kinds { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; }
+.kb-exp-note { line-height: 1.4; }
+.kb-exp-folder { flex: 1; min-width: 0; height: 26px; background: var(--well); border: 1px solid var(--line); color: var(--tx); border-radius: 3px; padding: 0 6px; }
+.kb-exp-live { display: flex; flex-direction: column; gap: 2px; padding-left: 4px; }
+.kb-exp-prog { display: flex; flex-direction: column; gap: 4px; }
+.kb-exp-bar { height: 6px; border-radius: 3px; background: var(--well); overflow: hidden; }
+.kb-exp-bar i { display: block; height: 100%; width: 3%; background: #14F195; transition: width .3s; }
+.kb-exp-results { margin: 0; padding-left: 16px; line-height: 1.5; max-height: 180px; overflow: auto; }
+.kb-exp-results:empty { display: none; }
+.kb-exp-results li span { display: block; }
+#expClip input[type=number], #expFadeIn, #expFadeOut { width: 54px; }
+.kb-bus-strip.sel { box-shadow: inset 2px 0 0 #38BDF8; background: rgba(56, 189, 248, .10); }
+.kb-bus-strip b[data-busname] { cursor: text; }
+.kb-bus-add { height: 26px; display: flex; align-items: center; padding: 0 8px 0 14px; }
+.kb-bus-add .kb-sel { height: 22px; font-size: 11px; }
+.kb-bus-strip { gap: 4px; padding: 0 6px 0 12px; }
+.kb-bus-strip b[data-busname] { min-width: 44px; max-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-bus-strip input[type="range"] { min-width: 34px; }
+.kb-bus-strip .kb-ms, .kb-bus-strip .kb-del { flex: none; }
+.kb-master .kb-ref-row b { width: 112px; }

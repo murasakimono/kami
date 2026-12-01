@@ -45,7 +45,9 @@
     <div class="kb-actions">
       <button type="button" class="btn" id="refPick" title="Referans şarkı: seç, seviye eşitle, spektrum karşılaştır">Referans…</button>
       <button type="button" class="btn kb-ab" id="abToggle" disabled title="Miks ↔ Referans anında geçiş (B) — aynı zaman konumu, seviye eşitlenmiş">A/B: Miks</button>
-      <button type="button" class="btn ok" id="mixdownBtn" title="Klip düzenlemeleri + kanal efektleriyle WAV (-14 LUFS)">Bounce (-14 LUFS)</button>
+      <button type="button" class="btn" id="masterBtn" title="Master: hedef platform (Spotify, Apple Music...), referansa göre / ton, A/B, rapor">Master…</button>
+      <button type="button" class="btn ok" id="mixdownBtn" title="Klip düzenlemeleri + kanal efektleri + master ayarıyla WAV">Bounce (Genel -14)</button>
+      <button type="button" class="btn" id="exportBtn" title="Çıktılar: tam şarkı, enstrümantal, akapella, canlı (TV track), stem'ler, TikTok/Reels kesiti">Çıktılar…</button>
       <button type="button" class="btn pri" id="toStudioBtn">🎬 Lirik Video</button>
     </div>
   </header>
@@ -502,6 +504,67 @@
     </aside>
   </main>
 
+  <!-- B5a: Master paneli -->
+  <div class="kb-refbox kb-master" id="masterPanel" hidden role="dialog" aria-labelledby="mstTitle">
+    <div class="kb-refbox-head"><b id="mstTitle">Master</b><button type="button" class="btn ic" id="mstClose" title="Kapat">✕</button></div>
+    <label class="kb-ref-row" title="Şarkıyı nereye yükleyeceksin? Her platform sesi kendi hedefine getirir."><span>Hedef</span><select id="mstPreset" class="kb-sel"></select></label>
+    <div class="kb-mst-desc" id="mstPresetDesc"></div>
+    <div class="kb-ref-row" id="mstCustom" hidden><span>Özel</span>
+      <input type="number" id="mstTarget" min="-30" max="-6" step="0.5" title="Hedef entegre ses seviyesi"><span>LUFS</span>
+      <input type="number" id="mstCeiling" min="-6" max="0" step="0.1" title="Gerçek tepe tavanı"><span>dBTP</span></div>
+    <div class="kb-mst-seg" id="mstMode" role="tablist">
+      <button type="button" data-mode="platform" title="Yalnız seviye: hedef LUFS + tepe tavanı (miksin tonuna dokunmaz)">Platform</button>
+      <button type="button" data-mode="reference" title="Seçtiğin şarkının ton dengesine benzet (Matchering mantığı), sonra hedef seviyeye getir">Referansa göre</button>
+      <button type="button" data-mode="style" title="Referanssız: sıcak / parlak / vuruş tonu, glue, genişlik">Ton</button>
+    </div>
+    <div id="mstRefBox" hidden>
+      <div class="kb-ref-file"><span id="mstRefName" class="kb-mut"></span>
+        <button type="button" class="btn" id="mstRefChoose">Dosya seç…</button>
+        <button type="button" class="btn" id="mstRefUseProj" hidden title="Üstteki Referans A/B şarkısını kullan">Proje ref.</button></div>
+      <label class="kb-ref-row" title="0 = dokunma, 100 = referansın ton dengesine tam benzet (±12 dB sınırlı). Çift tık: varsayılan"><span>Güç</span>
+        <input type="range" id="mstAmount" min="0" max="100" step="5"><b class="kb-num" id="mstAmountVal"></b></label>
+      <label class="kb-ref-row" title="Referanslar genelde -8 LUFS civarı kulüp seviyesidir; platformlar onu kısar. Varsayılan: platform hedefi."><span>Seviye</span>
+        <select id="mstLevel" class="kb-sel"><option value="platform">Platform hedefi (önerilen)</option><option value="reference">Referans kadar yüksek</option></select></label>
+    </div>
+    <div id="mstStyleBox" hidden>
+      <div class="kb-ref-row"><span>Ton</span><div class="kb-mst-chips" id="mstTone"></div></div>
+      <label class="kb-ref-row" title="Hafif bus kompresörü (oran 2, atak 30 ms): miksi birbirine yapıştırır. Çift tık: kapalı"><span>Glue</span>
+        <input type="range" id="mstGlue" min="0" max="100" step="5"><b class="kb-num" id="mstGlueVal"></b></label>
+      <label class="kb-ref-row" title="Stereo genişlik (50 = değişmez). Bas (120 Hz altı) her zaman ortada kalır. Çift tık: varsayılan"><span>Genişlik</span>
+        <input type="range" id="mstWidth" min="0" max="100" step="5"><b class="kb-num" id="mstWidthVal"></b></label>
+    </div>
+    <label class="kb-chk" title="Referans/ton/glue/genişlik atlanır; yalnız seviye + sınırlayıcı"><input type="checkbox" id="mstBypass"><span>Renk adımlarını kapat</span></label>
+    <div class="kb-mst-advice" id="mstAdvice"></div>
+    <div class="kb-mst-abrow"><button type="button" class="btn" id="mstPrev" title="Master'lı miksin en yüksek 20 sn'si; master'sız ve referans aynı seviyeye eşitlenir">Önizle</button>
+      <div class="kb-mst-chips" id="mstAB"></div></div>
+    <div class="kb-mst-report" id="mstReport"></div>
+    <div class="kb-pop-btns"><button type="button" class="btn" id="mstMeasure" title="Tüm şarkıyı master'layıp ölç: LUFS, tepe, LRA, platform tahminleri">Raporu hesapla</button>
+      <button type="button" class="btn ok" id="mstBounce">Bounce</button></div>
+  </div>
+
+  <!-- B5a: Ciktilar penceresi -->
+  <div class="kb-refbox kb-export" id="exportDlg" hidden role="dialog" aria-labelledby="expTitle">
+    <div class="kb-refbox-head"><b id="expTitle">Çıktılar</b><button type="button" class="btn ic" id="expClose" title="Kapat">✕</button></div>
+    <div class="kb-exp-kinds" id="expKinds"></div>
+    <div class="kb-mut kb-exp-note">Enstrümantal / akapella / canlı sürümler tam şarkının master kazancını aynen alır (ayrı ayrı yükseltilmez; seviyeler tutarlı).</div>
+    <label class="kb-ref-row"><span>Biçim</span><select id="expFormat" class="kb-sel"></select></label>
+    <div class="kb-ref-file"><input type="text" id="expFolder" class="kb-exp-folder" title="Çıktı klasörü"><button type="button" class="btn" id="expFolderPick">Klasör…</button></div>
+    <label class="kb-chk" id="expDryRow" hidden><input type="checkbox" id="expDry"><span>Akapella kuru (efektsiz)</span></label>
+    <div id="expLive" hidden><div class="kb-mut">Canlı sürümde kapanacak vokaller:</div><div class="kb-exp-live" id="expLiveList"></div></div>
+    <div id="expClip" hidden>
+      <label class="kb-ref-row"><span>Kesit</span><select id="expClipLen" class="kb-sel"></select><select id="expClipSec" class="kb-sel"></select></label>
+      <label class="kb-ref-row" title="Fade in / out (0.3-1 sn)"><span>Fade</span><input type="number" id="expFadeIn" min="0.3" max="1" step="0.1" value="0.5"><span>/</span><input type="number" id="expFadeOut" min="0.3" max="1" step="0.1" value="1"><span>sn</span></label>
+      <label class="kb-ref-row"><span>Biçim</span><select id="expClipFmt" class="kb-sel"></select></label>
+    </div>
+    <label class="kb-chk" id="expZipRow" hidden><input type="checkbox" id="expZip"><span>Stem'leri ayrıca .zip yap</span></label>
+    <label class="kb-ref-row"><span>Sanatçı</span><input type="text" id="expArtist" class="kb-exp-folder" placeholder="etikete yazılır"></label>
+    <div class="kb-exp-prog" id="expProg" hidden><div class="kb-exp-bar"><i id="expProgBar"></i></div><span id="expProgTxt" class="kb-mut"></span></div>
+    <ul class="kb-exp-results" id="expResults"></ul>
+    <div class="kb-pop-btns"><button type="button" class="btn ok" id="expRun">Hepsini çıkar</button>
+      <button type="button" class="btn" id="expCancel" hidden>İptal</button>
+      <button type="button" class="btn" id="expOpen" hidden>Klasörü aç</button></div>
+  </div>
+
   <div class="kb-refbox" id="refBox" hidden role="dialog" aria-labelledby="refTitle">
     <div class="kb-refbox-head"><b id="refTitle">Referans A/B</b><button type="button" class="btn ic" id="refClose" title="Kapat">✕</button></div>
     <div class="kb-ref-file"><span id="refName" class="kb-mut">Referans seçilmedi</span>
@@ -541,6 +604,7 @@
   <script src="beat-sim.js"></script>
   <script src="beat-style.js"></script>
   <script src="beat-library.js"></script>
+  <script src="beat-master.js"></script>
   <script src="beat.js"></script>
 </body>
 </html>

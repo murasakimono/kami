@@ -1552,7 +1552,7 @@
         const te = Number.isFinite(seg.te) ? seg.te : Math.max(seg.ts, ...vol.map((p) => p[0]), ...pan.map((p) => p[0])) + 0.001;
         const g = Eng.bus.get(tr.id), pn = Eng.pan.get(tr.id);
         const base = Number(tr.volume_db) || 0;
-        if (vol.length && g) BA.schedule(g.gain, vol, seg.ts, te, toCtx, (db) => dbToGain(base + db), 0.02, 0, from);
+        if (vol.length && g && !Eng.busSolo) BA.schedule(g.gain, vol, seg.ts, te, toCtx, (db) => dbToGain(base + db), 0.02, 0, from);
         if (pan.length && pn) BA.schedule(pn.pan, pan, seg.ts, te, toCtx, (v) => clamp(v, -1, 1), 0, 0, from);
       }
     }
@@ -1754,9 +1754,11 @@
       Eng.bus = new Map(); Eng.pan = new Map();
       Eng.dry = new Map(); Eng.dryLast = new Map();
       Eng.audTr = new Set(trs.filter((t) => !(t.mute || (hasSolo && !t.solo))).map((t) => t.id));
+      const busSolo = (proj()?.buses || []).some((b) => b && b.solo && !b.mute);   // B5a: bus solo -> yalniz bus donusleri
+      Eng.busSolo = busSolo;
       for (const tr of trs) {
         const g = track(ac.createGain());
-        g.gain.value = dbToGain(tr.volume_db);
+        g.gain.value = busSolo ? 0 : dbToGain(tr.volume_db);
         const pan = ac.createStereoPanner ? ac.createStereoPanner() : null;
         if (pan) { pan.pan.value = clamp(Number(tr.pan) || 0, -1, 1); g.connect(pan); pan.connect(Out.mixOut); track(pan); Eng.pan.set(tr.id, pan); }
         else g.connect(Out.mixOut);

@@ -24,8 +24,11 @@
   let TL = null;
   // ---- Revize 4: efekt duzenleme seviyesi + parametre paneli + efektli onizleme ----
   let FX_LEVEL = "track";     // "track" | "clip"
+  let FX_BUS = "";            // B5a: dolu = FX rafi bu bus'in zincirini duzenler (kanal/klip yerine)
   let FX_OPEN = null;         // acik parametre paneli: { level, tid, cid, idx }
   let PREV = null;            // BeatFx.createPreview
+  let MASTER = null;          // B5a: BeatMaster (master paneli + ciktilar)
+  let MASTER_INFO = null;     // B5a: platformlar, bus onayarlari, bicimler
   let CLEAN = null;           // 2b: BeatClean (Temizle paneli)
   // ---- Asama 1d/1e ----
   let LIB = null;             // BeatLibrary (beat rafi + fikirler)
@@ -135,6 +138,7 @@
     const fs = await api()?.beat_fx_schema?.().catch(() => null);
     if (fs?.ok && window.BeatFx) BeatFx.setSchema(fs);
     fillFxSelects();
+    initMaster();
     initListen();
     loadStyles();
     renderVsts();
@@ -172,6 +176,16 @@
   }
 
   /** 1e: beat rafi + fikir rafi paneli. */
+  /** B5a: master paneli + ciktilar penceresi (beat-master.js). */
+  function initMaster() {
+    if (!window.BeatMaster) return;
+    MASTER = BeatMaster.create({
+      api, getProj: () => PROJ, edit: (label, fn) => edit(label, fn), flushSave: () => flushSave(),
+      runJob: (n, a) => runJob(n, a), setStatus: (t) => setStatus(t), stopTimeline: () => TL?.stop(),
+    });
+    MASTER.init().then((r) => { if (r?.ok) { MASTER_INFO = r; PRESET_SEL_BUS = null; if (PROJ) renderProject(); } });
+  }
+
   function initLibrary() {
     if (!window.BeatLibrary || LIB) return;
     LIB = BeatLibrary.init({
@@ -201,9 +215,11 @@
     fixMcpSigs();
     api()?.beat_set_current?.(PROJ.id)?.catch?.(() => null);   // B1: MCP "acik proje" = bu
     if (!opts.keepHistory) { UNDO.length = 0; REDO.length = 0; TL?.clearSel(); }
+    FX_BUS = "";
     renderProject();
     syncReference();
     refreshAutoBuses();
+    MASTER?.refresh();
     if (!opts.keepView) { TL?.setPlayhead(0, false); TL?.fit(); }
     if (r.recovered) setStatus("⚠ Proje dosyası bozuktu — son otomatik kayıttan kurtarıldı.");
     hideAlign();
@@ -233,7 +249,8 @@
   // 1c: bolum haritasi, soz zamanlari ve analizden gelen BPM/ton da geri al kapsaminda
   const snap = () => JSON.stringify({ tracks: PROJ?.tracks || [], latency_ms: PROJ?.latency_ms || 0,
     sections: PROJ?.sections || [], lyric_times: PROJ?.lyric_times || null, bpm: PROJ?.bpm, key: PROJ?.key,
-    buses: PROJ?.buses || null });                       // 2b: bus ses/mute geri alinabilir
+    buses: PROJ?.buses || null,                          // 2b: bus ses/mute geri alinabilir
+    master: PROJ?.master || null });                     // B5a: master ayari geri alinabilir
   function restore(s) {
     const d = JSON.parse(s);
     PROJ.tracks = d.tracks;
@@ -243,7 +260,10 @@
     if (d.bpm != null) PROJ.bpm = d.bpm;
     if (d.key != null) PROJ.key = d.key;
     if (Array.isArray(d.buses)) PROJ.buses = d.buses;
+    if (d.master) PROJ.master = d.master;
+    if (FX_BUS && !(PROJ.buses || []).some((b) => b.id === FX_BUS)) FX_BUS = "";
     TL?.pruneSelection();
+    MASTER?.refresh();
   }
   function pushUndo(before) {
     UNDO.push(before);
@@ -458,8 +478,11 @@
     return h && h.tr.id === selTrack()?.id ? h : null;
   }
   /** Duzenlenen zincir: { tr, clip, level, chain, owner } — owner.fx zincirin sahibi (kanal ya da klip). */
+  function fxBus() { return FX_BUS ? (PROJ?.buses || []).find((b) => b.id === FX_BUS) || null : null; }
   function fxCtx() {
     const tr = selTrack();
+    const bus = fxBus();
+    if (bus) { if (!Array.isArray(bus.fx)) bus.fx = []; return { tr, clip: null, level: "bus", owner: bus, chain: bus.fx, bus }; }
     const h = selClipHit();
     const level = FX_LEVEL === "clip" && h ? "clip" : "track";
     const owner = level === "clip" ? h.clip : tr;
@@ -511,13 +534,15 @@
   function renderFxRack() {
     const c = fxCtx();
     const tr = c.tr;
-    $("#fxTargetName").textContent = tr ? tr.name : "—";
-    $("#selTrackHint").textContent = tr ? `${tr.name} seçili` : "";
-    $("#vstTargetInfo").textContent = c.level === "clip" ? `Hedef: Klip · ${clipName(tr, c.clip)}` : `Hedef kanal: ${tr ? tr.name : "Ana Vokal"}`;
+    $("#fxTargetName").textContent = c.level === "bus" ? `Bus: ${c.bus.name}` : tr ? tr.name : "—";
+    $("#selTrackHint").textContent = c.level === "bus" ? `${c.bus.name} bus'ı seçili` : tr ? `${tr.name} seçili` : "";
+    $("#vstTargetInfo").textContent = c.level === "bus" ? `Hedef: Bus · ${c.bus.name}` : c.level === "clip" ? `Hedef: Klip · ${clipName(tr, c.clip)}` : `Hedef kanal: ${tr ? tr.name : "Ana Vokal"}`;
+    fillPresetSel(c.level === "bus");
     // seviye sekmeleri: Kanal / Klip
     const h = selClipHit();
     $("#fxLevelTabs").innerHTML = `<button type="button" class="kb-fx-lv ${c.level === "track" ? "on" : ""}" data-lv="track" role="tab" title="Kanalın efekt zinciri (tüm kliplere, klip efektlerinden sonra)">Kanal: ${esc(tr?.name || "—")}</button>`
-      + (h ? `<button type="button" class="kb-fx-lv ${c.level === "clip" ? "on" : ""}" data-lv="clip" role="tab" title="Yalnız bu klibin efektleri (kanal zincirinden ÖNCE uygulanır)">Klip: ${esc(clipName(h.tr, h.clip))}${BeatClips.hasClipFx(h.clip) ? " ●" : ""}</button>` : "");
+      + (h && c.level !== "bus" ? `<button type="button" class="kb-fx-lv ${c.level === "clip" ? "on" : ""}" data-lv="clip" role="tab" title="Yalnız bu klibin efektleri (kanal zincirinden ÖNCE uygulanır)">Klip: ${esc(clipName(h.tr, h.clip))}${BeatClips.hasClipFx(h.clip) ? " ●" : ""}</button>` : "")
+      + (c.level === "bus" ? `<button type="button" class="kb-fx-lv on" data-lv="bus" role="tab" title="Bus efekt zinciri: send'lerin gittiği dönüş kanalı (%100 ıslak; seviye send ile)">Bus: ${esc(c.bus.name)}</button>` : "");
     $("#fxClipOpts").hidden = c.level !== "clip";
     if (c.level === "clip") {
       $("#fxSkipTrack").checked = !!c.clip.skip_track_fx;
@@ -525,9 +550,11 @@
       $("#fxClipInfo").textContent = c.clip.stack_id ? "Destede efekt aktif take'e ait" : "";
     }
     const fx = c.chain;
-    const scope = c.level === "clip" ? `${esc(tr.id)}:${esc(c.clip.id)}` : esc(tr?.id || "");
+    const scope = c.level === "bus" ? `bus_${esc(c.bus.id)}` : c.level === "clip" ? `${esc(tr.id)}:${esc(c.clip.id)}` : esc(tr?.id || "");
     if (!fx.length) {
-      $("#fxRack").innerHTML = `<div class="kb-mut" style="display:grid;place-items:center;padding:8px">${c.level === "clip"
+      $("#fxRack").innerHTML = `<div class="kb-mut" style="display:grid;place-items:center;padding:8px">${c.level === "bus"
+        ? "Bu bus'ta efekt yok — “+ Efekt…”, VST3 sekmesi ya da “Bus önayarı…” ile ekle (%100 ıslak kullan)."
+        : c.level === "clip"
         ? "Bu klipte efekt yok — “+ Efekt…” ile ekle (kanal zincirinden önce uygulanır)."
         : "Bu kanalda FX yok — “+ Efekt…”, sağdaki VST3 sekmesi veya şablon ile ekle."}</div>`;
     } else {
@@ -546,6 +573,25 @@
     renderStyle(c);
     renderAdlibQuick(c);
     renderMixRow(c);
+    if (c.level === "bus") {                  // B5a: bus duzenlenirken kanal kontrolleri gizli
+      if ($("#styBar")) $("#styBar").hidden = true;
+      $("#adlibQuick").hidden = true;
+      $("#sendBox").innerHTML = `<span class="kb-mut">${esc(c.bus.name)} bus'ı düzenleniyor — kanala dönmek için “Kanal” sekmesi.</span>`;
+      $("#roomBox").hidden = true;
+    } else if ($("#styBar")) $("#styBar").hidden = false;
+  }
+  /** B5a: sablon secicisi kanal onayarlari ya da bus onayarlari (Kisa oda, Buyuk salon, Plate, delay'ler). */
+  let PRESET_SEL_BUS = null;
+  function fillPresetSel(bus) {
+    if (PRESET_SEL_BUS === bus) return;
+    PRESET_SEL_BUS = bus;
+    if (bus) {
+      $("#fxPresetSel").innerHTML = '<option value="">Bus önayarı…</option>' + (MASTER_INFO?.bus_presets || [])
+        .map((p) => `<option value="bus:${esc(p.id)}" title="${esc(p.desc)}">${esc(p.name)}</option>`).join("");
+    } else {
+      $("#fxPresetSel").innerHTML = '<option value="">Şablon…</option>' + Object.entries(PRESETS)
+        .map(([k, v]) => `<option value="${esc(k)}">${esc(v.name)}</option>`).join("");
+    }
   }
 
   /** Acik paneli (varsa) gecerli zincirdeki module yeniden baglar; modul yoksa kapatir. */
@@ -553,7 +599,8 @@
     c = c || fxCtx();
     const P = $("#fxPanel");
     if (!FX_OPEN || !window.BeatFx) { if (!P.hidden) BeatFx?.closePanel(P); return; }
-    const sameOwner = FX_OPEN.level === c.level && FX_OPEN.tid === c.tr?.id && (c.level === "track" || FX_OPEN.cid === c.clip?.id);
+    const sameOwner = FX_OPEN.level === c.level && (c.level === "bus" ? FX_OPEN.bus === c.bus.id
+      : FX_OPEN.tid === c.tr?.id && (c.level === "track" || FX_OPEN.cid === c.clip?.id));
     const fx = sameOwner ? c.chain[FX_OPEN.idx] : null;
     if (!fx) { FX_OPEN = null; BeatFx.closePanel(P); return; }
     if (P.__fx === fx && !P.hidden) return;      // ayni nesne: surgu suruklenirken yeniden kurma
@@ -563,12 +610,12 @@
     const c = fxCtx();
     const fx = c.chain[idx];
     if (!fx || !window.BeatFx) return;
-    FX_OPEN = { level: c.level, tid: c.tr.id, cid: c.clip?.id || "", idx };
+    FX_OPEN = { level: c.level, tid: c.tr?.id || "", cid: c.clip?.id || "", bus: c.bus?.id || "", idx };
     const P = $("#fxPanel");
     P.__fx = fx;
     BeatFx.openPanel({
       el: P, fx, api, runJob,
-      title: `${fxLabel(fx)} · ${c.level === "clip" ? "Klip" : c.tr.name}`,
+      title: `${fxLabel(fx)} · ${c.level === "bus" ? "Bus " + c.bus.name : c.level === "clip" ? "Klip" : c.tr.name}`,
       snap,
       onInput: () => {
         const card = $(`#fxRack [data-fxi="${idx}"] .kb-fx-param`);
@@ -598,16 +645,56 @@
     </div>`;
   }
   function busStripsHtml() {
-    return (PROJ?.buses || []).map((b) => {
+    const buses = PROJ?.buses || [];
+    const max = MASTER_INFO?.max_buses || 4;
+    return buses.map((b) => {
       const v = Number(b.volume_db) || 0;
-      const eng = (b.fx || []).map((f) => f.name || f.type).join(" → ");
-      return `<div class="kb-bus-strip ${b.mute ? "muted" : ""}" data-bus="${esc(b.id)}" title="${esc(b.name)} bus'ı: ${esc(eng || "efekt yok")}">
-        <b>${esc(b.name)}</b><span class="kb-mut">BUS</span>
+      const eng = (b.fx || []).filter((f) => !f.bypass).map((f) => f.name || f.type).join(" → ");
+      return `<div class="kb-bus-strip ${b.mute ? "muted" : ""} ${FX_BUS === b.id ? "sel" : ""}" data-bus="${esc(b.id)}" title="${esc(b.name)} bus'ı: ${esc(eng || "efekt yok")}">
+        <b data-busname="${esc(b.id)}" title="${esc(b.name)} (bus) — çift tık: yeniden adlandır">${esc(b.name)}</b>
         <input type="range" data-busvol="${esc(b.id)}" min="-24" max="6" step="0.5" value="${v}" title="Bus ses seviyesi">
         <span class="kb-db-val">${v > 0 ? "+" : ""}${v} dB</span>
+        <button type="button" class="kb-ms ${FX_BUS === b.id ? "a-on" : ""}" data-busfx="${esc(b.id)}" title="Bus efekt zincirini alttaki FX rafında düzenle (ekle/kaldır/sırala, VST, önayar)">FX</button>
         <button type="button" class="kb-ms ${b.mute ? "m-on" : ""}" data-busmute="${esc(b.id)}" title="Bus'ı sessize al">M</button>
+        <button type="button" class="kb-ms ${b.solo ? "s-on" : ""}" data-bussolo="${esc(b.id)}" title="Yalnız bu bus'ın dönüşünü dinle (kuru kanallar susar; bounce da öyle olur)">S</button>
+        <button type="button" class="kb-del" data-busdel="${esc(b.id)}" title="Bus'ı kaldır (send'leri de silinir; geri alınabilir)">×</button>
       </div>`;
-    }).join("");
+    }).join("") + (buses.length < max ? `<div class="kb-bus-add"><select class="kb-sel" data-busadd title="Yeni bus (en fazla ${max})">
+        <option value="">+ Bus…</option><option value="__empty">Boş bus</option>
+        ${(MASTER_INFO?.bus_presets || []).map((p) => `<option value="${esc(p.id)}" title="${esc(p.desc)}">${esc(p.name)}</option>`).join("")}
+      </select></div>` : "");
+  }
+  /** B5a: bus onayari (Python cozumler: kuruluysa Supermassive / MDelay gercek parametre adlariyla). */
+  async function busPresetFx(pid) {
+    const r = await runJob("beat_bus_preset", [pid, Number(PROJ?.bpm) || 120, true]);
+    if (!r?.ok) { setStatus("Bus önayarı alınamadı: " + (r?.error || "?")); return null; }
+    return r;
+  }
+  async function addBus(presetId) {
+    if (!PROJ || (PROJ.buses || []).length >= (MASTER_INFO?.max_buses || 4)) return;
+    let fx = [], name = "", engine = "builtin";
+    if (presetId !== "__empty") {
+      const r = await busPresetFx(presetId);
+      if (!r) return;
+      fx = r.fx || []; name = r.name || ""; engine = r.engine || "builtin";
+    }
+    const ids = new Set((PROJ.buses || []).map((b) => b.id));
+    let i = 1;
+    while (ids.has(`bus${i}`)) i++;
+    const id = `bus${i}`;
+    edit(`Bus eklendi: ${name || "Bus " + i}`, () => {
+      PROJ.buses = (PROJ.buses || []).concat([{ id, name: name || `Bus ${i}`, fx, volume_db: 0, mute: false, engine }]);
+      delete PROJ.buses_auto;
+    });
+    FX_BUS = id;
+    FX_OPEN = null;
+    renderProject();
+  }
+  function openBusFx(bid) {
+    FX_BUS = FX_BUS === bid ? "" : bid;
+    FX_OPEN = null;
+    renderProject();
+    if (FX_BUS) setStatus(`FX rafı: ${(fxBus() || {}).name} bus'ı`);
   }
   const SEND_MIN = -60;
   function renderMixRow(c) {
@@ -790,7 +877,11 @@
       onLoopChange: () => { syncLoopUi(); scheduleSave(); },
       onSectionClick: (sec) => sectionToLoop(sec),
       // R4
-      onSelection: () => { if (FX_OPEN?.level === "clip") FX_OPEN = null; autoClipLevel(); renderFxRack(); },
+      onSelection: () => {
+        if (FX_OPEN?.level === "clip") FX_OPEN = null;
+        if (FX_BUS && [...(TL?.selection() || [])].length) { FX_BUS = ""; FX_OPEN = null; }   // B5a: klip secilince kanal rafina don
+        autoClipLevel(); renderFxRack();
+      },
       onClipFx: (tid, cid) => clipFx(tid, cid),
       onRegionFx: (tid, cid, a, b) => regionFx(tid, cid, a, b),
       onThrow: (tid, cid, a, b, kind, note) => throwFx(tid, cid, a, b, kind, note),
@@ -911,6 +1002,7 @@
   function selectTrack(tid) {
     if (!tid || tid === SEL_TID) return;
     SEL_TID = tid;
+    if (FX_BUS) { FX_BUS = ""; document.querySelectorAll(".kb-bus-strip").forEach((x) => x.classList.remove("sel")); }
     document.querySelectorAll(".kb-head").forEach((x) => x.classList.toggle("sel", x.dataset.tid === SEL_TID));
     document.querySelectorAll(".kb-tl-lane").forEach((x) => x.classList.toggle("sel", x.dataset.lane === SEL_TID));
     FX_OPEN = null;
@@ -1403,6 +1495,24 @@
       if (tr?.automation?.[p]?.length) edit(`${p === "pan" ? "Pan" : "Ses"} otomasyonu temizlendi`, () => { tr.automation[p] = []; });
     } else if (b.dataset.busmute) {
       edit("Bus mute", () => { const bb = (PROJ.buses || []).find((x) => x.id === b.dataset.busmute); if (bb) bb.mute = !bb.mute; });
+    } else if (b.dataset.bussolo) {           // B5a: bus solo (yalniz o bus'in donusu)
+      edit("Bus solo", () => { const bb = (PROJ.buses || []).find((x) => x.id === b.dataset.bussolo); if (bb) { if (bb.solo) delete bb.solo; else bb.solo = true; } delete PROJ.buses_auto; });
+    } else if (b.dataset.busfx) {
+      openBusFx(b.dataset.busfx);
+    } else if (b.dataset.busdel) {
+      const bb = (PROJ.buses || []).find((x) => x.id === b.dataset.busdel);
+      if (!bb) return;
+      const users = (PROJ.tracks || []).filter((t) => (t.sends && bb.id in t.sends) || (t.throws || []).some((x) => x.bus === bb.id)).length;
+      if (users && !confirm(`“${bb.name}” bus'ına ${users} kanal gönderiyor; bus ve send'leri kaldırılsın mı? (Ctrl+Z ile geri alınır)`)) return;
+      if (FX_BUS === bb.id) FX_BUS = "";
+      edit(`Bus kaldırıldı: ${bb.name}`, () => {
+        PROJ.buses = (PROJ.buses || []).filter((x) => x.id !== bb.id);
+        delete PROJ.buses_auto;
+        for (const t of PROJ.tracks || []) {
+          if (t.sends) delete t.sends[bb.id];
+          if (Array.isArray(t.throws)) t.throws = t.throws.filter((x) => x.bus !== bb.id);
+        }
+      });
     } else if (b.dataset.deltrack) {
       const tr = PROJ.tracks.find((x) => x.id === b.dataset.deltrack);
       if (!tr) return;
@@ -1446,6 +1556,13 @@
   $("#atOk").onclick = addTrackFromPop;
   $("#atName").addEventListener("keydown", (e) => { if (e.key === "Enter") addTrackFromPop(); else if (e.key === "Escape") $("#addTrackPop").hidden = true; e.stopPropagation(); });
   $("#tlHeads").addEventListener("dblclick", (e) => {
+    const bn = e.target.closest("[data-busname]");
+    if (bn && PROJ) {                         // B5a: bus adi
+      const bb = (PROJ.buses || []).find((x) => x.id === bn.dataset.busname);
+      const nm = bb ? prompt("Bus adı", bb.name) : null;
+      if (bb && nm && nm.trim()) edit("Bus adı", () => { bb.name = nm.trim().slice(0, 32); delete PROJ.buses_auto; });
+      return;
+    }
     const b = e.target.closest("b[data-rename]");
     if (!b || !PROJ) return;
     const tid = b.dataset.rename;
@@ -1552,6 +1669,10 @@
     } else if (el.dataset.busvol) {
       const before = el.dataset.before;
       if (before) { delete el.dataset.before; commitFrom("Bus ses seviyesi", before); }
+    } else if (el.dataset.busadd !== undefined && el.value) {   // B5a: yeni bus (en fazla 4)
+      const v = el.value;
+      el.value = "";
+      addBus(v);
     } else if (el.dataset.lat) {
       edit("Kanal gecikmesi", () => { const tr = PROJ.tracks.find((x) => x.id === el.dataset.lat); if (tr) tr.latency_ms = +el.value || 0; });
     } else if (el.dataset.vol || el.dataset.pan) {
@@ -1639,9 +1760,11 @@
   $("#fxLevelTabs").addEventListener("click", (e) => {
     const b = e.target.closest("[data-lv]");
     if (!b) return;
+    if (b.dataset.lv === "bus") return;
+    FX_BUS = "";
     FX_LEVEL = b.dataset.lv;
     FX_OPEN = null;
-    renderFxRack();
+    renderProject();
   });
   $("#fxAddSel").addEventListener("change", (e) => {
     const v = e.target.value;
@@ -1654,9 +1777,17 @@
     fxEdit(`${BeatFx.label(f)} eklendi`, (c) => { const ch = ownerChain(c); ch.push(f); at = ch.length - 1; });
     if (at >= 0) openFxPanel(at);
   });
-  $("#fxPresetSel").addEventListener("change", (e) => {
+  $("#fxPresetSel").addEventListener("change", async (e) => {
     const k = e.target.value;
     e.target.value = "";
+    if (k.startsWith("bus:")) {               // B5a: bus onayari
+      const bid = FX_BUS;
+      const r = await busPresetFx(k.slice(4));
+      if (!r || !PROJ || FX_BUS !== bid) return;
+      FX_OPEN = null;
+      fxEdit(`Bus önayarı: ${r.name}${r.engine === "vst" ? " (VST)" : ""}`, (c) => { if (c.bus) { c.bus.fx = r.fx; c.bus.engine = r.engine; delete PROJ.buses_auto; } });
+      return;
+    }
     const p = PRESETS[k];
     if (!p || !PROJ) return;
     FX_OPEN = null;
@@ -2052,7 +2183,7 @@
     const c = fxCtx();
     if (!c.tr) return;
     let at = -1;
-    fxEdit(`${b.dataset.vstname} → ${c.level === "clip" ? "klip" : c.tr.name} zincirine eklendi.`, (cc) => {
+    fxEdit(`${b.dataset.vstname} → ${c.level === "bus" ? c.bus.name + " bus" : c.level === "clip" ? "klip" : c.tr.name} zincirine eklendi.`, (cc) => {
       const ch = ownerChain(cc);
       ch.push({ type: "vst3", name: b.dataset.vstname, path: b.dataset.addvst });
       at = ch.length - 1;
@@ -2078,15 +2209,15 @@
     if (!PROJ) return;
     const btn = $("#mixdownBtn");
     btn.disabled = true;
-    setStatus("Bounce alınıyor (klipler + efektler, -14 LUFS)…");
+    setStatus("Bounce alınıyor (klipler + efektler + master)…");
     try {
       await flushSave();
       TL?.stop();
       const A = api();
-      const r = A?.beat_bounce ? await A.beat_bounce(PROJ.id, "", -14.0) : await A?.beat_render_mixdown?.(PROJ.id, "", -14.0);
+      const r = A?.beat_bounce ? await A.beat_bounce(PROJ.id, "") : await A?.beat_render_mixdown?.(PROJ.id, "");
       if (r?.ok) {
         PROJ.last_mixdown = r.path;
-        setStatus("✓ Bounce hazır: " + r.path);
+        setStatus("✓ Bounce hazır: " + r.path + (r.master?.summary ? ` — ${r.master.summary}` : ""));
         $("#lufsMsg").textContent = `LUFS: ${r.lufs ?? "—"} · Peak: ${r.peak_db ?? "—"} dB`;
         await playPath(r.path, `${PROJ.name} (Mixdown)`);
         showRelease(r.release_warnings);
