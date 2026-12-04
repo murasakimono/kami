@@ -520,6 +520,11 @@ def report_path() -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for _s in (sys.stdout, sys.stderr):   # Windows konsolu cp1254: rapordaki ok/ozel karakterler cokertmesin
+        try:
+            _s.reconfigure(errors="replace")
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(description="Kami Beat B2 Windows doğrulama aracı")
     ap.add_argument("--quick", action="store_true", help="önizleme süresi ve bounce olmadan")
     ap.add_argument("--out", default="", help="rapor.json yolu (varsayılan %%LOCALAPPDATA%%\\Kami\\data\\beat_verify)")

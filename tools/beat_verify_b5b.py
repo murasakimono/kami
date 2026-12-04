@@ -327,6 +327,11 @@ def report_dir() -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for _s in (sys.stdout, sys.stderr):   # Windows konsolu cp1254: rapordaki ok/ozel karakterler cokertmesin
+        try:
+            _s.reconfigure(errors="replace")
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(description="Kami Beat B5b Windows doğrulama (vokal gibi + sürümler + bulut yedeği)")
     ap.add_argument("--ref", default="", help="Referans şarkı (modern, iyi mixlenmiş; yoksa sentetik)")
     ap.add_argument("--pid", default="", help="Kami Beat proje kimliği (yalnız okunur; işlemler geçici kopyada)")

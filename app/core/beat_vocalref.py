@@ -723,8 +723,11 @@ def compare(ref: dict[str, Any], fp: dict[str, Any], who: str = "seninkinden") -
         if word != "benzer":
             unit = f" (%{a * 100:.0f} ↔ %{b * 100:.0f})" if m["key"] == "in15" else \
                 f" ({d:+.1f}{(' ' + m['unit']) if m['unit'] else ''})"
+            extra = ""
+            if m["key"] == "air_db" and d > 30.0:      # kayitta bu bantta neredeyse sinyal yok: EQ ile kapanmaz
+                extra = " — senin kaydında 10-16 kHz'de neredeyse sinyal yok (mikrofon/kayıt sınırı); EQ bunu tam kapatamaz"
             lines.append((z, f"Referansın vokali {who} {word} {direction}{unit}"
-                             + (" — güven düşük" if cf < 0.4 else "") + "."))
+                             + (" — güven düşük" if cf < 0.4 else "") + extra + "."))
     rc, uc = ref.get("rev_class") or "", fp.get("rev_class") or ""
     if rc:
         txt = f"Referansta yankı: {CLASS_TR.get(rc, rc)}"
@@ -1161,23 +1164,33 @@ def build(ref: dict[str, Any], dry: dict[str, Any], x_dry, sr: int = SR, amount:
                     after[k] = dry[k]
             after.setdefault("conf", {}).update({k: (dry.get("conf") or {}).get(k, 0) for k in ("sat", "tune")})
         rounds.append({"tour": tour + 1, "engine": info["engine"], "skipped": info["skipped"],
-                       "distance": distances(ref, after), "level_match_db": lm, "fp": after})
+                       "distance": distances(ref, after), "level_match_db": lm, "fp": after,
+                       "_fx": fx, "_sends": dict(sends), "_bus": bus, "_res": res, "_t": copy.deepcopy(t)})
         resid = tone_distance(ref, after)
         if tour + 1 >= tours or resid is None or resid < 1.0:
             break
         corr = eq_curve(ref, after, 100.0 * 0.8)          # kalan farkin %80'i (asiri duzeltme yok)
         t["eq_curve"] = _add_curves(t["eq_curve"], corr) if t["eq_curve"] else corr
         t.setdefault("notes", []).append(f"2. tur: kalan ton farkı {resid:.1f} dB -> EQ eğrisi inceltildi.")
+    # en iyi tur (toplam uzaklik en dusuk) secilir: 2. tur EQ'yu inceltirken baska olcutu bozabilir
+    # (Windows'ta Miras referansinda 2. tur yanki kuyrugunu 0.39 -> 2.51 kotulestirdi, toplam 2.02 -> 2.15).
+    best = min(rounds, key=lambda r: (total_distance(r["distance"]), r["tour"]))
+    fx, sends, bus, res, t = best["_fx"], best["_sends"], best["_bus"], best["_res"], best["_t"]
+    if best is not rounds[-1]:
+        t.setdefault("notes", []).append(
+            f"{rounds[-1]['tour']}. tur toplamda daha uzak çıktı ({total_distance(rounds[-1]['distance']):.2f} > "
+            f"{total_distance(best['distance']):.2f}); {best['tour']}. turun zinciri kullanıldı.")
     before_d = distances(ref, dry)
-    after_fp = rounds[-1]["fp"]
+    after_fp = best["fp"]
     report = verify_report(ref, dry, after_fp, current)
     name = f"Referans: {ref_name}"[:60]
     return {"ok": True, "name": name, "targets": t, "fx": fx, "sends": sends, "bus": bus,
             "steps": res["steps"] if res else [], "vst_total": res["vst_total"] if res else 0,
             "vst_installed": res["vst_installed"] if res else 0, "rounds": [
-                {k: v for k, v in r.items() if k != "fp"} for r in rounds],
-            "before": before_d, "after": rounds[-1]["distance"], "after_fp": after_fp, "report": report,
-            "level_match_db": rounds[-1]["level_match_db"], "engine": rounds[-1]["engine"]}
+                {k: v for k, v in r.items() if k != "fp" and not k.startswith("_")} for r in rounds],
+            "chosen_tour": best["tour"],
+            "before": before_d, "after": best["distance"], "after_fp": after_fp, "report": report,
+            "level_match_db": best["level_match_db"], "engine": best["engine"]}
 
 
 def total_distance(d: dict[str, float]) -> float:

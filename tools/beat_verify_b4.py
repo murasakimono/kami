@@ -337,6 +337,11 @@ def report_dir() -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for _s in (sys.stdout, sys.stderr):   # Windows konsolu cp1254: rapordaki ok/ozel karakterler cokertmesin
+        try:
+            _s.reconfigure(errors="replace")
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(description="Kami Beat B4 Windows doğrulama (gerçek time_stretch)")
     ap.add_argument("--vocal", default="", help="Gerçek vokal WAV (isteğe bağlı)")
     ap.add_argument("--key", default="Am")
