@@ -109,6 +109,10 @@ async function buildMic() {
       S.rnWasm ||= await m.loadRnnoise({ url: BASE + "s/rnnoise.wasm", simdUrl: BASE + "s/rnnoise_simd.wasm" });
       if (!S.rnLoaded) { await S.ctx.audioWorklet.addModule(BASE + "s/rnnoise-worklet.js"); S.rnLoaded = true; }
       const rn = new m.RnnoiseWorkletNode(S.ctx, { wasmBinary: S.rnWasm, maxChannels: 1 });
+      // Bircok Windows mikrofonu channelCount:1 istenmesine ragmen 2 kanal verir; RNNoise yalniz 1. kanali isler,
+      // 2. kanal sessiz kalir -> karsi taraf sesi yalniz soldan duyar (Opus stereo=1 bunu oldugu gibi tasir).
+      // Girisi tek kanala indir (iki kanalin ortalamasi); sonraki dugumler mono'yu iki kanala esit dagitir.
+      rn.channelCount = 1; rn.channelCountMode = "explicit"; rn.channelInterpretation = "speakers";
       node.connect(rn); node = rn;
     } catch (e) { console.warn("RNNoise", e); toast("Güçlü gürültü engelleme açılamadı; tarayıcınınki kullanılıyor."); }
   }
@@ -136,7 +140,10 @@ async function buildMic() {
       gateGain.gain.setTargetAtTime(tgt, S.ctx.currentTime, rms >= thr ? 0.01 : 0.06);
     }, 25);
   }
-  const dest = S.ctx.createMediaStreamDestination(); node.connect(dest);
+  // mikrofon izi her zaman mono: hangi efekt/cihaz olursa olsun sol-sag dengesizligi karsiya gitmez
+  const dest = S.ctx.createMediaStreamDestination();
+  dest.channelCount = 1; dest.channelCountMode = "explicit"; dest.channelInterpretation = "speakers";
+  node.connect(dest);
   const track = dest.stream.getAudioTracks()[0];
   if (S.mic && S.core && S.micSid) S.core.replaceTrack(S.micSid, S.mic, track);
   S.mic = track; S.micAn = an;
