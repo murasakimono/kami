@@ -18,34 +18,79 @@ i{display:inline-block;width:8px;height:8px;border-radius:50%;background:#F5B94A
 <p style="font-size:13px"><i></i>bekleniyor…</p></div></div>
 <script>setInterval(()=>fetch(location.href,{cache:"no-store"}).then(r=>{if(r.status!==503)location.reload()}).catch(()=>{}),8000)</script></body></html>`;
 
-export default {
-  async fetch(req, env) {
-    const url = new URL(req.url);
-    if (url.pathname === "/_kami/set" && req.method === "POST") {
-      if (!env.SET_KEY || req.headers.get("x-kami-key") !== env.SET_KEY) return new Response("no", { status: 403 });
-      const b = await req.json().catch(() => ({}));
-      if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(b.target || "") && b.target !== "") return new Response("bad", { status: 400 });
+// 06.12.2026: KV ucretsiz gunluk okuma sinirina takilinca ROOM.get istisna atiyor -> "Error 1101".
+// Artik hedef bellekte (60 sn) + Cache API'de (veri merkezi basina, limitsiz) tutulur; KV yalniz yedek.
+const MEM = { target: null, host: null, at: 0, hostAt: 0 };
+const TTL = 60_000;
+
+async function kvGet(env, key) {
+  try { return await env.ROOM.get(key, { cacheTtl: 300 }); } catch { return undefined; }   // undefined = KV hatasi
+}
+const CKEY = (k) => new Request("https://kami-oda.internal/" + k);
+async function cacheGet(k) {
+  try { const r = await caches.default.match(CKEY(k)); return r ? await r.text() : undefined; } catch { return undefined; }
+}
+async function cachePut(k, v) {
+  try { await caches.default.put(CKEY(k), new Response(v, { headers: { "cache-control": "max-age=604800" } })); } catch { /* yok */ }
+}
+async function getTarget(env) {
+  const now = Date.now();
+  if (MEM.target !== null && now - MEM.at < TTL) return MEM.target;
+  const c = await cacheGet("target");
+  if (c !== undefined) { MEM.target = c; MEM.at = now; return c; }
+  const v = await kvGet(env, "target");
+  if (v !== undefined) { MEM.target = v || ""; MEM.at = now; await cachePut("target", MEM.target); }
+  else if (MEM.target !== null) MEM.at = now - TTL + 10_000;   // KV yok: eskiyle 10 sn daha devam, sonra yeniden dene
+  return MEM.target || "";
+}
+async function getHost(env) {
+  const now = Date.now();
+  if (MEM.host !== null && now - MEM.hostAt < 10 * TTL) return MEM.host;
+  const c = await cacheGet("host");
+  if (c !== undefined) { MEM.host = c; MEM.hostAt = now; return c; }
+  const v = await kvGet(env, "host");
+  if (v !== undefined) { MEM.host = v || ""; MEM.hostAt = now; }
+  return MEM.host || "";
+}
+
+async function handle(req, env) {
+  const url = new URL(req.url);
+  if (url.pathname === "/_kami/set" && req.method === "POST") {
+    if (!env.SET_KEY || req.headers.get("x-kami-key") !== env.SET_KEY) return new Response("no", { status: 403 });
+    const b = await req.json().catch(() => ({}));
+    if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(b.target || "") && b.target !== "") return new Response("bad", { status: 400 });
+    MEM.target = b.target || ""; MEM.at = Date.now();
+    await cachePut("target", MEM.target);
+    if (b.host) { MEM.host = String(b.host).slice(0, 40); MEM.hostAt = Date.now(); await cachePut("host", MEM.host); }
+    try {
       await env.ROOM.put("target", b.target || "");
       if (b.host) await env.ROOM.put("host", String(b.host).slice(0, 40));
-      return new Response("ok");
-    }
-    if (url.pathname === "/" || url.pathname === "/favicon.ico") return new Response("", { status: 404 });
-    const target = await env.ROOM.get("target", { cacheTtl: 30 });
-    const offline = async () => new Response(OFFLINE(await env.ROOM.get("host", { cacheTtl: 300 })), {
-      status: 503, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
-    if (!target) return offline();
-    const up = new URL(url.pathname + url.search, target);
-    const init = { method: req.method, headers: new Headers(req.headers), redirect: "manual" };
-    init.headers.delete("host");
-    if (!["GET", "HEAD"].includes(req.method)) init.body = await req.arrayBuffer();
-    try {
-      const r = await fetch(up, init);
-      if ([502, 503, 530].includes(r.status) && req.method === "GET" && (req.headers.get("accept") || "").includes("text/html")) return offline();
-      const h = new Headers(r.headers);
-      h.set("cache-control", h.get("cache-control") || "no-store");
-      return new Response(r.body, { status: r.status, headers: h });
-    } catch {
-      return req.method === "GET" ? offline() : new Response("offline", { status: 503 });
-    }
+    } catch { return new Response("ok", { headers: { "x-kami-kv": "fail" } }); }   // bellek + Cache API'de duruyor
+    return new Response("ok");
+  }
+  if (url.pathname === "/" || url.pathname === "/favicon.ico") return new Response("", { status: 404 });
+  const offline = async () => new Response(OFFLINE(await getHost(env)), {
+    status: 503, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+  const target = await getTarget(env);
+  if (!target) return offline();
+  const up = new URL(url.pathname + url.search, target);
+  const init = { method: req.method, headers: new Headers(req.headers), redirect: "manual" };
+  init.headers.delete("host");
+  if (!["GET", "HEAD"].includes(req.method)) init.body = await req.arrayBuffer();
+  try {
+    const r = await fetch(up, init);
+    if ([502, 503, 530].includes(r.status) && req.method === "GET" && (req.headers.get("accept") || "").includes("text/html")) return offline();
+    const h = new Headers(r.headers);
+    h.set("cache-control", h.get("cache-control") || "no-store");
+    return new Response(r.body, { status: r.status, headers: h });
+  } catch {
+    return req.method === "GET" ? offline() : new Response("offline", { status: 503 });
+  }
+}
+
+export default {
+  async fetch(req, env) {
+    try { return await handle(req, env); }
+    catch { return new Response("Kami Oda gecici bir hata verdi, birkac saniye sonra yenile.", { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "retry-after": "3" } }); }
   },
 };
