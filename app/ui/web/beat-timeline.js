@@ -195,15 +195,15 @@
     const secBase = (n) => (root.BeatLyrics ? root.BeatLyrics.sectionBase(n) : String(n || "").toLowerCase());
     const secColor = (n) => SEC_COL[secBase(n)] || "#A3E635";
     function sections() { const a = proj()?.sections; return Array.isArray(a) ? a : []; }
-    function drawSections() {
+    function drawSections(preview) {
       if (!el.secs) return;
-      const secs = sections();
+      const secs = Array.isArray(preview) ? preview : sections();   // B6a: kenar surukleme canli onizlemesi
       el.secs.style.width = contentWidth() + "px";
       el.secs.innerHTML = secs.map((sc) => {
         const st = Number(sc.start) || 0, en = Number(sc.end) || 0;
         const bpl = Number(sc.bars_per_line) > 0 ? ` · ${sc.bars_per_line} bar/satır` : "";
         return `<div class="kb-sec" data-sec="${esc(sc.id)}" style="left:${t2x(st)}px;width:${Math.max(2, t2x(en - st))}px;--sc:${secColor(sc.name)}"
-          title="${esc(sc.name)}${bpl} — tıkla: döngü bölgesi yap · çift tık: yeniden adlandır · sağ tık: böl / birleştir"><span>${esc(sc.name)}</span></div>`;
+          title="${esc(sc.name)}${bpl} — tıkla: döngü bölgesi yap · çift tık: yeniden adlandır · sağ tık: böl / birleştir · kenarı sürükle: sınırı taşı (Alt: ızgarasız)"><span>${esc(sc.name)}</span></div>`;
       }).join("") || `<div class="kb-sec-empty">Bölüm yok — Beat kanalına ses ekleyince otomatik çıkar ya da "Analiz et"e bas</div>`;
       S.curSec = undefined;
       markCurSec();
@@ -269,12 +269,66 @@
         a2.splice(i, 1);
       });
     }
+    // ---- B6a: bolum kenarini surukleme (komsu ortak kenar birlikte; en kisa 1 olcu; olcu basina yapisir, Alt: serbest) ----
+    const SEC_EDGE_PX = 6;
+    let SECDRAG = null, secDragEnded = 0;
+    function secEdgeAt(ev) {
+      const d = ev.target.closest?.(".kb-sec");
+      if (!d || ev.target.tagName === "INPUT") return null;
+      const rc = d.getBoundingClientRect();
+      if (ev.clientX - rc.left <= SEC_EDGE_PX) return { sid: d.dataset.sec, edge: "start" };
+      if (rc.right - ev.clientX <= SEC_EDGE_PX) return { sid: d.dataset.sec, edge: "end" };
+      return null;
+    }
+    function secT(ev) { return Math.max(0, x2t(ev.clientX - el.secs.getBoundingClientRect().left)); }
+    function secEdgeResult(D, ev) {
+      const end = projectEnd();
+      return BTR.setSectionEdge(D.orig, D.sid, D.edge, secT(ev), bpm(), Number(proj()?.grid_offset) || 0,
+        !ev.altKey, end > 0 ? end : null);
+    }
     if (el.secs) {
+      el.secs.addEventListener("pointermove", (ev) => {
+        if (!SECDRAG) { el.secs.style.cursor = secEdgeAt(ev) ? "col-resize" : ""; return; }
+        const D = SECDRAG;
+        if (!D.moved && Math.abs(ev.clientX - D.x0) < 3) return;
+        D.moved = true;
+        D.res = secEdgeResult(D, ev);
+        if (D.res.ok) {
+          drawSections(D.res.sections);
+          showTip(ev.clientX, ev.clientY, D.res.t, D.edge === "start" ? "Bölüm başı" : "Bölüm sonu");
+        }
+      });
+      el.secs.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0) return;
+        const hit = secEdgeAt(ev);
+        if (!hit) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        el.secs.setPointerCapture(ev.pointerId);
+        SECDRAG = { ...hit, x0: ev.clientX, moved: false, res: null, orig: JSON.parse(JSON.stringify(sections())) };
+        document.body.classList.add("kb-dragging");
+      });
+      const secUp = () => {
+        const D = SECDRAG;
+        if (!D) return;
+        SECDRAG = null;
+        document.body.classList.remove("kb-dragging");
+        hideTip();
+        if (!D.moved) return;
+        secDragEnded = Date.now();            // ardindan gelen 'click' dongu bolgesi yapmasin
+        const r = D.res;
+        if (r?.ok && JSON.stringify(r.sections) !== JSON.stringify(D.orig)) {
+          opts.edit("Bölüm kenarı", () => { proj().sections = r.sections; });
+        } else drawSections();
+      };
+      el.secs.addEventListener("pointerup", secUp);
+      el.secs.addEventListener("pointercancel", secUp);
       // tek tik kisa gecikmeyle: cift tik (yeniden adlandir) dongu bolgesini yerinden oynatmasin
       let secClickT = 0;
       el.secs.addEventListener("click", (ev) => {
         const d = ev.target.closest(".kb-sec");
         if (!d || ev.target.tagName === "INPUT") return;
+        if (Date.now() - secDragEnded < 400) return;   // B6a: kenar surukleme bitti
         clearTimeout(secClickT);
         if (ev.detail > 1) return;
         const id = d.dataset.sec;

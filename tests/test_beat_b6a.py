@@ -534,3 +534,126 @@ def test_api_move_clip_to_track(M, tmp_path):
     bad = Api.beat_move_clip_to_track(api, pid, c1, "olmayan")
     assert not bad["ok"] and bad["error"]
     assert "beat_move_clip_to_track" in Api.JOB_METHODS
+
+
+# ================================================================ 3) bolum kenari surukleme
+def _secs():
+    # 120 BPM -> 1 olcu = 2 sn
+    return [{"id": "a", "name": "Intro", "start": 0.0, "end": 8.0}, {"id": "b", "name": "Verse", "start": 8.0, "end": 24.0},
+            {"id": "c", "name": "Nakarat", "start": 24.0, "end": 32.0}, {"id": "d", "name": "Outro", "start": 34.0, "end": 40.0}]
+
+
+def test_section_edge_shared_neighbor_moves_together():
+    from app.core import beat_sections as S
+    sc = _secs()
+    before = json.dumps(sc)
+    r = S.set_section_edge(sc, "b", "start", 10.3, 120)
+    assert json.dumps(sc) == before                                     # girdi degismez
+    assert r["ok"] and r["t"] == 10.0 and r["moved"] == ["b", "a"]
+    a, b = r["sections"][0], r["sections"][1]
+    assert a["end"] == b["start"] == 10.0                               # bosluk / ortusme yok
+    r = S.set_section_edge(sc, "b", "end", 27.1, 120)                   # 'c' ile ortak: birlikte
+    assert r["t"] == 28.0 and r["sections"][1]["end"] == r["sections"][2]["start"] == 28.0 and r["moved"] == ["b", "c"]
+    r = S.set_section_edge(sc, "a", "end", 3.0, 120)                    # a'nin sonu = b'nin basi
+    assert r["sections"][0]["end"] == r["sections"][1]["start"] == 4.0
+
+
+def test_section_edge_min_one_bar_and_gaps():
+    from app.core import beat_sections as S
+    sc = _secs()
+    r = S.set_section_edge(sc, "b", "start", 50.0, 120)                 # b en az 1 olcu kalir (24-2)
+    assert r["t"] == 22.0 and r["sections"][1]["end"] - r["sections"][1]["start"] == 2.0
+    r = S.set_section_edge(sc, "b", "start", -5.0, 120)                 # komsu a en az 1 olcu (0+2)
+    assert r["t"] == 2.0 and r["sections"][0]["end"] == 2.0
+    # 'c' ile 'd' arasinda bosluk (32-34): yalniz c'nin sonu kayar, d'nin basini gecemez
+    r = S.set_section_edge(sc, "c", "end", 36.0, 120)
+    assert r["t"] == 34.0 and r["moved"] == ["c"] and r["sections"][3]["start"] == 34.0
+    r = S.set_section_edge(sc, "d", "start", 31.0, 120)                 # d'nin basi c'nin sonunu gecemez
+    assert r["t"] == 32.0 and r["moved"] == ["d"] and r["sections"][2]["end"] == 32.0
+    one = [{"id": "x", "name": "X", "start": 0.0, "end": 1.0}]
+    assert S.set_section_edge(one, "x", "end", 0.5, 120)["t"] == 2.0      # tek bolum: en az 1 olcuye uzar
+    assert S.set_section_edge(one, "x", "end", 0.5, 120, song_end=1.5)["error"] == "no_room"
+    assert S.set_section_edge(sc, "zz", "end", 1, 120)["error"] == "section_not_found"
+    assert S.set_section_edge(sc, "a", "middle", 1, 120)["error"] == "bad_edge"
+
+
+def test_section_edge_snap_offset_and_song_ends():
+    from app.core import beat_sections as S
+    sc = _secs()
+    r = S.set_section_edge(sc, "b", "start", 10.3, 120, snap=False)     # snap kapali (Alt): serbest
+    assert r["t"] == 10.3
+    r = S.set_section_edge(sc, "b", "start", 10.3, 120, offset=0.5)     # izgara ofseti: 0.5 + k*2
+    assert r["t"] == 10.5
+    r = S.set_section_edge(sc, "b", "start", 9.0, 90)                   # 90 BPM: olcu 2.6667 sn
+    assert r["t"] == 8.0                                                # 9.0 / 2.6667 = 3.375 olcu -> 3. olcu basi
+    assert S.set_section_edge(sc, "a", "start", -3.0, 120)["t"] == 0.0  # ilk bolumun basi 0'in altina inmez
+    assert S.set_section_edge(sc, "a", "start", 3.1, 120)["t"] == 4.0
+    r = S.set_section_edge(sc, "d", "end", 99.0, 120, song_end=45.3)     # son bolum sarki sonunu gecmez
+    assert r["t"] == 44.0                                               # izgarada sinir icindeki son olcu
+    assert S.set_section_edge(sc, "d", "end", 99.0, 120, snap=False, song_end=45.3)["t"] == 45.3
+    assert S.set_section_edge(sc, "d", "end", 99.0, 120)["t"] == 100.0  # sarki sonu bilinmiyorsa sinir yok
+
+
+_SEC_RUNNER = r"""
+global.window = {};
+require(process.argv[2]);
+const B = window.BeatTransport;
+const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+process.stdout.write(JSON.stringify(cases.map((a) => B.setSectionEdge(...a))));
+"""
+
+
+def test_section_edge_js_python_equivalence(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node yok")
+    from app.core import beat_sections as S
+    sc = _secs()
+    cases = []
+    for sid in ("a", "b", "c", "d"):
+        for edge in ("start", "end"):
+            for t in (-3.0, 3.1, 9.99, 10.3, 23.0, 27.1, 33.0, 36.0, 99.0):
+                for bpm, off, snap, end in ((120, 0, True, None), (93.5, 0.25, True, 45.3), (140, 0, False, 41.0)):
+                    cases.append([sc, sid, edge, t, bpm, off, snap, end])
+    cases += [[sc, "zz", "end", 1, 120, 0, True, None], [sc, "a", "x", 1, 120, 0, True, None],
+              [[{"id": "x", "start": 0, "end": 1}], "x", "end", 0.5, 120, 0, True, None],
+              [[{"id": "x", "start": 0, "end": 1}], "x", "end", 0.5, 120, 0, True, 1.5]]
+    run = tmp_path / "sec.js"
+    run.write_text(_SEC_RUNNER, encoding="utf-8")
+    p = subprocess.run([node, str(run), str(ROOT / "app/ui/web/beat-transport.js")], input=json.dumps(cases),
+                       capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stderr
+    js = json.loads(p.stdout)
+    py = json.loads(json.dumps([S.set_section_edge(*c) for c in cases]))
+    for c, a, b in zip(cases, py, js):
+        assert a == b, f"{c[1:]}: py={a} js={b}"
+
+
+def test_mcp_and_api_section_edge(M, tmp_path):
+    from app.ui.api import Api
+    pid, _c1, _c2 = _mcp_proj(M, tmp_path)
+
+    def setsec(pr):
+        pr["sections"] = _secs()[:3]
+    M.mutate(pid, "test bolumleri", setsec)
+    r = _call(M, "kb_section_edge", section="Verse", edge="start", t=11.2)
+    assert r["t"] == 12.0 and r["moved"] == ["b", "a"]
+    P = M.load(pid)
+    assert P["sections"][0]["end"] == P["sections"][1]["start"] == 12.0
+    # sarki sonu = son klip bitisi (5.0 sn): son bolumun sonu disari tasamaz -> yer yok hatasi (nakarat 24'te basliyor)
+    bad = M.call_tool("kb_section_edge", {"section": "c", "edge": "end", "t": 50.0})
+    assert bad.get("isError")
+    _call(M, "kb_undo", force=True)
+    assert M.load(pid)["sections"][1]["start"] == 8.0
+    api = Api.__new__(Api)
+    r = Api.beat_set_section_edge(api, pid, "b", "end", 20.4, False)
+    assert r["ok"] and r["t"] == 20.4 and r["project"]["sections"][2]["start"] == 20.4
+    assert not Api.beat_set_section_edge(api, pid, "yok", "end", 1.0)["ok"]
+    assert "beat_set_section_edge" in Api.JOB_METHODS
+    assert "kb_section_edge" in M.TOOLS and len(M.TOOLS) == 93
+
+
+def test_timeline_section_edge_drag_wired():
+    src = (ROOT / "app/ui/web/beat-timeline.js").read_text(encoding="utf-8")
+    assert "BTR.setSectionEdge(" in src and '"col-resize"' in src and 'opts.edit("Bölüm kenarı"' in src
+    assert "!ev.altKey" in src and "drawSections(D.res.sections)" in src

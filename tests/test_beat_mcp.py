@@ -195,6 +195,8 @@ def test_every_tool_callable(M, audio, tmp_path, monkeypatch):
         ("kb_section_rename", lambda: {"section": secs(), "name": "Nakarat"}),
         ("kb_section_split", lambda: {"section": "Nakarat", "t": 12.0}),
         ("kb_section_merge", lambda: {"section": secs()}),
+        ("kb_section_edge", lambda: {"section": call(M, "kb_summary")["sections"][0]["id"], "edge": "end",
+                                     "t": call(M, "kb_summary")["sections"][0]["end"] + 0.3}),     # B6a
         ("kb_stack_set_active", {"clip_id": stack["members"][0]["clip_id"]}),
         ("kb_compare_takes", {"clip_id": c1}),
         # B3: kelimeler (Whisper yok -> enerji obekleri), comping, sozle duzenleme, kelime ses ayari

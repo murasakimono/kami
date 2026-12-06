@@ -154,6 +154,45 @@
     return { ms: r6(g), source: "global" };
   }
 
+  // ---------------- B6a: bolum kenarini surukleme (beat_sections.set_section_edge ile birebir) ----------------
+  const SECTION_EDGE_EPS = 1e-3;
+  /** Bolum kenarini t'ye tasir (girdi degismez): ortak kenarli komsu birlikte kayar, en kisa 1 olcu, snap = olcu basi
+      (offset + k*bar), ilk bolumun basi >= 0, son bolumun sonu <= songEnd (verildiyse). {ok, sections, t, moved}. */
+  function setSectionEdge(sections, sid, edge, t, bpm, offset = 0, snap = true, songEnd = null, beatsPerBar = 4) {
+    const out = (sections || []).map((s) => Object.assign({}, s));
+    const i = out.findIndex((s) => s.id === sid);
+    if (i < 0) return { ok: false, error: "section_not_found", sections: out };
+    if (edge !== "start" && edge !== "end") return { ok: false, error: "bad_edge", sections: out };
+    const bar = 60 / (f(bpm) > 0 ? f(bpm) : 120) * bpbOf(beatsPerBar);
+    const off = f(offset);
+    const s = f(out[i].start), e = f(out[i].end);
+    let nb = -1, lo, hi;
+    if (edge === "start") {
+      if (i > 0 && Math.abs(f(out[i - 1].end) - s) < SECTION_EDGE_EPS) { nb = i - 1; lo = f(out[nb].start) + bar; }
+      else lo = i > 0 ? f(out[i - 1].end) : 0;
+      lo = Math.max(0, lo);
+      hi = e - bar;
+    } else {
+      if (i < out.length - 1 && Math.abs(f(out[i + 1].start) - e) < SECTION_EDGE_EPS) { nb = i + 1; hi = f(out[nb].end) - bar; }
+      else if (i < out.length - 1) hi = f(out[i + 1].start);
+      else { const se = f(songEnd); hi = se > 0 ? se : Infinity; }
+      lo = s + bar;
+    }
+    if (lo > hi + 1e-9) return { ok: false, error: "no_room", sections: out };
+    let x = f(t, edge === "start" ? s : e);
+    if (snap) {
+      let g = off + Math.floor((x - off) / bar + 0.5) * bar;
+      if (g > hi + 1e-9) g = off + Math.floor((hi - off) / bar + 1e-9) * bar;
+      if (g < lo - 1e-9) g = off + Math.ceil((lo - off) / bar - 1e-9) * bar;
+      if (g >= lo - 1e-9 && g <= hi + 1e-9) x = g;
+    }
+    x = r6(Math.min(Math.max(x, lo), hi));
+    out[i][edge] = x;
+    const moved = [out[i].id];
+    if (nb >= 0) { out[nb][edge === "start" ? "end" : "start"] = x; moved.push(out[nb].id); }
+    return { ok: true, sections: out, t: x, moved };
+  }
+
   root.BeatTransport = {
     beatSec, barSec, metronomeTicks, countInPlan, timelineAt, recordingOrigin, linearTake, loopLaps, punchWindow,
     // Python adlari (esdeger testi)
@@ -163,5 +202,6 @@
     GRID_DIVS, gridSec, autoGridDiv, resolveGrid, snapTo, nudgeTime, formatPosition, effectiveLatencyMs,
     grid_sec: gridSec, auto_grid_div: autoGridDiv, resolve_grid: resolveGrid, snap_to: snapTo, nudge_time: nudgeTime,
     format_position: formatPosition, effective_latency_ms: effectiveLatencyMs,
+    setSectionEdge, set_section_edge: setSectionEdge,    // B6a
   };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -134,7 +134,7 @@ class Api(StudioMixin, EnhanceMixin):
         "beat_tune_view", "beat_scale_detect", "beat_tune_op", "beat_timing_view",  # Kami Beat B4
         "beat_master_preview", "beat_master_report", "beat_bus_preset",  # Kami Beat B5a
         "beat_vocal_like_preview", "beat_vocal_like_apply", "beat_version_save", "beat_version_diff",  # Kami Beat B5b
-        "beat_move_clip_to_track",  # Kami Beat B6a
+        "beat_move_clip_to_track", "beat_set_section_edge",  # Kami Beat B6a
         "beat_version_listen", "beat_version_restore", "beat_version_copy", "beat_cloud_backup", "beat_cloud_list",
         "beat_cloud_restore", "beat_cloud_tick", "beat_cloud_status",
         "enhance_preview_split", "enhance_batch_start", "pic_tarif_run",
@@ -6811,7 +6811,7 @@ class Api(StudioMixin, EnhanceMixin):
                                           loop if isinstance(loop, dict) else None,
                                           ctx=ctx if isinstance(ctx, dict) else None, chunk=ck)
 
-    # ---- B6a: klibi kanallar arasi tasima (MCP ile ayni cekirdek ve gunluk: kb_undo geri alir) ----
+    # ---- B6a: klibi kanallar arasi tasima + bolum kenari (MCP ile ayni cekirdek ve gunluk: kb_undo geri alir) ----
     def beat_move_clip_to_track(self, pid: str, clip_id: str, to_track: str, new_start: float | None = None,
                                 snap: int = 0, single: bool = False) -> dict[str, Any]:
         """Klibi baska kanala tasir (beat_clips.move_to_track; deste varsayilan butun, single=True yalniz o take).
@@ -6820,6 +6820,15 @@ class Api(StudioMixin, EnhanceMixin):
         try:
             r = M.kb_clip_move(str(clip_id or ""), None if new_start is None else float(new_start), str(to_track or ""),
                                int(snap or 0), bool(single), pid=str(pid or ""))
+            return dict(r, project=M.load(str(pid or "")))
+        except M.ToolError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def beat_set_section_edge(self, pid: str, section: str, edge: str, t: float, snap: bool = True) -> dict[str, Any]:
+        """B6a: bolum kenarini t'ye tasir (komsu ortak kenar birlikte; en kisa 1 olcu; snap: olcu basi). kb_undo geri alir."""
+        from app.core import beat_mcp_server as M
+        try:
+            r = M.kb_section_edge(str(section or ""), str(edge or ""), float(t), bool(snap), pid=str(pid or ""))
             return dict(r, project=M.load(str(pid or "")))
         except M.ToolError as exc:
             return {"ok": False, "error": str(exc)}

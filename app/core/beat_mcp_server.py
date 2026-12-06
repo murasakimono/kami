@@ -2152,6 +2152,32 @@ def kb_section_split(section: str, t: float, pid: str = "") -> dict:
     return {"ok": True, "new_section_id": r["new_id"], "at": r["at"], "summary": f"Bölündü ({r['at']} sn)."}
 
 
+@tool("kb_section_edge", "Bölüm sınırını taşır: edge='start' (baş) ya da 'end' (son) t saniyeye. Komşu bölümle ortak kenar "
+      "birlikte kayar (boşluk/örtüşme olmaz), en kısa bölüm 1 ölçü, snap=true (varsayılan) ölçü başına yapıştırır; "
+      "ilk bölümün başı 0'ın, son bölümün sonu şarkı sonunun dışına taşmaz.", {
+          "section": {"type": "string", "description": "Bölüm kimliği ya da adı"},
+          "edge": {"type": "string", "enum": ["start", "end"]}, "t": {"type": "number", "description": "Yeni kenar (sn)"},
+          "snap": B_, "pid": PID}, ["section", "edge", "t"])
+def kb_section_edge(section: str, edge: str, t: float, snap: bool = True, pid: str = "") -> dict:
+    from app.core import beat_clips, beat_sections
+
+    def fn(pr):
+        s = _section(pr, section)
+        end = max([beat_clips.track_end(tr.get("clips") or []) for tr in pr.get("tracks") or []] or [0.0])
+        r = beat_sections.set_section_edge(pr["sections"], s["id"], str(edge), float(t), float(pr.get("bpm") or 120.0),
+                                           float(pr.get("grid_offset") or 0.0), bool(snap), end if end > 0 else None)
+        if not r["ok"]:
+            raise ToolError({"bad_edge": "edge 'start' ya da 'end' olmalı.",
+                             "no_room": "Kenarı taşıyacak yer yok (en kısa bölüm 1 ölçü)."}.get(r["error"], r["error"]))
+        pr["sections"] = r["sections"]
+        return r
+    _, r = mutate(pid, "Bölüm kenarı", fn)
+    return {"ok": True, "t": r["t"], "moved": r["moved"],
+            "sections": [{"id": x.get("id"), "name": x.get("name"), "start": _r(x.get("start"), 3), "end": _r(x.get("end"), 3)}
+                         for x in r["sections"]],
+            "summary": f"Bölüm {'başı' if edge == 'start' else 'sonu'} {_r(r['t'], 2)} sn."}
+
+
 @tool("kb_section_merge", "Bölümü bir öncekine katar.", {"section": S_, "pid": PID}, ["section"])
 def kb_section_merge(section: str, pid: str = "") -> dict:
     from app.core import beat_sections

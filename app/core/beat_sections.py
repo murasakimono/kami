@@ -456,3 +456,79 @@ def merge_section_prev(sections: list[dict[str, Any]], sid: str) -> dict[str, An
     out[i - 1]["end"] = out[i].get("end")
     out.pop(i)
     return {"ok": True, "sections": out, "kept_id": out[i - 1]["id"]}
+
+
+# ---------------- B6a: bolum kenarini surukleme (arayuz beat-transport.js setSectionEdge ile birebir) ----------------
+SECTION_EDGE_EPS = 1e-3       # bu kadar yakin kenarlar ortak sayilir (komsu bolum birlikte kayar)
+
+
+def _fnum(v: Any, d: float = 0.0) -> float:
+    if isinstance(v, bool) or v is None or v == "":
+        return d
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return d
+    return x if math.isfinite(x) else d
+
+
+def _r6(x: float) -> float:
+    return math.floor(float(x) * 1e6 + 0.5) / 1e6
+
+
+def set_section_edge(sections: list[dict[str, Any]], sid: str, edge: str, t: float, bpm: float, offset: float = 0.0,
+                     snap: bool = True, song_end: float | None = None, beats_per_bar: int = 4) -> dict[str, Any]:
+    """Bolumun baslangic ('start') ya da bitis ('end') kenarini t'ye tasir. Girdi degismez.
+    - Komsu bolumle ortak kenar (aralarinda bosluk yoksa) birlikte kayar: bosluk / ortusme olusmaz.
+      Komsuyla arada bosluk varsa yalniz bu kenar kayar, komsunun kenarini gecemez.
+    - En kisa bolum 1 olcu (bar = 60/bpm * beats_per_bar): hem bu bolum hem ortak kenarli komsu icin.
+    - snap: olcu basina (izgara = offset + k*bar; offset alani yoksa 0); izgara noktasi sinir disindaysa sinir
+      icindeki en yakin izgara noktasi, o da yoksa sinira kirpilir.
+    - Uclar: ilk bolumun basi 0'in altina, son bolumun sonu song_end'in (verildiyse) otesine gecemez.
+    Dondurur: {ok, sections, t, moved: [kimlikler]} ya da {ok: False, error, sections}."""
+    out = [dict(s) for s in sections or []]
+    i = next((k for k, s in enumerate(out) if s.get("id") == sid), -1)
+    if i < 0:
+        return {"ok": False, "error": "section_not_found", "sections": out}
+    if edge not in ("start", "end"):
+        return {"ok": False, "error": "bad_edge", "sections": out}
+    bar = 60.0 / (_fnum(bpm) if _fnum(bpm) > 0 else 120.0) * max(1, int(beats_per_bar or 4))
+    off = _fnum(offset)
+    s, e = _fnum(out[i].get("start")), _fnum(out[i].get("end"))
+    nb = -1
+    if edge == "start":
+        if i > 0 and abs(_fnum(out[i - 1].get("end")) - s) < SECTION_EDGE_EPS:
+            nb = i - 1
+            lo = _fnum(out[nb].get("start")) + bar
+        else:
+            lo = _fnum(out[i - 1].get("end")) if i > 0 else 0.0
+        lo = max(0.0, lo)
+        hi = e - bar
+    else:
+        if i < len(out) - 1 and abs(_fnum(out[i + 1].get("start")) - e) < SECTION_EDGE_EPS:
+            nb = i + 1
+            hi = _fnum(out[nb].get("end")) - bar
+        elif i < len(out) - 1:
+            hi = _fnum(out[i + 1].get("start"))
+        else:
+            se = _fnum(song_end)
+            hi = se if se > 0 else math.inf
+        lo = s + bar
+    if lo > hi + 1e-9:
+        return {"ok": False, "error": "no_room", "sections": out}
+    x = _fnum(t, s if edge == "start" else e)
+    if snap:
+        g = off + math.floor((x - off) / bar + 0.5) * bar
+        if g > hi + 1e-9:
+            g = off + math.floor((hi - off) / bar + 1e-9) * bar
+        if g < lo - 1e-9:
+            g = off + math.ceil((lo - off) / bar - 1e-9) * bar
+        if lo - 1e-9 <= g <= hi + 1e-9:
+            x = g
+    x = _r6(min(max(x, lo), hi))
+    out[i][edge] = x
+    moved = [out[i].get("id")]
+    if nb >= 0:
+        out[nb]["end" if edge == "start" else "start"] = x
+        moved.append(out[nb].get("id"))
+    return {"ok": True, "sections": out, "t": x, "moved": moved}
