@@ -294,7 +294,7 @@ def test_ui_chunk_loop_appends_wet_buffer(tmp_path):
         pytest.skip("node yok")
     run = tmp_path / "run.js"
     run.write_text(_FX_RUNNER, encoding="utf-8")
-    p = subprocess.run([node, str(run), str(ROOT / "app/ui/web/beat-fx.js")], capture_output=True, text=True, timeout=60)
+    p = subprocess.run([node, str(run), str(ROOT / "app/ui/web/beat-fx.js")], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert p.returncode == 0, p.stderr
     out = json.loads(p.stdout)
     assert [r[2] for r in out["reqs"]] == [0, 1, 2] and all(r[0] == 5.0 and r[1] == 15 for r in out["reqs"])
@@ -310,7 +310,7 @@ def test_js_syntax_b6a():
     if not node:
         pytest.skip("node yok")
     for name in ("beat-fx.js", "beat-clips.js", "beat-transport.js", "beat-timeline.js", "beat.js"):
-        p = subprocess.run([node, "--check", str(ROOT / "app/ui/web" / name)], capture_output=True, text=True, timeout=60)
+        p = subprocess.run([node, "--check", str(ROOT / "app/ui/web" / name)], capture_output=True, text=True, encoding="utf-8", timeout=60)
         assert p.returncode == 0, f"{name}: {p.stderr}"
 
 
@@ -453,7 +453,7 @@ def test_move_to_track_js_python_equivalence(tmp_path):
     run = tmp_path / "mv.js"
     run.write_text(_MV_RUNNER, encoding="utf-8")
     p = subprocess.run([node, str(run), str(ROOT / "app/ui/web/beat-clips.js")], input=json.dumps(cases),
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert p.returncode == 0, p.stderr
     js = json.loads(p.stdout)
     py = json.loads(json.dumps([bc.move_to_track(*c) for c in cases]))
@@ -621,7 +621,7 @@ def test_section_edge_js_python_equivalence(tmp_path):
     run = tmp_path / "sec.js"
     run.write_text(_SEC_RUNNER, encoding="utf-8")
     p = subprocess.run([node, str(run), str(ROOT / "app/ui/web/beat-transport.js")], input=json.dumps(cases),
-                       capture_output=True, text=True, timeout=60)
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert p.returncode == 0, p.stderr
     js = json.loads(p.stdout)
     py = json.loads(json.dumps([S.set_section_edge(*c) for c in cases]))
