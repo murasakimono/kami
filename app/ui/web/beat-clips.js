@@ -470,6 +470,77 @@
     return out;
   }
 
+  // ---------------- B6a: klibi kanallar arasi tasima (beat_clips.move_to_track ile birebir) ----------------
+  /** Klibi fromTid'den (bossa klibi iceren kanal) toTid'e tasir; girdi degismez, yeni proje doner.
+      Deste uyesi: varsayilan tum deste (kimlik/aktif/comp korunur); single=true: yalniz bu take (desteden cikar).
+      Take kaydi + elle kelime zamanlari (words_manual, dosya yoluna bagli) hedefe gider. Cakisma: move ile ayni (serbest). */
+  function moveToTrack(proj, clipId, fromTid, toTid, newStart, snap, single) {
+    const deep = (x) => JSON.parse(JSON.stringify(x));
+    const tracks = (proj.tracks || []).slice();
+    const tid = (t) => String((t || {}).id || "");
+    const si = fromTid ? tracks.findIndex((t) => tid(t) === String(fromTid)) : tracks.findIndex((t) => find(t.clips || [], clipId) >= 0);
+    if (si < 0) return { ok: false, error: fromTid ? "track_not_found" : "clip_not_found" };
+    const di = tracks.findIndex((t) => tid(t) === String(toTid || ""));
+    if (di < 0) return { ok: false, error: "target_not_found" };
+    const src = deep(tracks[si]);
+    const dst = di === si ? src : deep(tracks[di]);
+    const clips = (src.clips || []).slice();
+    const i = find(clips, clipId);
+    if (i < 0) return { ok: false, error: "clip_not_found" };
+    const c = clips[i];
+    const sid = c.stack_id;
+    const whole = !!sid && !single;
+    const ids = whole ? clips.filter((x) => x.stack_id === sid).map((x) => String(x.id)) : [String(clipId)];
+    const s0 = num(c.start);
+    let ns = newStart === null || newStart === undefined ? s0 : num(newStart);
+    if (snap) ns = snapTime(ns, num(snap.bpm), snap.division ?? 4);
+    let d = ns - s0;
+    const moving = clips.filter((x) => ids.includes(String(x.id))).map(copy);
+    const lo = Math.min(...moving.map((m) => num(m.start)));
+    if (lo + d < 0) d = -lo;
+    for (const m of moving) m.start = r6(Math.max(0, num(m.start) + d));
+    if (di === si) {
+      const mv = new Map(moving.map((m) => [String(m.id), m]));
+      src.clips = clips.map((x) => mv.get(String(x.id)) || x);
+    } else {
+      let rest;
+      if (whole || !sid) rest = clips.filter((x) => !ids.includes(String(x.id)));
+      else {
+        const mates = new Set(clips.filter((x) => x.stack_id === sid).map((x) => String(x.id)));
+        rest = stackRemove(clips, clipId);            // tek uye kalirsa deste cozulur (stack_id silinir)
+        for (const x of rest) {
+          if (mates.has(String(x.id)) && x.comp) {
+            const cp = normComp(x.comp).filter((g) => g.clip !== String(clipId));
+            if (cp.length) x.comp = cp; else delete x.comp;
+          }
+        }
+        for (const m of moving) { delete m.stack_id; delete m.stack_active; delete m.comp; }
+      }
+      src.clips = rest;
+      dst.clips = (dst.clips || []).concat(moving);
+      const have = new Set((dst.takes || []).filter((t) => t && typeof t === "object").map((t) => t.id));
+      const need = new Set(moving.map((m) => m.take_id));
+      for (const tk of src.takes || []) {
+        if (tk && typeof tk === "object" && need.has(tk.id) && !have.has(tk.id)) {
+          (dst.takes || (dst.takes = [])).push(copy(tk));
+          have.add(tk.id);
+        }
+      }
+      const paths = new Set(moving.map((m) => String(m.path || "")));
+      const isMk = (mk) => mk && typeof mk === "object" && !Array.isArray(mk);
+      const marks = (src.words_manual || []).filter((mk) => isMk(mk) && paths.has(String(mk.path || "")));
+      if (marks.length) {
+        const seen = new Set((dst.words_manual || []).filter(isMk).map((mk) => mk.id));
+        dst.words_manual = (dst.words_manual || []).concat(marks.filter((mk) => !seen.has(mk.id)).map(copy));
+        const used = new Set(rest.map((x) => String(x.path || "")));
+        src.words_manual = (src.words_manual || []).filter((mk) => !(isMk(mk) && paths.has(String(mk.path || "")) && !used.has(String(mk.path || ""))));
+      }
+    }
+    tracks[si] = src;
+    tracks[di] = dst;
+    return { ok: true, project: Object.assign({}, proj, { tracks }), moved: ids, from: tid(src), track: tid(dst), start: r6(s0 + d) };
+  }
+
   root.BeatClips = {
     XFADE, newStackId, stackMembers, stackActiveId, stackSetActive, isAudibleMember, stackView, stackPush, stackRemove,
     stack_members: stackMembers, stack_active_id: stackActiveId, stack_set_active: stackSetActive,
@@ -485,5 +556,7 @@
     normComp, compPieces, compExpand, compHolder, compTimeline, compSet, compSetMany, compClear, hasComp, compFlatten,
     norm_comp: normComp, comp_expand: compExpand, comp_timeline: compTimeline, comp_set: compSet, comp_set_many: compSetMany,
     comp_clear: compClear, has_comp: hasComp, comp_flatten: compFlatten,
+    // B6a
+    moveToTrack, move_to_track: moveToTrack,
   };
 })(typeof window !== "undefined" ? window : globalThis);

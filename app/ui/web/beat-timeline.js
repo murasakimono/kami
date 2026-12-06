@@ -915,7 +915,7 @@
       ev.preventDefault();
       card.setPointerCapture(ev.pointerId);
       S.drag = {
-        mode, id, trId: hit.tr.id, x0: ev.clientX, t0: tAt, moved: false,
+        mode, id, trId: hit.tr.id, x0: ev.clientX, y0: ev.clientY, t0: tAt, moved: false,
         orig: JSON.parse(JSON.stringify(hit.clip)),
         group: groupWithStacks([...S.sel]),
         members: hit.clip.stack_id ? BC.stackMembers(hit.tr.clips, hit.clip.stack_id) : [JSON.parse(JSON.stringify(hit.clip))],
@@ -932,7 +932,7 @@
       }
       const D = S.drag;
       const dxT = x2t(ev.clientX - D.x0);
-      if (!D.moved && Math.abs(ev.clientX - D.x0) < 3) return;
+      if (!D.moved && Math.abs(ev.clientX - D.x0) < 3 && !(D.mode === "move" && Math.abs(ev.clientY - (D.y0 ?? ev.clientY)) >= 6)) return;
       D.moved = true;
       if (D.mode === "region") {
         const rc = el.content.getBoundingClientRect();
@@ -955,6 +955,7 @@
           if (!tr) continue;
           tr.clips = BC.move(tr.clips, g.clip.id, g.clip.start + delta);
         }
+        dragLaneTarget(D, ev);                 // B6a: dikey surukleme = baska kanala tasima
       } else if (D.mode === "ts") {            // destede tum take'ler birlikte kirpilir
         const ns = snapT(o.start + dxT, ev);
         for (const m of D.members) { const cur = findClip(m.id); if (cur) Object.assign(cur.clip, BC.trimStart(m, ns)); }
@@ -987,15 +988,75 @@
         openRegionMenu(ev.clientX, ev.clientY, D.trId, D.id, a, b);
         return;
       }
+      const toLane = D.mode === "move" ? D.dropLane : "";
+      clearLaneTarget(D);
       if (!D.moved) return;
+      if (toLane) {                            // B6a: birakilan kanala tasi (yatay konum surukleme ile zaten ayarli)
+        moveClipsToTrack(D.group.map((g) => g.clip.id), toLane);
+      }
       if (opts.snap() !== D.before) {
-        const label = { move: "Taşı", ts: "Baştan kırp", te: "Sondan kırp", fi: "Fade in", fo: "Fade out" }[D.mode];
+        const label = toLane ? `Kanala taşı: ${trackName(toLane)}` : { move: "Taşı", ts: "Baştan kırp", te: "Sondan kırp", fi: "Fade in", fo: "Fade out" }[D.mode];
         opts.commitFrom(label, D.before);
         render();
       }
     }
     el.content.addEventListener("pointerup", endDrag);
     el.content.addEventListener("pointercancel", endDrag);
+
+    // ---------------- B6a: klibi kanallar arasi tasima ----------------
+    function trackName(tid) { const t = tracks().find((x) => x.id === tid); return t ? (t.name || t.id) : tid; }
+    /** Surukleme grubu tek kanaldaysa imlecin altindaki baska kanal hedef olur: serit vurgulanir, kartlar oraya kayar. */
+    function dragLaneTarget(D, ev) {
+      const single = D.group.length && D.group.every((g) => g.trId === D.trId);
+      const lane = single ? laneAtY(ev.clientY) : null;
+      const to = lane && lane !== D.trId ? lane : "";
+      if (to === (D.dropLane || "")) { if (to) shiftDragCards(D); return; }
+      clearLaneTarget(D);
+      D.dropLane = to;
+      if (!to) return;
+      el.content.querySelector(`.kb-tl-lane[data-lane="${CSS.escape(to)}"]`)?.classList.add("kb-drop-target");
+      shiftDragCards(D);
+    }
+    function shiftDragCards(D) {
+      const from = el.content.querySelector(`.kb-tl-lane[data-lane="${CSS.escape(D.trId)}"]`);
+      const to = el.content.querySelector(`.kb-tl-lane[data-lane="${CSS.escape(D.dropLane)}"]`);
+      if (!from || !to) return;
+      from.classList.add("kb-lane-dragsrc");
+      const dy = to.getBoundingClientRect().top - from.getBoundingClientRect().top;
+      for (const g of D.group) {
+        const card = el.content.querySelector(`.kb-clip[data-clip="${CSS.escape(g.clip.id)}"]`);
+        if (card) { card.style.transform = `translateY(${dy}px)`; card.classList.add("kb-clip-moving"); }
+      }
+    }
+    function clearLaneTarget(D) {
+      el.content.querySelectorAll(".kb-drop-target, .kb-lane-dragsrc").forEach((x) => x.classList.remove("kb-drop-target", "kb-lane-dragsrc"));
+      el.content.querySelectorAll(".kb-clip-moving").forEach((x) => { x.style.transform = ""; x.classList.remove("kb-clip-moving"); });
+      if (D) D.dropLane = "";
+    }
+    /** Klipleri (deste uyeleri birlikte) toTid kanalina tasir; konum ayni kalir. Tasinan klip sayisi. */
+    function moveClipsToTrack(ids, toTid) {
+      const P = proj();
+      if (!P || !tracks().some((t) => t.id === toTid)) return 0;
+      const done = new Set();
+      let n = 0;
+      for (const id of ids) {
+        if (done.has(id)) continue;
+        const h = findClip(id);
+        if (!h || h.tr.id === toTid) continue;
+        const r = BC.moveToTrack(P, id, h.tr.id, toTid, null, null, false);
+        if (!r.ok) continue;
+        P.tracks = r.project.tracks;
+        for (const m of r.moved) done.add(m);
+        n += r.moved.length;
+      }
+      return n;
+    }
+    function moveSelectedToTrack(toTid) {
+      const ids = [...S.sel];
+      if (!ids.length) return;
+      opts.edit(`Kanala taşı: ${trackName(toTid)}`, () => { moveClipsToTrack(ids, toTid); });
+      refreshSelClasses();
+    }
 
     function updateCards() {
       // surukleme sirasinda yalniz etkilenen kartlarin konum/genisligi
@@ -1166,6 +1227,7 @@
         <button data-act="split">Böl<kbd>S</kbd></button>
         <button data-act="dup">Kopyala<kbd>Ctrl+D</kbd></button>
         <button data-act="del">Sil<kbd>Del</kbd></button>
+        ${tracks().length > 1 ? `<button data-act="totrack">Kanala taşı<kbd>›</kbd></button>` : ""}
         <hr>
         <button data-act="fade">Fade sıfırla</button>
         <button data-act="mute">${anyMuted ? "Klibin sesini aç" : "Klibi sessize al"}</button>
@@ -1182,7 +1244,18 @@
         const b = e.target.closest("button");
         if (!b) return;
         const act = b.dataset.act;
+        if (act === "totrack") {               // B6a: alt menu (kanal listesi) ayni kutuda
+          e.stopPropagation();
+          const here = new Set([...S.sel].map((id) => findClip(id)?.tr.id).filter(Boolean));
+          const opts2 = tracks().filter((t) => !(here.size === 1 && here.has(t.id)));
+          menu.innerHTML = `<button data-act="back">‹ Kanala taşı</button><hr>` + opts2.map((t) =>
+            `<button data-act="mvto" data-tid="${esc(t.id)}">${esc(t.name || t.id)}</button>`).join("");
+          menu.style.top = Math.min(parseFloat(menu.style.top) || 0, window.innerHeight - menu.offsetHeight - 8) + "px";
+          return;
+        }
+        if (act === "back") { e.stopPropagation(); hideMenu(); card.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: ev.clientX, clientY: ev.clientY })); return; }
         hideMenu();
+        if (act === "mvto") { moveSelectedToTrack(b.dataset.tid); return; }
         if (act === "split") {
           const inside = [...S.sel].some((id) => { const h = findClip(id); if (!h) return false; const [s, en] = BC.clipBounds(h.clip); return S.playhead > s && S.playhead < en; });
           splitSelected(inside ? S.playhead : tAt);

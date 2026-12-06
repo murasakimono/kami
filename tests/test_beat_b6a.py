@@ -312,3 +312,225 @@ def test_js_syntax_b6a():
     for name in ("beat-fx.js", "beat-clips.js", "beat-transport.js", "beat-timeline.js", "beat.js"):
         p = subprocess.run([node, "--check", str(ROOT / "app/ui/web" / name)], capture_output=True, text=True, timeout=60)
         assert p.returncode == 0, f"{name}: {p.stderr}"
+
+
+# ================================================================ 2) klibi kanallar arasi tasima
+def _mv_proj():
+    fx = [{"type": "reverb", "room_size": 0.4}]
+    vocal = {"id": "vocal1", "name": "Ana Vokal", "role": "vocal",
+             "takes": [{"id": "t_a", "label": "Take A"}, {"id": "t_s1", "label": "S1"}, {"id": "t_s2", "label": "S2"}],
+             "words_manual": [{"id": "m1", "path": "/r/a.wav", "li": 0, "f": "", "s": 0.4},
+                              {"id": "m2", "path": "/r/s.wav", "li": 1, "f": "", "s": 1.0}],
+             "clips": [_clip("a", "/r/a.wav", 2.0, 0.0, 3.0, take_id="t_a", fx=fx, fade_in=0.1, fade_out=0.3,
+                             gain_db=-2.5, pan=0.3, tail_sec=1.0),
+                       _clip("s1", "/r/s.wav", 6.0, 0.0, 2.0, take_id="t_s1", stack_id="s_x", stack_active=False),
+                       _clip("s2", "/r/s2.wav", 6.0, 1.0, 3.0, take_id="t_s2", stack_id="s_x", stack_active=True,
+                             comp=[{"s0": 6.0, "s1": 6.8, "clip": "s1", "take": "t_s1"},
+                                   {"s0": 6.8, "s1": 8.0, "clip": "s2", "take": "t_s2"}]),
+                       _clip("b", "/r/a.wav", 9.0, 3.0, 4.0, take_id="t_a")]}
+    adlib = {"id": "adlib", "name": "Adlib", "role": "vocal", "takes": [],
+             "clips": [_clip("z", "/r/z.wav", 2.5, 0.0, 1.0, take_id="t_z")]}
+    beat = {"id": "beat", "name": "Beat", "role": "beat", "clips": []}
+    return {"id": "p", "bpm": 120, "tracks": [beat, vocal, adlib]}
+
+
+def _tr(proj, tid):
+    return next(t for t in proj["tracks"] if t["id"] == tid)
+
+
+def test_move_to_track_single_clip_keeps_fx_fades_gain(bs):
+    from app.core import beat_clips as bc
+    P = _mv_proj()
+    before = json.dumps(P, sort_keys=True)
+    r = bc.move_to_track(P, "a", "vocal1", "adlib", 3.1)
+    assert json.dumps(P, sort_keys=True) == before                      # girdi degismez
+    assert r["ok"] and r["moved"] == ["a"] and r["from"] == "vocal1" and r["track"] == "adlib" and r["start"] == 3.1
+    Q = r["project"]
+    v, ad = _tr(Q, "vocal1"), _tr(Q, "adlib")
+    assert "a" not in [c["id"] for c in v["clips"]]
+    m = next(c for c in ad["clips"] if c["id"] == "a")
+    src = next(c for c in P["tracks"][1]["clips"] if c["id"] == "a")
+    for k in ("fx", "fade_in", "fade_out", "gain_db", "pan", "tail_sec", "src_in", "src_out", "path", "take_id"):
+        assert m[k] == src[k], k
+    assert m["start"] == 3.1
+    # cakisma kurali move ile ayni: hedefteki 'z' (2.5-3.5) ile ust uste biner, ikisi de kalir
+    z = next(c for c in ad["clips"] if c["id"] == "z")
+    assert bc.overlaps(m, z) and len(ad["clips"]) == 2
+    assert {"id": "t_a", "label": "Take A"} in ad["takes"]               # take etiketi hedefe
+    # elle kelime zamani: kaynakta ayni dosyayi kullanan 'b' kaldigi icin kaynakta da durur, hedefe kopyalanir
+    assert [mk["id"] for mk in ad["words_manual"]] == ["m1"]
+    assert [mk["id"] for mk in v["words_manual"]] == ["m1", "m2"]
+    # 'b' de tasininca dosya kaynakta kullanilmaz -> isaret kaynaktan cikar, hedefte tek kalir
+    r2 = bc.move_to_track(Q, "b", "", "adlib")
+    assert r2["start"] == 9.0
+    assert [mk["id"] for mk in _tr(r2["project"], "vocal1")["words_manual"]] == ["m2"]
+    assert [mk["id"] for mk in _tr(r2["project"], "adlib")["words_manual"]] == ["m1"]
+    # diger kanallar ayni nesne (dokunulmaz)
+    assert r["project"]["tracks"][0] is P["tracks"][0]
+
+
+def test_move_to_track_whole_stack_and_single_member(bs):
+    from app.core import beat_clips as bc
+    P = _mv_proj()
+    r = bc.move_to_track(P, "s1", "vocal1", "adlib", 7.0)                # uye tasinirsa tum deste
+    assert r["ok"] and sorted(r["moved"]) == ["s1", "s2"]
+    ad = _tr(r["project"], "adlib")
+    mem = [c for c in ad["clips"] if c.get("stack_id") == "s_x"]
+    assert [c["id"] for c in mem] == ["s1", "s2"] and all(c["start"] == 7.0 for c in mem)
+    assert bc.stack_active_id(ad["clips"], "s_x") == "s2"                # aktif uye korunur
+    assert next(c for c in mem if c["id"] == "s2")["comp"][0]["clip"] == "s1"   # comp bozulmaz
+    assert not any(c.get("stack_id") for c in _tr(r["project"], "vocal1")["clips"])
+    assert [mk["id"] for mk in ad["words_manual"]] == ["m2"]             # destenin dosyasinin kelime isareti
+    # tekli: once desteden ayrilir; kalan tek uye destesiz olur, comp'tan tasinan take'e bakan parca silinir
+    r2 = bc.move_to_track(P, "s1", "vocal1", "adlib", None, None, True)
+    assert r2["moved"] == ["s1"]
+    v = _tr(r2["project"], "vocal1")
+    s2 = next(c for c in v["clips"] if c["id"] == "s2")
+    assert "stack_id" not in s2 and [g["clip"] for g in s2.get("comp", [])] == ["s2"]
+    m = next(c for c in _tr(r2["project"], "adlib")["clips"] if c["id"] == "s1")
+    assert "stack_id" not in m and "stack_active" not in m and m["start"] == 6.0
+    # 3 uyeli destede tekli tasima: aktif uye tasinirsa kalan son uye aktif olur, deste surer
+    P3 = _mv_proj()
+    vv = _tr(P3, "vocal1")
+    vv["clips"].append(_clip("s3", "/r/s3.wav", 6.0, 0.0, 2.0, take_id="t_s3", stack_id="s_x", stack_active=False))
+    r3 = bc.move_to_track(P3, "s2", "vocal1", "beat", None, None, True)
+    v3 = _tr(r3["project"], "vocal1")
+    assert bc.stack_active_id(v3["clips"], "s_x") == "s3" and len(bc.stack_members(v3["clips"], "s_x")) == 2
+
+
+def test_move_to_track_snap_bounds_errors_same_track(bs):
+    from app.core import beat_clips as bc
+    P = _mv_proj()
+    r = bc.move_to_track(P, "a", "vocal1", "adlib", 2.9, {"bpm": 120, "division": 4})   # 1/4 = 0.5 sn izgara
+    assert r["start"] == 3.0
+    r = bc.move_to_track(P, "s1", "vocal1", "adlib", -4.0)                # 0'in altina inmez
+    assert r["start"] == 0.0
+    assert bc.move_to_track(P, "nope", "", "adlib")["error"] == "clip_not_found"
+    assert bc.move_to_track(P, "a", "vocal1", "yok")["error"] == "target_not_found"
+    assert bc.move_to_track(P, "a", "yok", "adlib")["error"] == "track_not_found"
+    r = bc.move_to_track(P, "a", "vocal1", "vocal1", 4.0)                 # ayni kanal = move
+    v = _tr(r["project"], "vocal1")
+    assert [c["id"] for c in v["clips"]] == ["a", "s1", "s2", "b"] and v["clips"][0]["start"] == 4.0
+
+
+def test_move_to_track_render_identical(bs, tmp_path, monkeypatch):
+    """Tasinan klip hedef kanalda ayni sesi verir (klip fx + zarf + kazanc klipte gider)."""
+    from app.core import beat_clips as bc, beat_fx
+    monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", False)
+    p = _write(tmp_path / "a.wav", _signal(4.0))
+    P = {"id": "p", "bpm": 120, "tracks": [
+        {"id": "v", "fx": [], "clips": [_clip("a", p, 1.0, 0.0, 3.0, gain_db=-3, fade_in=0.2, fade_out=0.4,
+                                              fx=[{"type": "delay", "delay_seconds": 0.2, "feedback": 0.3, "mix": 0.4}])]},
+        {"id": "w", "fx": [], "clips": []}]}
+    before = bs.render_track_audio(P["tracks"][0], SR, {})
+    Q = bc.move_to_track(P, "a", "v", "w")["project"]
+    after = bs.render_track_audio(Q["tracks"][1], SR, {})
+    assert len(before) == len(after) and np.max(np.abs(before - after)) < 1e-7
+    assert len(bs.render_track_audio(Q["tracks"][0], SR, {})) == 0
+
+
+_MV_RUNNER = r"""
+global.window = {};
+require(process.argv[2]);
+const B = window.BeatClips;
+const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const out = cases.map((a) => B.moveToTrack(...a));
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def test_move_to_track_js_python_equivalence(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node yok")
+    from app.core import beat_clips as bc
+    P = _mv_proj()
+    cases = [[P, "a", "vocal1", "adlib", 3.1, None, False], [P, "s1", "vocal1", "adlib", 7.0, None, False],
+             [P, "s1", "vocal1", "adlib", None, None, True], [P, "a", "vocal1", "adlib", 2.9, {"bpm": 120, "division": 4}, False],
+             [P, "b", "", "beat", -2.0, None, False], [P, "s2", "vocal1", "vocal1", 5.5, None, False],
+             [P, "a", "vocal1", "yok", None, None, False], [P, "q", "", "adlib", None, None, False],
+             [P, "s2", "vocal1", "beat", 0.123456789, {"bpm": 93.5, "division": 16}, True]]
+    run = tmp_path / "mv.js"
+    run.write_text(_MV_RUNNER, encoding="utf-8")
+    p = subprocess.run([node, str(run), str(ROOT / "app/ui/web/beat-clips.js")], input=json.dumps(cases),
+                       capture_output=True, text=True, timeout=60)
+    assert p.returncode == 0, p.stderr
+    js = json.loads(p.stdout)
+    py = json.loads(json.dumps([bc.move_to_track(*c) for c in cases]))
+    for c, a, b in zip(cases, py, js):
+        assert a == b, f"{c[1:]}: py={a} js={b}"
+
+
+def test_timeline_has_cross_track_drag_and_menu():
+    src = (ROOT / "app/ui/web/beat-timeline.js").read_text(encoding="utf-8")
+    assert "dragLaneTarget(D, ev)" in src and "kb-drop-target" in src and "BC.moveToTrack(" in src
+    assert 'data-act="totrack"' in src and 'data-act="mvto"' in src
+    assert "Kanala taşı: ${trackName(toLane)}" in src and "opts.commitFrom(label, D.before)" in src
+    css = (ROOT / "app/ui/web/beat.css").read_text(encoding="utf-8")
+    assert ".kb-tl-lane.kb-drop-target" in css
+
+
+# ================================================================ MCP / API kaydi
+@pytest.fixture()
+def M(tmp_path, monkeypatch):
+    from app.core import beat_fx, beat_mcp_server, beat_studio, beat_style, beat_words
+    monkeypatch.setattr(beat_studio, "projects_dir", lambda: (tmp_path / "proj").mkdir(exist_ok=True) or tmp_path / "proj")
+    monkeypatch.setattr(beat_studio, "recordings_dir", lambda: (tmp_path / "rec").mkdir(exist_ok=True) or tmp_path / "rec")
+    monkeypatch.setattr(beat_studio, "_GLOBAL_LATENCY_GETTER", None)
+    monkeypatch.setattr(beat_studio, "scan_vst3", lambda: {"ok": True, "plugins": []})
+    monkeypatch.setattr(beat_style, "settings_dir", lambda: (tmp_path / "set").mkdir(exist_ok=True) or tmp_path / "set")
+    monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", False)
+    monkeypatch.setattr(beat_words, "words_dir", lambda: (tmp_path / "words").mkdir(exist_ok=True) or tmp_path / "words")
+    monkeypatch.setattr(beat_words, "whisper_available", lambda: False)
+    from app.core.settings import Settings
+    monkeypatch.setattr(beat_mcp_server, "_settings", lambda: Settings(tmp_path / "settings.json"))
+    if hasattr(beat_mcp_server._plugins, "_c"):
+        monkeypatch.delattr(beat_mcp_server._plugins, "_c")
+    yield beat_mcp_server
+    monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", None)
+
+
+def _call(M, tool, **args):
+    r = M.call_tool(tool, args)
+    txt = r["content"][0]["text"]
+    assert not r.get("isError"), f"{tool}: {txt}"
+    return json.loads(txt)
+
+
+def _mcp_proj(M, tmp_path):
+    a = _write(tmp_path / "a.wav", _signal(3.0, seed=7))
+    b = _write(tmp_path / "b.wav", _signal(3.0, seed=8))
+    pid = _call(M, "kb_new", name="B6a", bpm=120)["pid"]
+    c1 = _call(M, "kb_add_audio", path=a, track="vocal1", start=2.0)["clip_id"]
+    c2 = _call(M, "kb_add_audio", path=b, track="vocal1", stack_with=c1)["clip_id"]
+    return pid, c1, c2
+
+
+def test_mcp_clip_move_to_track_stack_single_and_undo(M, tmp_path):
+    pid, c1, c2 = _mcp_proj(M, tmp_path)
+    r = _call(M, "kb_clip_move", clip_id=c1, track="adlib", start=4.1, snap=4)
+    assert r["track"] == "adlib" and r["start"] == 4.0 and sorted(r["moved"]) == sorted([c1, c2])
+    P = M.load(pid)
+    ad = _tr(P, "adlib")
+    assert {c["id"] for c in ad["clips"]} == {c1, c2} and not _tr(P, "vocal1")["clips"]
+    assert len({c["stack_id"] for c in ad["clips"]}) == 1
+    _call(M, "kb_undo", force=True)
+    P = M.load(pid)
+    assert {c["id"] for c in _tr(P, "vocal1")["clips"]} == {c1, c2} and not _tr(P, "adlib")["clips"]
+    r = _call(M, "kb_clip_move", clip_id=c2, track="adlib", single=True)
+    assert r["moved"] == [c2]
+    P = M.load(pid)
+    assert [c["id"] for c in _tr(P, "vocal1")["clips"]] == [c1] and "stack_id" not in _tr(P, "vocal1")["clips"][0]
+    assert "single" in M.TOOLS["kb_clip_move"]["schema"]["inputSchema"]["properties"]
+
+
+def test_api_move_clip_to_track(M, tmp_path):
+    from app.ui.api import Api
+    pid, c1, _c2 = _mcp_proj(M, tmp_path)
+    api = Api.__new__(Api)
+    r = Api.beat_move_clip_to_track(api, pid, c1, "beat", 6.0, 0, True)
+    assert r["ok"] and r["track"] == "beat" and r["moved"] == [c1] and r["start"] == 6.0
+    assert [c["id"] for c in _tr(r["project"], "beat")["clips"]] == [c1]
+    bad = Api.beat_move_clip_to_track(api, pid, c1, "olmayan")
+    assert not bad["ok"] and bad["error"]
+    assert "beat_move_clip_to_track" in Api.JOB_METHODS

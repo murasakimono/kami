@@ -744,3 +744,92 @@ def comp_flatten(clips: list[dict[str, Any]], stack_id: str, ids: Any = None) ->
     first = min(_find(clips, c.get("id")) for c in mem)
     rest = [dict(c) for c in clips if c.get("stack_id") != stack_id]
     return rest[:first] + flat + rest[first:]
+
+
+# ---------------- B6a: klibi kanallar arasi tasima (beat-clips.js moveToTrack ile birebir) ----------------
+def move_to_track(proj: dict[str, Any], clip_id: str, from_track: str, to_track: str, new_start: float | None = None,
+                  snap: dict[str, Any] | None = None, single: bool = False) -> dict[str, Any]:
+    """Klibi from_track'tan (bossa klibi iceren kanal) to_track'a tasir; girdi degismez, yeni proje doner.
+    - Konum: new_start (None = ayni); snap = {"bpm", "division"} verilirse izgaraya (move ile ayni kural).
+      Cakisma kurali move ile ayni: hedefte ust uste binen klipler serbest (ikisi de kalir, toplanir).
+    - Klibin kendi fx'i / fade'leri / kazanci / pan'i / temizlik / ton alanlari klipte oldugu gibi gider.
+    - Deste (stack) uyesi: varsayilan TUM deste birlikte tasinir (kimlikler, aktif uye ve comp korunur).
+      single=True: yalniz bu take; once kaynakta desteden cikarilir (stack_remove: aktif uye / tekli deste cozulur),
+      kalan uyelerin comp parcalarindan bu take'e bakanlar silinir; tasinan klip destesiz olur.
+    - Take kaydi (etiket) hedefe kopyalanir; elle kelime zamanlari (words_manual, kaynak dosya yoluna bagli)
+      hedefe kopyalanir, kaynakta o dosyayi kullanan klip kalmadiysa kaynaktan cikar (transkript onbellegi dosya
+      yoluna bagli oldugu icin kelimeler tasinan klipte aynen gorunur).
+    Dondurur: {ok, project, moved: [kimlikler], from, track, start} ya da {ok: False, error}."""
+    import copy as _copy
+    tracks = list(proj.get("tracks") or [])
+    tid = lambda t: str((t or {}).get("id") or "")           # noqa: E731
+    if from_track:
+        si = next((k for k, t in enumerate(tracks) if tid(t) == str(from_track)), -1)
+    else:
+        si = next((k for k, t in enumerate(tracks) if _find(t.get("clips") or [], clip_id) >= 0), -1)
+    if si < 0:
+        return {"ok": False, "error": "track_not_found" if from_track else "clip_not_found"}
+    di = next((k for k, t in enumerate(tracks) if tid(t) == str(to_track or "")), -1)
+    if di < 0:
+        return {"ok": False, "error": "target_not_found"}
+    src = _copy.deepcopy(tracks[si])
+    dst = src if di == si else _copy.deepcopy(tracks[di])
+    clips = list(src.get("clips") or [])
+    i = _find(clips, clip_id)
+    if i < 0:
+        return {"ok": False, "error": "clip_not_found"}
+    c = clips[i]
+    sid = c.get("stack_id")
+    whole = bool(sid) and not single
+    ids = [str(x.get("id")) for x in clips if x.get("stack_id") == sid] if whole else [str(clip_id)]
+    s0 = _num(c.get("start"))
+    ns = s0 if new_start is None else _num(new_start)
+    if snap:
+        ns = snap_time(ns, _num(snap.get("bpm")), snap.get("division", 4))
+    d = ns - s0
+    moving = [dict(x) for x in clips if str(x.get("id")) in ids]
+    lo = min(_num(m.get("start")) for m in moving)
+    if lo + d < 0:
+        d = -lo
+    for m in moving:
+        m["start"] = r6(max(0.0, _num(m.get("start")) + d))
+    if di == si:                                             # ayni kanal: yalniz konum (move gibi)
+        mv = {str(m["id"]): m for m in moving}
+        src["clips"] = [mv.get(str(x.get("id")), x) for x in clips]
+    else:
+        if whole or not sid:
+            rest = [x for x in clips if str(x.get("id")) not in ids]
+        else:
+            mates = {str(x.get("id")) for x in clips if x.get("stack_id") == sid}
+            rest = stack_remove(clips, clip_id)          # tek uye kalirsa deste cozulur (stack_id silinir)
+            for x in rest:
+                if str(x.get("id")) in mates and x.get("comp"):
+                    cp = [g for g in norm_comp(x.get("comp")) if g["clip"] != str(clip_id)]
+                    if cp:
+                        x["comp"] = cp
+                    else:
+                        x.pop("comp", None)
+            for m in moving:
+                for k in ("stack_id", "stack_active", "comp"):
+                    m.pop(k, None)
+        src["clips"] = rest
+        dst["clips"] = list(dst.get("clips") or []) + moving
+        have = {tk.get("id") for tk in dst.get("takes") or [] if isinstance(tk, dict)}
+        need = {m.get("take_id") for m in moving}
+        for tk in src.get("takes") or []:
+            if isinstance(tk, dict) and tk.get("id") in need and tk.get("id") not in have:
+                dst.setdefault("takes", []).append(dict(tk))
+                have.add(tk.get("id"))
+        paths = {str(m.get("path") or "") for m in moving}
+        marks = [mk for mk in src.get("words_manual") or [] if isinstance(mk, dict) and str(mk.get("path") or "") in paths]
+        if marks:
+            seen = {mk.get("id") for mk in dst.get("words_manual") or [] if isinstance(mk, dict)}
+            dst["words_manual"] = list(dst.get("words_manual") or []) + [dict(mk) for mk in marks if mk.get("id") not in seen]
+            used = {str(x.get("path") or "") for x in rest}
+            src["words_manual"] = [mk for mk in src.get("words_manual") or []
+                                   if not (isinstance(mk, dict) and str(mk.get("path") or "") in paths - used)]
+    new_tracks = list(tracks)
+    new_tracks[si] = src
+    new_tracks[di] = dst
+    return {"ok": True, "project": dict(proj, tracks=new_tracks), "moved": ids, "from": tid(src), "track": tid(dst),
+            "start": r6(s0 + d)}

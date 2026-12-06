@@ -716,36 +716,28 @@ def kb_clip_trim(clip_id: str, start: float | None = None, end: float | None = N
 
 
 @tool("kb_clip_move", "Klibi taşır (deste ise tüm take'ler birlikte). start = yeni başlangıç sn; track verilirse o kanala "
-      "taşınır; snap = ızgara bölümü (1 bar, 4 vuruş, 8, 16; 0 kapalı).", {
+      "taşınır (klibin efektleri/fade/kazancı, take etiketi ve elle kelime zamanları korunur; üst üste binme serbest); "
+      "single=true: desteden yalnız bu take ayrılıp taşınır; snap = ızgara bölümü (1 bar, 4 vuruş, 8, 16; 0 kapalı).", {
           "clip_id": CLIP, "start": {"type": "number", "description": "Yeni başlangıç (sn); boş = aynı"},
           "track": {"type": "string", "description": "Hedef kanal (boş = aynı kanal)"},
+          "single": {"type": "boolean", "description": "Destede yalnız bu take (varsayılan: tüm deste)"},
           "snap": {"type": "integer", "enum": [0, 1, 2, 4, 8, 16, 32]}, "pid": PID}, ["clip_id"])
-def kb_clip_move(clip_id: str, start: float | None = None, track: str = "", snap: int = 0, pid: str = "") -> dict:
+def kb_clip_move(clip_id: str, start: float | None = None, track: str = "", snap: int = 0, single: bool = False,
+                 pid: str = "") -> dict:
     from app.core import beat_clips
 
     def fn(pr):
-        tr, c = _clip(pr, clip_id)
-        ids = _members(tr, c)
-        s0 = float(c.get("start") or 0.0)
-        ns = s0 if start is None else float(start)
-        if snap:
-            ns = beat_clips.snap_time(ns, float(pr.get("bpm") or 120.0), int(snap))
-        ns = max(0.0, ns)
-        d = ns - s0
-        moving = [dict(x, start=beat_clips.r6(max(0.0, float(x.get("start") or 0.0) + d))) for x in tr["clips"] if x["id"] in ids]
+        tr, _c = _clip(pr, clip_id)
         dst = _track(pr, track) if track else tr
-        if dst is tr:
-            tr["clips"] = [next(m for m in moving if m["id"] == x["id"]) if x["id"] in ids else x for x in tr["clips"]]
-        else:
-            tr["clips"] = [x for x in tr["clips"] if x["id"] not in ids]
-            dst.setdefault("clips", []).extend(moving)
-            have = {t.get("id") for t in dst.get("takes") or []}
-            for tk in tr.get("takes") or []:      # take kaydi da hedefe kopyalanir (etiket gorunsun)
-                if tk.get("id") in {m.get("take_id") for m in moving} and tk.get("id") not in have:
-                    dst.setdefault("takes", []).append(dict(tk))
-        return dst["id"], ns
-    _, (tid, ns) = mutate(pid, "Klip taşındı", fn)
-    return {"ok": True, "clip_id": clip_id, "track": tid, "start": _r(ns), "summary": f"Klip {tid} kanalında {_r(ns, 2)} sn'ye taşındı."}
+        sn = {"bpm": float(pr.get("bpm") or 120.0), "division": int(snap)} if snap else None
+        r = beat_clips.move_to_track(pr, clip_id, tr["id"], dst["id"], start, sn, bool(single))     # B6a: tek cekirdek
+        if not r.get("ok"):
+            raise ToolError("Taşınamadı: " + _err_text(r.get("error")))
+        pr["tracks"] = r["project"]["tracks"]
+        return r["track"], r["start"], r["moved"]
+    _, (tid, ns, moved) = mutate(pid, "Klip taşındı", fn)
+    return {"ok": True, "clip_id": clip_id, "track": tid, "start": _r(ns), "moved": moved,
+            "summary": f"Klip {tid} kanalında {_r(ns, 2)} sn'ye taşındı" + (f" ({len(moved)} take)." if len(moved) > 1 else ".")}
 
 
 @tool("kb_clip_delete", "Klibi projeden çıkarır (ham dosya silinmez). Destedeyse yalnız bu take çıkar; whole_stack=true ile tüm deste.", {
