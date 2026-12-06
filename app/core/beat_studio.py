@@ -1335,13 +1335,63 @@ def render_track_preview(tr: dict[str, Any], ctx: dict[str, Any], t0: float, t1:
     return main, bus_ret
 
 
+# B6a: parca parca (chunked) onizleme. Pencere [t0, t1) buyuyen parcalara bolunur (ilk parca kisa: ilk islak ses
+# erken gelsin). Her parca TEK render yoluyla (render_track_preview -> render_track_audio) pencerenin BASINDAN
+# (t0 - on-isleme) parca sonuna kadar islenip yalniz kendi dilimi dondurulur: efekt durumu (reverb/delay kuyrugu,
+# kompresor zarfi, LFO fazi) tek seferlik render ile birebir ayni kalir, parca sinirinda kopma olmaz (VST is
+# parcacigi / NORESET kurali degismez; ayri bir isleme yolu yok). Bedel: on ekler tekrar islenir; parcalar 2x
+# buyudugu icin toplam is ~1.6x (15 sn: 2 + 4 + 9). Son parca tam pencerenin kendisidir -> tam dosya onbellege yazilir.
+CHUNK_FIRST = 2.0            # sn: ilk parca
+CHUNK_GROW = 2.0             # her parca bir oncekinin bu kati
+CHUNK_POST = 0.5             # sn: ara parcada sona ek isleme (nedensel olmayan uclar: limiter ileri bakisi, FIR, STFT)
+
+
+def preview_chunks(t0: float, t1: float) -> list[tuple[float, float]]:
+    """[t0, t1) penceresinin parcalari: CHUNK_FIRST, sonra her biri 2 kati; kalan yarim parcadan kisaysa sonuncuya katilir."""
+    t0, t1 = float(t0), float(t1)
+    if t1 - t0 <= CHUNK_FIRST * 1.5:
+        return [(round(t0, 6), round(t1, 6))]
+    out: list[tuple[float, float]] = []
+    a, ln = t0, CHUNK_FIRST
+    while a < t1 - 1e-9:
+        b = a + ln
+        if t1 - b < ln * CHUNK_GROW * 0.5:
+            b = t1
+        out.append((round(a, 6), round(b, 6)))
+        a, ln = b, ln * CHUNK_GROW
+    return out
+
+
+def _fx_lists(tr: dict[str, Any], ctx: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    out = [tr.get("fx") or []] + [c.get("fx") or [] for c in tr.get("clips") or [] if isinstance(c, dict)]
+    out += [b.get("fx") or [] for b in ctx.get("buses") or [] if isinstance(b, dict)]
+    if beat_mixbus.make_room_active(tr):
+        for k in vocal_key_tracks(ctx.get("tracks") or []):
+            out += [k.get("fx") or []] + [c.get("fx") or [] for c in k.get("clips") or [] if isinstance(c, dict)]
+    return out
+
+
+def _chain_uses_noreset(tr: dict[str, Any], ctx: dict[str, Any]) -> bool:
+    """Sifirlanamayan (NORESET) VST var mi: her cagrida kuyruk bosaltma (1-12 sn sessizlik) yapildigi icin bu
+    zincirlerde parcalamak toplam sureyi katlar -> tek parca (eski davranis)."""
+    if not beat_fx.NORESET:
+        return False
+    for fl in _fx_lists(tr, ctx):
+        for f in fl if isinstance(fl, list) else []:
+            if isinstance(f, dict) and str(f.get("path") or "") in beat_fx.NORESET:
+                return True
+    return False
+
+
 def preview_render(pid: str, track_id: str, start: float = 0.0, dur: float = 15.0, clip_id: str = "",
                    track: dict[str, Any] | None = None, loop: dict[str, Any] | None = None,
-                   sr: int = 48000, ctx: dict[str, Any] | None = None) -> dict[str, Any]:
+                   sr: int = 48000, ctx: dict[str, Any] | None = None, chunk: int = -1) -> dict[str, Any]:
     """Efektli onizleme: kanalin (veya klibin) penceresini bounce ile AYNI render yoluyla isleyip gecici WAV
     dondurur. track verilirse (arayuzun kaydedilmemis guncel hali) o kullanilir, yoksa projeden okunur.
     2b: ctx = {tracks, buses, bpm} (arayuzun guncel hali; yoksa projeden): send'li kanalda bus katkisi ayri
     dosya (bus_path), make_room'lu beat'te vokal kanallarinin o penceresine bakilir.
+    B6a: chunk >= 0 ise pencerenin yalniz o parcasi (preview_chunks) doner: {path, t0/t1 = parca, win_t0/win_t1,
+    index, count, final}. Tam pencere onbellekteyse hangi parca istenirse istensin tamami doner (full=True).
     Ayni kanal icin daha yeni istek geldiyse sirada bekleyen eski istek islenmeden 'superseded' doner."""
     tr = track if isinstance(track, dict) else None
     need_proj = tr is None or loop is None or not isinstance(ctx, dict)
@@ -1376,6 +1426,9 @@ def preview_render(pid: str, track_id: str, start: float = 0.0, dur: float = 15.
     out = preview_dir() / f"{key}.wav"
     bus_out = preview_dir() / f"{key}_bus.wav"
     has_sends = bool(beat_mixbus.active_sends(tr, ctx["buses"]))
+    chunked = int(chunk if chunk is not None else -1) >= 0
+    plan = preview_chunks(t0, t1) if chunked and not _chain_uses_noreset(tr, ctx) else [(t0, t1)]
+    ci = min(max(0, int(chunk or 0)), len(plan) - 1) if chunked else 0
     if out.is_file() and (not has_sends or bus_out.is_file()):
         for f in (out, bus_out):
             try:
@@ -1386,7 +1439,11 @@ def preview_render(pid: str, track_id: str, start: float = 0.0, dur: float = 15.
         res = {"ok": True, "path": str(out), "t0": t0, "t1": t1, "sr": sr, "cached": True, "key": key}
         if has_sends:
             res["bus_path"] = str(bus_out)
+        if chunked:
+            res.update(full=True, win_t0=t0, win_t1=t1, index=len(plan) - 1, count=len(plan), final=True)
         return res
+    if chunked:
+        return _preview_chunk(pid, track_id, tr, ctx, t0, t1, plan, ci, key, has_sends, sr)
     gk = (str(pid or ""), str(track_id or ""))
     with _PREVIEW_LOCK:
         gen = _PREVIEW_GEN.get(gk, 0) + 1
@@ -1418,6 +1475,60 @@ def preview_render(pid: str, track_id: str, start: float = 0.0, dur: float = 15.
            "ms": int((time.monotonic() - tm) * 1000), "fx_available": beat_fx.available()}
     if has_sends:
         res["bus_path"] = str(bus_out)
+    return res
+
+
+def _preview_chunk(pid: str, track_id: str, tr: dict[str, Any], ctx: dict[str, Any], t0: float, t1: float,
+                   plan: list[tuple[float, float]], ci: int, key: str, has_sends: bool, sr: int) -> dict[str, Any]:
+    """B6a: tek parca. Parca dosyasi onbellekteyse dogrudan; degilse [t0, parca sonu (+CHUNK_POST)) tek render yoluyla
+    islenir, parcanin dilimi yazilir. Render tum pencereyi kapsadiysa (son parca) tam dosya da yazilir."""
+    import numpy as np
+    c0, c1 = plan[ci]
+    n = len(plan)
+    final = ci == n - 1
+    base = {"ok": True, "t0": c0, "t1": c1, "win_t0": t0, "win_t1": t1, "index": ci, "count": n, "final": final,
+            "sr": sr, "key": key}
+    d = preview_dir()
+    cp, cbp = d / f"{key}_k{ci}n{n}.wav", d / f"{key}_k{ci}n{n}_bus.wav"
+    if cp.is_file() and (not has_sends or cbp.is_file()):
+        res = dict(base, path=str(cp), cached=True)
+        if has_sends:
+            res["bus_path"] = str(cbp)
+        return res
+    gk = (str(pid or ""), str(track_id or ""))
+    with _PREVIEW_LOCK:
+        gen = _PREVIEW_GEN.get(gk, 0) + 1
+        _PREVIEW_GEN[gk] = gen
+    r1 = t1 if final else min(t1, c1 + CHUNK_POST)
+    whole = r1 >= t1 - 1e-9
+    with _PREVIEW_SEM:
+        with _PREVIEW_LOCK:
+            if _PREVIEW_GEN.get(gk) != gen:
+                return {"ok": False, "error": "superseded"}
+        tm = time.monotonic()
+        info: dict[str, Any] = {}
+        try:
+            data, bus = render_track_preview(tr, ctx, t0, r1, sr, _SrcCache(), info)
+            if has_sends and bus is None:
+                bus = np.zeros_like(data)
+            a = int(round(c0 * sr)) - int(round(t0 * sr))
+            b = int(round(c1 * sr)) - int(round(t0 * sr))
+            outs = [(cp, data[a:b])] + ([(cbp, bus[a:b])] if has_sends else [])
+            if whole:
+                outs += [(d / f"{key}.wav", data)] + ([(d / f"{key}_bus.wav", bus)] if has_sends else [])
+            for fp, arr in sorted(outs, key=lambda x: x[0].name.endswith("_bus.wav"), reverse=True):   # bus once: ana dosya varsa tam
+                tmp = fp.with_suffix(".part.wav")
+                _write_wav_np(str(tmp), np.ascontiguousarray(arr, dtype="float32"), sr)
+                os.replace(tmp, fp)
+        except Exception as exc:
+            log.warning("Onizleme parca render hatasi", exc_info=True)
+            return {"ok": False, "error": str(exc)[:160]}
+    prune_preview_cache(keep=cp.name)
+    res = dict(base, path=str(cp), cached=False, engine=info.get("engine"),
+               skipped=sorted(set(info.get("skipped") or [])), ms=int((time.monotonic() - tm) * 1000),
+               fx_available=beat_fx.available())
+    if has_sends:
+        res["bus_path"] = str(cbp)
     return res
 
 

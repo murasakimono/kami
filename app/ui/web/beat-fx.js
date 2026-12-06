@@ -393,7 +393,9 @@
         if (w && w.sig !== sig) dropWet(tr.id);        // eski efekt: aninda kuruya don
         const ph = T.getPlayhead();
         const good = w && w.sig === sig && ph >= w.t0 - 1e-3 && (ph < w.t1 - REFILL || isLoopWin(w));
-        if (good || (e.busy && e.sig === sig)) continue;
+        if (good) continue;
+        // B6a: parcalar gelirken calma konumu istenen pencerenin disina tasindiysa eski istek birakilir (yeni pencere)
+        if (e.busy && e.sig === sig && (!e.win || (ph >= e.win.t0 - 0.3 && ph < e.win.t1))) continue;
         if (w && w.sig === sig) request(tr.id, sig, 0);     // ayni zincir, pencere bitiyor: beklemeden
         else request(tr.id, sig, immediate ? 0 : DEBOUNCE);
       }
@@ -424,25 +426,69 @@
       // 2b: ctx = diger kanallar (vokale yer acma anahtari) + bus'lar + BPM
       const ctx = { tracks: (P.tracks || []).filter((t) => t.id !== id).map((t) => (raw ? stripClean(t) : JSON.parse(JSON.stringify(t)))),
                     buses: JSON.parse(JSON.stringify(P.buses || [])), bpm: Number(P.bpm) || 120 };
-      let r = null;
-      try { r = await o.api()?.beat_preview_render?.(P.id, id, start, WIN_DUR, "", snapTr, loop, ctx); } catch (err) { r = { ok: false, error: String(err) }; }
-      if (my !== e.req) return;                  // daha yeni istek var
-      if (!r?.ok) {
-        e.busy = false;
-        if (r?.error !== "superseded") { e.err = r?.error || "?"; syncState(); }
-        return;
+      // B6a: pencere parca parca gelir (ilk parca ~2 sn): ilk parca hazir olunca islak ses baslar, sonrakiler ayni
+      // AudioBuffer'in sonuna eklenip T.setWet ile genisletilir (ayni ornekler -> 20 ms capraz gecis duyulmaz).
+      // Her parca Python'da pencere basindan islendigi icin ek yerinde efekt durumu kopmaz. Daha yeni istek gelirse
+      // (calma konumu / zincir degisti) dongu kesilir; Python tarafinda da sirada bekleyen eski parca 'superseded' doner.
+      let acc = null;
+      e.prog = null;
+      e.win = { t0: start, t1: start + WIN_DUR };
+      for (let k = 0; k < 64; k++) {
+        let r = null;
+        try { r = await o.api()?.beat_preview_render?.(P.id, id, start, WIN_DUR, "", snapTr, loop, ctx, k); } catch (err) { r = { ok: false, error: String(err) }; }
+        if (my !== e.req) return;                  // daha yeni istek var
+        if (!r?.ok) {
+          e.busy = false; e.prog = null;
+          if (r?.error !== "superseded") { e.err = r?.error || "?"; syncState(); }
+          return;
+        }
+        if (r.dry) { e.busy = false; e.prog = null; dropWet(id); syncState(); return; }
+        const buf = await decodeAt(r.path, r.sr).catch(() => null);
+        const busBuf = r.bus_path ? await decodeAt(r.bus_path, r.sr).catch(() => null) : null;
+        if (my !== e.req) return;
+        if (!buf) { e.busy = false; e.prog = null; e.err = "decode"; syncState(); return; }
+        const cur = (o.getProj()?.tracks || []).find((t) => t.id === id);
+        if (!cur || trackSig(cur, o.getProj(), ab()) !== sig) { e.busy = false; e.prog = null; refresh(); return; }   // bu arada degisti
+        if (Number.isFinite(r.win_t0)) e.win = { t0: r.win_t0, t1: r.win_t1 };
+        acc = (!acc || r.full) ? { buf, busBuf, t0: r.t0, t1: r.t1 } : appendWet(acc, buf, busBuf, r.t1);
+        e.err = ""; e.skipped = [...new Set([...(k && !r.full ? e.skipped || [] : []), ...(r.skipped || [])])];
+        e.engine = r.engine || (r.cached ? e.engine : "");
+        const last = r.full || r.final !== false;  // parcasiz (eski) yanit da tek parca sayilir
+        e.prog = last ? null : { done: (Number(r.index) || 0) + 1, total: Number(r.count) || 1 };
+        if (last) e.busy = false;
+        T.setWet(id, { buf: acc.buf, busBuf: acc.busBuf, t0: acc.t0, t1: acc.t1, sig });
+        syncState();
+        if (last) return;
       }
-      if (r.dry) { e.busy = false; dropWet(id); syncState(); return; }
-      const buf = await decode(r.path).catch(() => null);
-      const busBuf = r.bus_path ? await decode(r.bus_path).catch(() => null) : null;
-      if (my !== e.req) return;
-      e.busy = false;
-      if (!buf) { e.err = "decode"; syncState(); return; }
-      const cur = (o.getProj()?.tracks || []).find((t) => t.id === id);
-      if (!cur || trackSig(cur, o.getProj(), ab()) !== sig) { refresh(); return; }   // bu arada degisti
-      e.err = ""; e.skipped = r.skipped || []; e.engine = r.engine || (r.cached ? e.engine : "");
-      T.setWet(id, { buf, busBuf, t0: r.t0, t1: r.t1, sig });
-      syncState();
+      e.busy = false; e.prog = null; syncState();
+    }
+    /** B6a: parcayi biriken islak tampona ekler (yeni AudioBuffer: calan kaynagin tamponu degistirilmez). */
+    function appendWet(acc, buf, busBuf, t1) {
+      const cat = (a, b) => {
+        if (!a || !b) return a || null;
+        const ch = Math.max(a.numberOfChannels, b.numberOfChannels);
+        const out = new AudioBuffer({ length: a.length + b.length, numberOfChannels: ch, sampleRate: a.sampleRate });
+        for (let c = 0; c < ch; c++) {
+          out.copyToChannel(a.getChannelData(Math.min(c, a.numberOfChannels - 1)), c, 0);
+          out.copyToChannel(b.getChannelData(Math.min(c, b.numberOfChannels - 1)), c, a.length);
+        }
+        return out;
+      };
+      const nb = cat(acc.buf, buf);
+      // bus donusu: onceki parcalarda yoksa (olmamali) sessizlikle hizalanir
+      let bb = acc.busBuf;
+      if (busBuf) bb = cat(acc.busBuf || new AudioBuffer({ length: acc.buf.length, numberOfChannels: 2, sampleRate: acc.buf.sampleRate }), busBuf);
+      return { buf: nb, busBuf: bb, t0: acc.t0, t1: Math.min(Number(t1), acc.t0 + nb.length / nb.sampleRate) };
+    }
+    /** B6a: parcalar dosyanin kendi ornekleme hizinda cozulur (OfflineAudioContext): baglam 44.1 kHz olsa bile her
+        parca ayri yeniden orneklenmez (ek yerinde filtre kenari = tik olmaz); tek tampon calarken yeniden orneklenir. */
+    async function decodeAt(path, sr) {
+      const OAC = root.OfflineAudioContext || root.webkitOfflineAudioContext;
+      if (!sr || !OAC) return decode(path);
+      const m = await o.api()?.beat_media_url?.(path);
+      if (!m?.ok) throw new Error("url");
+      const data = await fetch(m.direct_url || m.url).then((x) => x.arrayBuffer());
+      return await new OAC(2, 1, Number(sr)).decodeAudioData(data);
     }
     async function decode(path) {
       const m = await o.api()?.beat_media_url?.(path);
@@ -461,7 +507,11 @@
         const ready = tg.filter((t) => T?.hasWet(t.id)).length;
         const errs = tg.map((t) => ent(t.id).err).filter(Boolean);
         const skipped = [...new Set(tg.flatMap((t) => ent(t.id).skipped || []))];
-        if (busy) { text = "Önizleme: işleniyor…"; kind = "busy"; }
+        const prog = tg.map((t) => ent(t.id).prog).filter(Boolean);
+        if (busy && prog.length) {               // B6a: ilk parca calarken kalan parca sayisi
+          const done = prog.reduce((a, p) => a + p.done, 0), total = prog.reduce((a, p) => a + p.total, 0);
+          text = `Önizleme: işleniyor… ${done}/${total}`; kind = "busy"; title = `Efektli ses parça parça geliyor — kalan ${total - done} parça`;
+        } else if (busy) { text = "Önizleme: işleniyor…"; kind = "busy"; }
         else if (ready === tg.length) { text = skipped.length ? "Önizleme: kısmen efektli" : "Önizleme: efektli"; kind = skipped.length ? "warn" : "on"; }
         else if (errs.length) { text = "Önizleme: efektsiz (hata)"; kind = "warn"; title = errs.join(", "); }
         else { text = "Önizleme: efektsiz"; }

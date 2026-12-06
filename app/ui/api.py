@@ -6795,15 +6795,20 @@ class Api(StudioMixin, EnhanceMixin):
 
     def beat_preview_render(self, pid: str, track_id: str, start: float = 0.0, dur: float = 15.0,
                             clip_id: str = "", track: dict | None = None, loop: dict | None = None,
-                            ctx: dict | None = None) -> dict[str, Any]:
+                            ctx: dict | None = None, chunk: int = -1) -> dict[str, Any]:
         """Efektli onizleme penceresi (bounce ile ayni render yolu). pywebview her cagriyi ayri is parcaciginda
         calistirdigi icin arayuz beklemez; job_start ile de cagrilabilir. Donen WAV beat_media_url ile acilir.
-        2b: ctx = {tracks, buses, bpm} (send'li kanalda bus katkisi bus_path; beat'te vokale yer acma)."""
+        2b: ctx = {tracks, buses, bpm} (send'li kanalda bus katkisi bus_path; beat'te vokale yer acma).
+        B6a: chunk >= 0 -> pencerenin o parcasi (index/count/final; ilk parca kisa, islak ses erken baslar)."""
         from app.core import beat_studio
+        try:
+            ck = int(chunk if chunk is not None else -1)
+        except (TypeError, ValueError):
+            ck = -1
         return beat_studio.preview_render(str(pid or ""), str(track_id or ""), float(start or 0.0), float(dur or 15.0),
                                           str(clip_id or ""), track if isinstance(track, dict) else None,
                                           loop if isinstance(loop, dict) else None,
-                                          ctx=ctx if isinstance(ctx, dict) else None)
+                                          ctx=ctx if isinstance(ctx, dict) else None, chunk=ck)
 
     # ---- Asama 2b: otomatik temizlik, bus'lar ----
     def beat_clean_analyze(self, path: str) -> dict[str, Any]:
