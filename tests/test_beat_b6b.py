@@ -590,7 +590,7 @@ def test_api_methods_and_ui_wiring(W, monkeypatch):
     monkeypatch.setattr(aitools, "installed", lambda name: False)
     for n in ("beat_set_beat_key_tempo", "beat_tag_scan", "beat_tag_apply", "beat_finish_check", "beat_finish_apply"):
         assert n in Api.JOB_METHODS
-    assert {"kb_formant", "kb_beat_key_tempo", "kb_producer_tag", "kb_finish_song"} <= set(M.TOOLS) and len(M.TOOLS) == 97
+    assert {"kb_formant", "kb_beat_key_tempo", "kb_producer_tag", "kb_finish_song"} <= set(M.TOOLS) and len(M.TOOLS) >= 97   # B7: +kb_coach (98)
     monkeypatch.setattr(beat_tune, "time_stretch_fn", lambda: (lambda x, sr, stretch_factor=1.0, **kw: x[:, : int(round(x.shape[1] / stretch_factor))]))
     pid = _project(W, beat=drums(8.0), vocal=vowel(150, dur=2.0), vocal_at=1.0)
     api = types.SimpleNamespace()

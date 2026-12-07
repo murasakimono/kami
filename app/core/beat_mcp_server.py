@@ -3195,6 +3195,64 @@ def kb_finish_song(action: str = "check", items: list[str] | None = None, platfo
     return start_job("finish", run, wait, progress=lambda: dict(holder))
 
 
+@tool("kb_coach", "Koç raporu (B7): bir take için kısa, uygulanabilir rapor — ritim (hece başlangıçları vs vuruş; satır ya "
+      "da Whisper yoksa ölçü bazında, sabit kayma ayrı: 'tarz olabilir'), seviye (patlama, kısık kısımlar, önerilen "
+      "kazanç), nefes (satır ortasında mı, satır sonu düşüşü), oda (gürültü tabanı, yankı, P/B patlaması) ve öncelik "
+      "sıralı 1-3 öneri (yer + kısa açıklama), önceki take'lere göre gelişim. action='report' hesaplar ve take ile "
+      "saklar; 'last' saklanan raporu verir. clip_id yoksa kanalın (varsayılan vocal1) en son take'i. Projeyi, "
+      "sözleri ve kaynak sesi değiştirmez; söz yazımı önerisi vermez.", {
+          "action": {"type": "string", "enum": ["report", "last"]}, "clip_id": CLIP, "track": TRACK,
+          "grid": {"type": "string", "enum": ["1/8", "1/16"]}, "full": B_, "wait": WAIT, "pid": PID})
+def kb_coach(action: str = "report", clip_id: str = "", track: str = "", grid: str = "1/16", full: bool = False,
+             wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_coach
+    pr = load(pid)
+    pid_ = pr["id"]
+    tid = _track(pr, track)["id"] if track else ""
+    if clip_id:
+        _clip(pr, clip_id)
+
+    def view(rep: dict[str, Any]) -> dict[str, Any]:
+        rep = beat_coach.strip_for_ui(rep)
+        if full:
+            return {"ok": True, "report": rep}
+        rh, lv, br, rm = rep.get("rhythm") or {}, rep.get("level") or {}, rep.get("breath") or {}, rep.get("room") or {}
+        return {"ok": True, "clip_id": rep.get("clip_id"), "track_id": rep.get("track_id"), "summary": rep.get("summary"),
+                "tips": rep.get("tips"), "notes": rep.get("notes"), "progress": (rep.get("progress") or {}).get("text"),
+                "rhythm": {k: rh.get(k) for k in ("basis", "grid", "offset_ms", "spread_ms", "mean_abs_ms", "style_offset",
+                                                  "note", "confidence")} | {
+                    "worst": [u for u in rh.get("units") or [] if u.get("key") in (rh.get("worst") or [])]},
+                "level": {k: lv.get(k) for k in ("peak_db", "avg_db", "clip_count", "clips", "quiet", "gain_db", "status",
+                                                 "confidence")},
+                "breath": {k: br.get(k) for k in ("count", "mid_line", "events", "end_drops", "avg_end_drop_db",
+                                                  "confidence")},
+                "room": {k: rm.get(k) for k in ("noise_db", "noise_rating", "reverb", "rev_tail_db", "rt_s",
+                                                "plosive_count", "plosives", "confidence")}}
+
+    if action == "last":
+        if clip_id:
+            rep = beat_coach.load_report(pid_, clip_id)
+        else:
+            reps = beat_coach.list_reports(pid_, tid)
+            rep = reps[-1] if reps else None
+        if not rep:
+            raise ToolError("Bu take için saklı koç raporu yok: kb_coach (action='report') ile oluştur.")
+        out = view(rep)
+        out["report"] = beat_coach.strip_for_ui(rep)
+        return out
+    if action != "report":
+        raise ToolError("action: report | last")
+
+    def run():
+        r = beat_coach.coach_report(pid_, clip_id, tid, grid if grid in beat_coach.GRIDS else beat_coach.DEFAULT_GRID)
+        if not r.get("ok"):
+            raise ToolError({"no_take": "Kanalda take yok.", "audio_missing": "Take'in ses dosyası bulunamadı.",
+                             "too_short": "Take çok kısa (en az 0.5 sn).", "track_not_found": "Kanal bulunamadı.",
+                             "clip_not_found": "Klip bulunamadı."}.get(r.get("error"), f"Rapor çıkarılamadı: {r.get('error')}"))
+        return view(r["report"])
+    return start_job("coach", run, wait)
+
+
 # ================================================================ GERI AL
 @tool("kb_history", "Claude'un bu projede yaptığı son değişiklikler (geri alınabilir olanlar).", {"limit": {"type": "integer"}, "pid": PID})
 def kb_history(limit: int = 15, pid: str = "") -> dict:
@@ -3643,7 +3701,8 @@ INSTRUCTIONS = (
     "kb_master_report (LUFS, tepe, platform tahminleri; preview=true dinlemelik A/B) → kb_bounce ya da kb_export "
     "(tam şarkı, enstrümantal, akapella, canlı, stem, TikTok kesiti). Bus efektleri: kb_bus_fx. Her değişiklik Kami Beat penceresine 1 sn içinde yansır ve "
     "kb_undo ile geri alınır. B6b: kb_formant (perde aynı, ses rengi), kb_beat_key_tempo (beat tonu/temposu), kb_producer_tag "
-    "(yapımcı etiketi tara/sil), kb_finish_song (yayına hazırlık listesi + bounce + çıktılar). Uzun işlerde job_id gelirse kb_job_status ile sor. Süreler saniye, seviyeler dB, pan -1..1.")
+    "(yapımcı etiketi tara/sil), kb_finish_song (yayına hazırlık listesi + bounce + çıktılar). B7: kb_coach (kayıt sonrası koç "
+    "raporu: ritim/seviye/nefes/oda + 1-3 öneri, gelişim). Uzun işlerde job_id gelirse kb_job_status ile sor. Süreler saniye, seviyeler dB, pan -1..1.")
 
 
 def _io():

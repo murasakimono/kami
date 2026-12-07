@@ -263,6 +263,7 @@ def test_every_tool_callable(M, audio, tmp_path, monkeypatch):
         # B5a: master + ciktilar + bus fx
         ("kb_beat_key_tempo", {"action": "info"}), ("kb_beat_key_tempo", {"semi": 0, "pct": 100}),     # B6b
         ("kb_producer_tag", {"action": "clear"}), ("kb_finish_song", {"action": "check"}),
+        ("kb_coach", {"action": "report"}), ("kb_coach", {"action": "last"}),     # B7
         ("kb_platforms", {}),
         ("kb_master", {"preset": "apple", "mode": "style", "tone": "sicak", "glue": 30}),
         ("kb_master_report", {}),

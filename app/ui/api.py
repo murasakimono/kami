@@ -136,6 +136,7 @@ class Api(StudioMixin, EnhanceMixin):
         "beat_vocal_like_preview", "beat_vocal_like_apply", "beat_version_save", "beat_version_diff",  # Kami Beat B5b
         "beat_move_clip_to_track", "beat_set_section_edge",  # Kami Beat B6a
         "beat_set_beat_key_tempo", "beat_tag_scan", "beat_tag_apply", "beat_finish_check", "beat_finish_apply",  # B6b
+        "beat_coach_report",  # Kami Beat B7
         "beat_version_listen", "beat_version_restore", "beat_version_copy", "beat_cloud_backup", "beat_cloud_list",
         "beat_cloud_restore", "beat_cloud_tick", "beat_cloud_status",
         "enhance_preview_split", "enhance_batch_start", "pic_tarif_run",
@@ -6939,6 +6940,29 @@ class Api(StudioMixin, EnhanceMixin):
             return {"ok": False, "error": str(exc)}
         finally:
             st["running"] = False
+
+    # ---- B7: Koc raporu ----
+    def beat_coach_report(self, pid: str, clip_id: str = "", track_id: str = "", grid: str = "") -> dict[str, Any]:
+        """(arka plan isi) Take icin koc raporu: ritim / seviye / nefes / oda + 1-3 oneri; rapor take ile saklanir
+        (projeye yazmaz, sozler ve kaynak ses degismez)."""
+        from app.core import beat_coach
+        r = beat_coach.coach_report(str(pid or ""), str(clip_id or ""), str(track_id or ""),
+                                    str(grid or beat_coach.DEFAULT_GRID))
+        if r.get("ok"):
+            r["report"] = beat_coach.strip_for_ui(r["report"])
+        return r
+
+    def beat_coach_get(self, pid: str, clip_id: str = "") -> dict[str, Any]:
+        """Saklanan son koc raporu (yeniden hesaplamaz). clip_id bossa projedeki en son rapor."""
+        from app.core import beat_coach
+        if clip_id:
+            rep = beat_coach.load_report(str(pid or ""), str(clip_id))
+        else:
+            reps = beat_coach.list_reports(str(pid or ""))
+            rep = reps[-1] if reps else None
+        if not rep:
+            return {"ok": False, "error": "no_report"}
+        return {"ok": True, "report": beat_coach.strip_for_ui(rep)}
 
     # ---- Asama 2b: otomatik temizlik, bus'lar ----
     def beat_clean_analyze(self, path: str) -> dict[str, Any]:
