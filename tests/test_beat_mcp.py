@@ -264,6 +264,13 @@ def test_every_tool_callable(M, audio, tmp_path, monkeypatch):
         ("kb_beat_key_tempo", {"action": "info"}), ("kb_beat_key_tempo", {"semi": 0, "pct": 100}),     # B6b
         ("kb_producer_tag", {"action": "clear"}), ("kb_finish_song", {"action": "check"}),
         ("kb_coach", {"action": "report"}), ("kb_coach", {"action": "last"}),     # B7
+        # B8a: mashup katmani (eslesme kapali: Rubber Band gerekmez), sample cevirme, chop pedi, drop araclari
+        ("kb_mashup", {"action": "add", "path": audio["beat"], "match": False}), ("kb_mashup", {"action": "list"}),
+        ("kb_sample_flip", {"action": "analyze", "path": audio["beat"]}),
+        ("kb_chop", {"action": "setup", "path": audio["beat"], "start": 0.0, "end": 2.0, "match": False}),
+        ("kb_chop", {"action": "write", "hits": [{"slice": 0, "t": 2.0}, {"slice": 3, "t": 2.26}]}),
+        ("kb_drop", {"tool": "break", "start": 4, "end": 5}), ("kb_drop", {"tool": "riser_impact", "at": 8, "bars": 1}),
+        ("kb_drop", {"tool": "pump", "track": "vocal1", "depth_db": 4}),
         ("kb_platforms", {}),
         ("kb_master", {"preset": "apple", "mode": "style", "tone": "sicak", "glue": 30}),
         ("kb_master_report", {}),

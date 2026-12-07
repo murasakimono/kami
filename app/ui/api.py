@@ -137,6 +137,8 @@ class Api(StudioMixin, EnhanceMixin):
         "beat_move_clip_to_track", "beat_set_section_edge",  # Kami Beat B6a
         "beat_set_beat_key_tempo", "beat_tag_scan", "beat_tag_apply", "beat_finish_check", "beat_finish_apply",  # B6b
         "beat_coach_report",  # Kami Beat B7
+        "beat_mashup_add", "beat_mashup_update", "beat_sample_analyze", "beat_chop_setup", "beat_chop_write",  # B8a
+        "beat_drop_apply",
         "beat_version_listen", "beat_version_restore", "beat_version_copy", "beat_cloud_backup", "beat_cloud_list",
         "beat_cloud_restore", "beat_cloud_tick", "beat_cloud_status",
         "enhance_preview_split", "enhance_batch_start", "pic_tarif_run",
@@ -6963,6 +6965,100 @@ class Api(StudioMixin, EnhanceMixin):
         if not rep:
             return {"ok": False, "error": "no_report"}
         return {"ok": True, "report": beat_coach.strip_for_ui(rep)}
+
+    # ---- B8a: edit/mashup studyosu (MCP ile ayni cekirdek + gunluk: kb_undo geri alir; arayuz serverMutate) ----
+    def _b8_state(self, start: str = "") -> dict[str, Any]:
+        st = getattr(self, "_b8", None)
+        if st is None or start:
+            st = {"kind": start, "pct": 0, "text": "", "running": bool(start), "cancel": threading.Event()}
+            self._b8 = st
+        return st
+
+    def beat_b8_progress(self) -> dict[str, Any]:
+        st = self._b8_state()
+        return {"ok": True, "kind": st["kind"], "pct": st["pct"], "text": st["text"], "running": st["running"]}
+
+    def beat_b8_cancel(self) -> dict[str, Any]:
+        self._b8_state()["cancel"].set()
+        return {"ok": True}
+
+    def _b8_run(self, kind: str, fn) -> dict[str, Any]:
+        from app.core import beat_mcp_server as M
+        st = self._b8_state(kind)
+        try:
+            return fn(self._b6b_prog(st), st["cancel"])
+        except M.ToolError as exc:
+            msg = str(exc)
+            out = {"ok": False, "error": msg}
+            if "UVR" in msg:
+                out["need_tool"] = "uvr"
+            return out
+        finally:
+            st["running"] = False
+
+    def beat_mashup_add(self, pid: str, path: str, opts: dict | None = None) -> dict[str, Any]:
+        """(arka plan isi) Mashup katmani: yeni 'sample' kanali, BPM/ton bulunur, projeye eslenir (proc), ilk olcu basi
+        izgaraya. opts: part (full|vocals|inst), match, at, semi_fine, tempo_fine, nudge_beats, align, region, repeats."""
+        from app.core import beat_mcp_server as M
+        return self._b8_run("mashup", lambda prog, ev: dict(
+            info=M.b8_mashup_add(str(pid or ""), str(path or ""), dict(opts or {}), prog, ev), ok=True,
+            project=M.load(str(pid or ""))))
+
+    def beat_mashup_update(self, pid: str, track_id: str, opts: dict | None = None) -> dict[str, Any]:
+        """(arka plan isi) Katman ayari (eslesme ac/kapa, ince ayar, part, kaydirma); klipler kaynaktan yeniden."""
+        from app.core import beat_mcp_server as M
+        return self._b8_run("mashup", lambda prog, ev: dict(
+            info=M.b8_mashup_update(str(pid or ""), str(track_id or ""), dict(opts or {}), prog, ev), ok=True,
+            project=M.load(str(pid or ""))))
+
+    def beat_sample_analyze(self, path: str, force: bool = False) -> dict[str, Any]:
+        """(arka plan isi) Sample cevirme paneli: BPM, ton, guven, olcu basi + 1/2/4 olculuk dongu adaylari (yazmaz)."""
+        from app.core import beat_flip
+        try:
+            a = beat_flip.analyze(str(path or ""), bool(force))
+        except beat_flip.FlipError as exc:
+            return {"ok": False, "error": exc.msg}
+        return {"ok": True, **a}
+
+    def beat_chop_setup(self, pid: str, path: str, t0: float, t1: float, mode: str = "equal", grid: str = "1/16",
+                        match: bool = True, count: int = 0) -> dict[str, Any]:
+        """(arka plan isi) Chop pedini kurar (proje alani 'chop'); match ise once projeye eslenmis kopya."""
+        from app.core import beat_mcp_server as M
+        BF = M._bf()
+
+        def run(prog, ev):
+            _, ch = M.mutate(str(pid or ""), "Chop pedi kuruldu", lambda p: M._b8_call(lambda: BF.chop_setup(
+                p, str(path or ""), float(t0), float(t1), str(mode or "equal"), str(grid or "1/16"), bool(match),
+                int(count or 0), prog, ev)))
+            return {"ok": True, "chop": ch, "project": M.load(str(pid or ""))}
+        return self._b8_run("chop", run)
+
+    def beat_chop_slice(self, pid: str, index: int, reverse: bool | None = None, gain_db: float | None = None,
+                        semi: float | None = None) -> dict[str, Any]:
+        """Dilim basina ters / kazanc / perde (ped ve kayit icin)."""
+        from app.core import beat_mcp_server as M
+        return self._b8_run("chop", lambda prog, ev: (lambda r: {"ok": True, "chop": r[1], "project": r[0]})(
+            M.mutate(str(pid or ""), f"Chop dilimi {int(index) + 1}", lambda p: M._b8_call(
+                lambda: M._bf().chop_set_slice(p, int(index), reverse, gain_db, semi)))))
+
+    def beat_chop_write(self, pid: str, hits: list | None = None, track_id: str = "", grid: str = "1/16",
+                        choke: bool = True) -> dict[str, Any]:
+        """Ped vuruslari [{slice, t}] -> izgaraya kuantize klip dizisi (once surum)."""
+        from app.core import beat_mcp_server as M
+        return self._b8_run("chop", lambda prog, ev: (lambda tid: dict(M.kb_chop("write", hits=[dict(h) for h in (hits or []) if isinstance(h, dict)],
+                                                                                  track=tid, grid=str(grid or "1/16"), choke=bool(choke), pid=str(pid or "")),
+                                                                       project=M.load(str(pid or ""))))(str(track_id or "")))
+
+    def beat_chop_clear(self, pid: str) -> dict[str, Any]:
+        from app.core import beat_mcp_server as M
+        return self._b8_run("chop", lambda prog, ev: dict(M.kb_chop("clear", pid=str(pid or "")), project=M.load(str(pid or ""))))
+
+    def beat_drop_apply(self, pid: str, tool: str, args: dict | None = None) -> dict[str, Any]:
+        """Drop araclari: tool = sweep | break | riser | impact | riser_impact | pump | saturate; args: track, tracks,
+        start, end, at, mode, direction, depth/depth_db, bars, release_ms, rate, source, key_track, drive_db."""
+        from app.core import beat_mcp_server as M
+        return self._b8_run("drop", lambda prog, ev: dict(info=M.b8_drop(str(pid or ""), str(tool or ""), dict(args or {})),
+                                                         ok=True, project=M.load(str(pid or ""))))
 
     # ---- Asama 2b: otomatik temizlik, bus'lar ----
     def beat_clean_analyze(self, path: str) -> dict[str, Any]:

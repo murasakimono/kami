@@ -302,7 +302,7 @@ def test_api_and_mcp(P, monkeypatch):
     last = call("kb_coach", action="last", pid=pid)
     assert last["ok"] and last["report"]["clip_id"] == c1
     assert M.call_tool("kb_coach", {"action": "last", "clip_id": "c_yok", "pid": pid}).get("isError")
-    assert "kb_coach" in M.TOOLS and len(M.TOOLS) == 98
+    assert "kb_coach" in M.TOOLS and len(M.TOOLS) >= 98          # B8a: +4 (102)
     from app.ui.api import Api
     assert "beat_coach_report" in Api.JOB_METHODS
     a = Api.__new__(Api)

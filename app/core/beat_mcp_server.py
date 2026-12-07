@@ -3253,6 +3253,302 @@ def kb_coach(action: str = "report", clip_id: str = "", track: str = "", grid: s
     return start_job("coach", run, wait)
 
 
+# ================================================================ B8a: edit/mashup studyosu (mashup, sample cevirme, chop, drop)
+def _bf():
+    from app.core import beat_flip
+    return beat_flip
+
+
+def _bd():
+    from app.core import beat_drop
+    return beat_drop
+
+
+def _b8_call(fn: Callable[[], Any]) -> Any:
+    BF, BD = _bf(), _bd()
+    try:
+        return fn()
+    except BF.FlipError as exc:
+        raise ToolError(exc.msg)
+    except BD.DropError as exc:
+        raise ToolError(exc.msg)
+    except _bp().ProcError as exc:
+        raise ToolError(exc.msg)
+    except _bp().Cancelled:
+        raise ToolError("İptal edildi.")
+
+
+def _b8_version(pid: str, name: str) -> None:
+    from app.core import beat_versions
+    try:
+        beat_versions.save(pid, name, "beat_edit", dedupe=True)
+    except Exception:
+        pass                                   # surum yazilamadi: islem yine yapilir
+
+
+def b8_mashup_add(pid: str, path: str, opts: dict[str, Any] | None = None, prog=None, cancel=None) -> dict[str, Any]:
+    """Arayuz (beat_mashup_add) + MCP ortak cekirdegi: once surum, gunluklu kayit (kb_undo / arayuz geri al)."""
+    pid = cur_pid(pid)
+    o = dict(opts or {})
+    src = _audio_path(path)
+    _b8_version(pid, "Mashup katmanı öncesi")
+    BF = _bf()
+    reg = o.get("region")
+    _, r = mutate(pid, f"Mashup katmanı: {os.path.basename(src)}", lambda pr: _b8_call(lambda: BF.mashup_add(
+        pr, src, str(o.get("part") or "full"), bool(o.get("match", True)), float(o.get("at") or 0.0),
+        float(o.get("semi_fine") or 0.0), float(o.get("tempo_fine") or 0.0), bool(o.get("align", True)),
+        float(o.get("nudge_beats") or 0.0), str(o.get("name") or ""),
+        (float(reg[0]), float(reg[1])) if isinstance(reg, (list, tuple)) and len(reg) == 2 else None,
+        int(o.get("repeats") or 1), str(o.get("track") or ""), prog, cancel)))
+    return r
+
+
+def b8_mashup_update(pid: str, track: str, opts: dict[str, Any] | None = None, prog=None, cancel=None) -> dict[str, Any]:
+    pid = cur_pid(pid)
+    o = dict(opts or {})
+    BF = _bf()
+
+    def fn(pr):
+        tid = _track(pr, track)["id"]
+        return _b8_call(lambda: BF.mashup_update(pr, tid, o.get("match"), o.get("semi_fine"), o.get("tempo_fine"),
+                                                 o.get("part"), o.get("nudge_beats"), o.get("align"), prog, cancel))
+    _, r = mutate(pid, "Mashup katmanı ayarı", fn)
+    return r
+
+
+def b8_drop(pid: str, tool_name: str, a: dict[str, Any]) -> dict[str, Any]:
+    """Drop araclari ortak cekirdegi (arayuz beat_drop_apply + kb_drop)."""
+    pid = cur_pid(pid)
+    BD = _bd()
+    t0, t1 = a.get("start"), a.get("end")
+
+    def tid_of(pr, default_beat: bool = False):
+        tr = a.get("track") or ""
+        if not tr and default_beat:
+            ids = BD.beat_track_ids(pr)
+            if ids:
+                return ids[0]
+        return _track(pr, tr)["id"]
+
+    def need_region():
+        if t0 is None or t1 is None:
+            raise ToolError("Bölge gerekli: start ve end (sn).")
+        return float(t0), float(t1)
+    if tool_name == "sweep":
+        a0, a1 = need_region()
+        fn = lambda pr: BD.add_sweep(pr, tid_of(pr, True), a0, a1, str(a.get("mode") or "lpf"), str(a.get("direction") or ""),
+                                     a.get("f_lo"), a.get("f_hi"), float(a.get("slope_db") or 24.0),
+                                     float(a.get("res_db") if a.get("res_db") is not None else 3.0), str(a.get("grid") or "1/4"))
+        label = f"Filtre süpürmesi ({a.get('mode') or 'lpf'})"
+    elif tool_name == "break":
+        a0, a1 = need_region()
+        trs = [str(x) for x in (a.get("tracks") or ([a["track"]] if a.get("track") else []))]
+        fn = lambda pr: BD.add_break(pr, [_track(pr, x)["id"] for x in trs] or None, a0, a1,
+                                     a.get("depth_db") if a.get("depth_db") is not None else str(a.get("depth") or "cut"),
+                                     str(a.get("grid") or "1/4"))
+        label = "Kırılma (break)"
+    elif tool_name in ("riser", "impact", "riser_impact"):
+        at = a.get("at")
+        if at is None:
+            at = t1 if t1 is not None else t0
+        if at is None:
+            raise ToolError("Drop anı gerekli: at (sn).")
+        kind = {"riser_impact": "both"}.get(tool_name, tool_name)
+        fn = lambda pr: BD.add_riser_impact(pr, float(at), kind, float(a.get("bars") or 2.0),
+                                            _track(pr, a["track"])["id"] if a.get("track") else "", str(a.get("grid") or "1/4"))
+        label = {"riser": "Riser", "impact": "Impact", "both": "Riser + impact"}[kind]
+    elif tool_name == "pump":
+        fn = lambda pr: BD.add_pump(pr, tid_of(pr), float(a.get("depth_db") if a.get("depth_db") is not None else 8.0),
+                                    float(a.get("release_ms") or 180.0), float(a.get("rate") or 1.0),
+                                    str(a.get("source") or "bpm"), str(a.get("key_track") or ""),
+                                    None if t0 is None else float(t0), None if t1 is None else float(t1))
+        label = "Sidechain pompası"
+    elif tool_name == "saturate":
+        fn = lambda pr: BD.add_saturation(pr, tid_of(pr, True), float(a.get("drive_db") or 8.0),
+                                          None if t0 is None else float(t0), None if t1 is None else float(t1))
+        label = "Saturasyon"
+    else:
+        raise ToolError("tool: sweep | break | riser | impact | riser_impact | pump | saturate")
+    _, r = mutate(pid, f"Drop: {label}", lambda pr: _b8_call(lambda: fn(pr)))
+    return dict(r, label=label)
+
+
+MASHUP_O = {"part": {"type": "string", "enum": ["full", "vocals", "inst"], "description": "Tümü | yalnız vokal | yalnız enstrüman (UVR ayırma, önbellekli)"},
+            "match": {"type": "boolean", "description": "Ton/tempo projeye otomatik eşlensin (varsayılan açık)"},
+            "at": {"type": "number", "description": "Yaklaşık konum (sn); ilk ölçü başı bunun ölçü çizgisine oturur"},
+            "semi_fine": {"type": "number", "description": "Yarım ton ince ayarı (eşleşmeye eklenir)"},
+            "tempo_fine": {"type": "number", "description": "Tempo ince ayarı (%; -25..25)"},
+            "nudge_beats": {"type": "number", "description": "Elle kaydırma (vuruş; ör. 0.5, -1)"},
+            "align": {"type": "boolean", "description": "İlk ölçü başını ızgaraya hizala (varsayılan açık)"}}
+
+
+@tool("kb_mashup", "Mashup katmanı: action='add' path'teki şarkı/sample'ı yeni 'sample' kanalı olarak ekler; BPM/ton bulunur "
+      "(güvenle), projenin BPM'ine (yarı/çift tempo: en yakın oran) ve tonuna (en kısa yoldan -6..+6) Rubber Band ile "
+      "eşlenir (kaynak değişmez, işlenmiş kopya önbellekte), ilk ölçü başı ızgaraya oturur. action='update' (track) "
+      "eşleşmeyi aç/kapa, ince ayar, part, kaydırma; 'list' katmanları gösterir. Önce otomatik sürüm; kb_undo geri alır.", {
+          "action": {"type": "string", "enum": ["add", "update", "list"]}, "path": S_, "track": TRACK, "name": S_,
+          **MASHUP_O, "wait": WAIT, "pid": PID})
+def kb_mashup(action: str = "add", path: str = "", track: str = "", name: str = "", part: str = "", match: bool | None = None,
+              at: float | None = None, semi_fine: float | None = None, tempo_fine: float | None = None,
+              nudge_beats: float | None = None, align: bool | None = None, wait: float = JOB_WAIT, pid: str = "") -> dict:
+    pr = load(pid)
+    pid_ = pr["id"]
+    if action == "list":
+        ls = [{"track": t["id"], "name": t.get("name"), **{k: t["mashup"].get(k) for k in
+               ("orig", "part", "bpm", "bpm_conf", "key", "key_conf", "match", "mult", "semi_auto", "semi_fine",
+                "tempo_fine", "nudge_beats", "anchor")}} for t in pr.get("tracks") or [] if isinstance(t.get("mashup"), dict)]
+        return {"ok": True, "layers": ls, "summary": f"{len(ls)} mashup katmanı." if ls else "Mashup katmanı yok."}
+    holder: dict[str, Any] = {"pct": 0, "text": "Başlıyor…"}
+    o = {k: v for k, v in {"part": part or None, "match": match, "at": at, "semi_fine": semi_fine, "tempo_fine": tempo_fine,
+                           "nudge_beats": nudge_beats, "align": align, "name": name}.items() if v is not None}
+
+    def brief(r):
+        p, m = r["plan"], r["meta"]
+        half = {0.5: " (yarı tempo)", 2.0: " (çift tempo)"}.get(p["mult"], "")
+        return (f"{m['bpm']:g} BPM {m['key'] or '?'} → oran {p['ratio']:.3f}{half}, ton {p['semi']:+g}; "
+                f"ilk ölçü başı {m['anchor']:.2f} sn'ye hizalı. kb_undo geri alır.")
+    if action == "update":
+        if not track:
+            raise ToolError("track gerekli (kb_mashup action='list').")
+        o.pop("name", None)
+        return start_job("mashup", lambda: dict(r := b8_mashup_update(pid_, track, o, _job_prog(holder)),
+                                                summary="Katman güncellendi: " + brief(r)), wait, progress=lambda: dict(holder))
+    if action != "add":
+        raise ToolError("action: add | update | list")
+    if track:
+        o["track"] = track
+    return start_job("mashup", lambda: dict(r := b8_mashup_add(pid_, path, o, _job_prog(holder)),
+                                            summary=f"Katman {r['track']} eklendi: " + brief(r)), wait, progress=lambda: dict(holder))
+
+
+@tool("kb_sample_flip", "Sample çevirme asistanı: action='analyze' (path) BPM, ton, güven, ölçü başı ve ölçü sınırlarında "
+      "1/2/4 ölçülük döngü adayları (tekrar/benzerlik + enerjiye göre sıralı; id L1..). action='to_clip' seçilen döngüyü "
+      "(loop_id ya da start/end kaynak sn) projeye eşlenmiş klip olarak koyar (repeats kez, at konumunda; yeni sample "
+      "kanalı). action='to_chop' döngüyü chop pedine kurar (kb_chop).", {
+          "action": {"type": "string", "enum": ["analyze", "to_clip", "to_chop"]}, "path": S_, "loop_id": S_,
+          "start": N_, "end": N_, "repeats": {"type": "integer"}, "at": N_, "match": B_,
+          "mode": {"type": "string", "enum": ["equal", "onset"]}, "grid": {"type": "string", "enum": ["1/8", "1/16"]},
+          "force": B_, "wait": WAIT, "pid": PID})
+def kb_sample_flip(action: str = "analyze", path: str = "", loop_id: str = "", start: float | None = None,
+                   end: float | None = None, repeats: int = 4, at: float = 0.0, match: bool = True, mode: str = "equal",
+                   grid: str = "1/16", force: bool = False, wait: float = JOB_WAIT, pid: str = "") -> dict:
+    BF = _bf()
+    src = _audio_path(path)
+    if action == "analyze":
+        def run():
+            a = _b8_call(lambda: BF.analyze(src, bool(force)))
+            top = a["loops"][:3]
+            return {"ok": True, **{k: a.get(k) for k in ("bpm", "bpm_conf", "key", "key_conf", "camelot", "downbeat",
+                                                          "db_conf", "duration", "loops", "cached")},
+                    "summary": f"{a['bpm']:g} BPM (güven {a['bpm_conf']:.2f}), {a['key'] or '?'} (güven {a['key_conf']:.2f}); "
+                               f"ilk ölçü başı {a['downbeat']:.2f} sn. Döngü adayları: " +
+                               (", ".join(f"{c['id']} {c['bars']} ölçü @ {c['t0']:.2f} sn (puan {c['score']:.2f})" for c in top) or "yok")}
+        return start_job("flip", run, wait)
+    if start is not None and end is not None:
+        reg = (float(start), float(end))
+    else:
+        a = _b8_call(lambda: BF.analyze(src))
+        c = next((x for x in a["loops"] if x["id"] == loop_id), None)
+        if c is None:
+            raise ToolError("Döngü bulunamadı: önce action='analyze', sonra loop_id ver (ya da start/end).")
+        reg = (c["t0"], c["t1"])
+    pr = load(pid)
+    pid_ = pr["id"]
+    if action == "to_clip":
+        holder: dict[str, Any] = {"pct": 0, "text": "Başlıyor…"}
+        return start_job("flip", lambda: dict(r := b8_mashup_add(pid_, src, {"region": reg, "repeats": max(1, int(repeats or 1)),
+                                                                            "at": float(at or 0.0), "match": bool(match)},
+                                                                 _job_prog(holder)),
+                                              summary=f"Döngü {reg[0]:.2f}–{reg[1]:.2f} sn → {r['track']} ({len(r['clips'])} klip, "
+                                                      f"oran {r['plan']['ratio']:.3f}, ton {r['plan']['semi']:+g})."),
+                         wait, progress=lambda: dict(holder))
+    if action == "to_chop":
+        return kb_chop("setup", src, reg[0], reg[1], mode, grid, 0, match, wait=wait, pid=pid_)
+    raise ToolError("action: analyze | to_clip | to_chop")
+
+
+@tool("kb_chop", "Chop pedi: action='setup' (path + start/end kaynak sn) bölgeyi eşit (grid 1/8, 1/16) ya da geçişlere "
+      "(mode='onset') göre 8-16 dilime böler (match: önce projeye eşlenir); 'get' pedi gösterir; 'slice' (slice=i) dilim "
+      "başına ters/kazanç/perde; 'write' ped vuruşlarını (hits=[{slice, t}], t zaman çizelgesi sn) ızgaraya kuantize "
+      "klip dizisi olarak yazar (choke: sonraki vuruş öncekini keser); 'clear' pedi kaldırır. kb_undo geri alır.", {
+          "action": {"type": "string", "enum": ["setup", "get", "slice", "write", "clear"]}, "path": S_, "start": N_,
+          "end": N_, "mode": {"type": "string", "enum": ["equal", "onset"]}, "grid": S_, "count": {"type": "integer"},
+          "match": B_, "slice": {"type": "integer"}, "reverse": B_, "gain_db": N_, "semi": N_,
+          "hits": {"type": "array", "items": {"type": "object"}}, "track": TRACK, "choke": B_, "wait": WAIT, "pid": PID})
+def kb_chop(action: str = "get", path: str = "", start: float | None = None, end: float | None = None, mode: str = "equal",
+            grid: str = "1/16", count: int = 0, match: bool = True, slice: int | None = None, reverse: bool | None = None,
+            gain_db: float | None = None, semi: float | None = None, hits: list[dict[str, Any]] | None = None,
+            track: str = "", choke: bool = True, wait: float = JOB_WAIT, pid: str = "") -> dict:
+    BF = _bf()
+    pr = load(pid)
+    pid_ = pr["id"]
+
+    def view(ch):
+        return {"ok": True, "chop": ch, "summary": f"Ped: {len(ch['slices'])} dilim ({ch['mode']}), "
+                                                   f"{ch['t0']:.2f}–{ch['t1']:.2f} sn; tuşlar " +
+                                                   " ".join(s["key"].upper() for s in ch["slices"])}
+    if action == "get":
+        ch = BF.normalize_chop(pr.get("chop"))
+        if ch is None:
+            raise ToolError("Ped kurulu değil: action='setup'.")
+        return view(ch)
+    if action == "clear":
+        mutate(pid_, "Chop pedi kaldırıldı", lambda p: p.pop("chop", None))
+        return {"ok": True, "summary": "Ped kaldırıldı."}
+    if action == "setup":
+        src = _audio_path(path)
+        if start is None or end is None:
+            raise ToolError("start ve end gerekli (kaynak sn).")
+        holder: dict[str, Any] = {"pct": 0, "text": "Başlıyor…"}
+        return start_job("chop", lambda: view(mutate(pid_, "Chop pedi kuruldu", lambda p: _b8_call(lambda: BF.chop_setup(
+            p, src, float(start), float(end), mode, grid, bool(match), int(count or 0), _job_prog(holder))))[1]),
+            wait, progress=lambda: dict(holder))
+    if action == "slice":
+        if slice is None:
+            raise ToolError("slice (dilim no) gerekli.")
+        _, ch = mutate(pid_, f"Chop dilimi {int(slice) + 1}", lambda p: _b8_call(lambda: BF.chop_set_slice(p, int(slice), reverse, gain_db, semi)))
+        return view(ch)
+    if action == "write":
+        def fn(p):
+            tid = _track(p, track)["id"] if track else ""
+            return _b8_call(lambda: BF.chop_write(p, list(hits or []), tid, grid or "1/16", bool(choke)))
+        _b8_version(pid_, "Chop kaydı öncesi")
+        _, r = mutate(pid_, "Chop vuruşları yazıldı", fn)
+        return {"ok": True, **r, "summary": f"{len(r['clips'])} klip {r['track']} kanalına yazıldı (ızgaraya kuantize). kb_undo geri alır."}
+    raise ToolError("action: setup | get | slice | write | clear")
+
+
+@tool("kb_drop", "Drop araçları (BPM senkron, tek render yolu, kb_undo geri alır). tool: 'sweep' (start/end bölgesinde "
+      "LPF/HPF kesim otomasyonu; mode lpf|hpf, direction down|up), 'break' (bölgede beat'i kes depth='cut' ya da kıs "
+      "'dip'/depth_db; tracks varsayılan beat), 'riser' / 'impact' / 'riser_impact' (numpy sentez; riser drop anında "
+      "(at) biter, impact başlar; bars), 'pump' (sidechain pompası: depth_db, release_ms, rate vuruş; source 'bpm' "
+      "ya da 'kick' + key_track; start/end verilirse yalnız bölgede), 'saturate' (Saturator; bölge verilirse yalnız o "
+      "kısım). Bölgeler ızgaraya (1/4) oturur.", {
+          "tool": {"type": "string", "enum": ["sweep", "break", "riser", "impact", "riser_impact", "pump", "saturate"]},
+          "track": TRACK, "tracks": {"type": "array", "items": {"type": "string"}}, "start": N_, "end": N_, "at": N_,
+          "mode": {"type": "string", "enum": ["lpf", "hpf"]}, "direction": {"type": "string", "enum": ["down", "up"]},
+          "f_lo": N_, "f_hi": N_, "res_db": N_, "depth": {"type": "string", "enum": ["cut", "dip"]}, "depth_db": N_,
+          "bars": N_, "release_ms": N_, "rate": N_, "source": {"type": "string", "enum": ["bpm", "kick"]},
+          "key_track": S_, "drive_db": N_, "grid": S_, "pid": PID}, ["tool"])
+def kb_drop(tool: str, track: str = "", tracks: list[str] | None = None, start: float | None = None, end: float | None = None,
+            at: float | None = None, mode: str = "", direction: str = "", f_lo: float | None = None, f_hi: float | None = None,
+            res_db: float | None = None, depth: str = "", depth_db: float | None = None, bars: float | None = None,
+            release_ms: float | None = None, rate: float | None = None, source: str = "", key_track: str = "",
+            drive_db: float | None = None, grid: str = "", pid: str = "") -> dict:
+    a = {k: v for k, v in {"track": track, "tracks": tracks, "start": start, "end": end, "at": at, "mode": mode,
+                           "direction": direction, "f_lo": f_lo, "f_hi": f_hi, "res_db": res_db, "depth": depth,
+                           "depth_db": depth_db, "bars": bars, "release_ms": release_ms, "rate": rate, "source": source,
+                           "key_track": key_track, "drive_db": drive_db, "grid": grid}.items() if v not in (None, "", [])}
+    r = b8_drop(pid, str(tool), a)
+    det = ""
+    if "t0" in r:
+        det = f" {r['t0']:.2f}–{r['t1']:.2f} sn"
+    elif "at" in r:
+        det = f" @ {r['at']:.2f} sn"
+    return {"ok": True, **{k: v for k, v in r.items() if k != "fx"}, "fx": r.get("fx"),
+            "summary": f"{r['label']}{det} eklendi" + (f" ({r['track']})" if r.get("track") else "") + "; kb_undo geri alır."}
+
+
 # ================================================================ GERI AL
 @tool("kb_history", "Claude'un bu projede yaptığı son değişiklikler (geri alınabilir olanlar).", {"limit": {"type": "integer"}, "pid": PID})
 def kb_history(limit: int = 15, pid: str = "") -> dict:
@@ -3702,7 +3998,9 @@ INSTRUCTIONS = (
     "(tam şarkı, enstrümantal, akapella, canlı, stem, TikTok kesiti). Bus efektleri: kb_bus_fx. Her değişiklik Kami Beat penceresine 1 sn içinde yansır ve "
     "kb_undo ile geri alınır. B6b: kb_formant (perde aynı, ses rengi), kb_beat_key_tempo (beat tonu/temposu), kb_producer_tag "
     "(yapımcı etiketi tara/sil), kb_finish_song (yayına hazırlık listesi + bounce + çıktılar). B7: kb_coach (kayıt sonrası koç "
-    "raporu: ritim/seviye/nefes/oda + 1-3 öneri, gelişim). Uzun işlerde job_id gelirse kb_job_status ile sor. Süreler saniye, seviyeler dB, pan -1..1.")
+    "raporu: ritim/seviye/nefes/oda + 1-3 öneri, gelişim). B8a: kb_mashup (çok parçalı mashup katmanı, ton/tempo otomatik), "
+    "kb_sample_flip (BPM/ton + döngü adayları → klip/chop), kb_chop (chop pedi), kb_drop (süpürme, break, riser/impact, "
+    "pompa, saturasyon). Uzun işlerde job_id gelirse kb_job_status ile sor. Süreler saniye, seviyeler dB, pan -1..1.")
 
 
 def _io():
