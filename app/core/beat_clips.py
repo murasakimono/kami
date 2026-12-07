@@ -117,6 +117,11 @@ def normalize(clip: dict[str, Any]) -> dict[str, Any]:
                     c.pop(k, None)
                 else:
                     c[k] = v
+    if "reverse" in c:                 # B8a: ters klip (yalniz True saklanir; alan yoksa eklenmez)
+        if c.get("reverse"):
+            c["reverse"] = True
+        else:
+            c.pop("reverse", None)
     if "formant" in c:                 # B6b: formant kaydirma (alan yoksa eklenmez)
         from app.core import beat_formant
         v = beat_formant.normalize(c.get("formant"))
@@ -159,13 +164,18 @@ def split(clips: list[dict[str, Any]], clip_id: str, t: float, new_id: str | Non
     t = _num(t)
     if t < s + MIN_LEN or t > e - MIN_LEN:
         return out
-    cut = r6(_num(c.get("src_in")) + (t - s))
     left = dict(c)
-    left["src_out"] = cut
-    left["fade_out"] = 0.0
     right = dict(c)
+    if c.get("reverse"):               # B8a: ters klipte zaman cizelgesinin solu kaynagin SONU
+        cut = r6(_num(c.get("src_out")) - (t - s))
+        left["src_in"] = cut
+        right["src_out"] = cut
+    else:
+        cut = r6(_num(c.get("src_in")) + (t - s))
+        left["src_out"] = cut
+        right["src_in"] = cut
+    left["fade_out"] = 0.0
     right["id"] = new_id or _new_id()
-    right["src_in"] = cut
     right["start"] = r6(t)
     right["fade_in"] = 0.0
     _with_fx(left)

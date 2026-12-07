@@ -325,6 +325,7 @@
   }
   /** B4: klipte duyulan ton / zamanlama duzeltmesi (Python beat_tune.clip_active yaklasigi). */
   function clipCorrected(c, tr) {
+    if (c.reverse) return true;                                                      // B8a: ters klip Python'da
     const f = c.formant || tr?.formant;                                              // B6b: formant kaydirma
     if (f && Math.abs(Number(f.semi) || 0) >= 0.01) return true;
     const t = c.tune, w = c.warp;
@@ -339,7 +340,7 @@
     return [c.id, c.path, c.src_in, c.src_out, c.start, c.gain_db, c.fade_in, c.fade_out,
       !!c.muted, c.stack_id || "", !!c.stack_active, c.fx || null, !!c.skip_track_fx,
       Number(c.pan) || 0, Number(c.tail_sec) || 0, Number(c.head_sec) || 0, cl, c.comp || null,   // 2a: pan + kuyruk; B3: comp
-      c.tune || null, c.warp || null, c.formant || null];                                           // B4: ton / zamanlama; B6b: formant
+      c.tune || null, c.warp || null, c.formant || null, !!c.reverse];                              // B4: ton / zamanlama; B6b: formant; B8a: ters
   }
   function trackSig(tr, P, ab) {
     const clips = (tr.clips || []).map((c) => clipSig(c, ab));

@@ -922,6 +922,8 @@ def render_track_clips(clips: list[dict[str, Any]], sr: int = 48000, cache: dict
         if b <= a:
             continue
         seg = src[a:b].astype("float32", copy=True)
+        if c.get("reverse"):                    # B8a: ters klip (render_track_audio ile ayni)
+            seg = np.ascontiguousarray(seg[::-1])
         n = len(seg)
         g = 10.0 ** (float(c.get("gain_db") or 0.0) / 20.0)
         env = np.full(n, g, dtype="float32")
@@ -1014,6 +1016,8 @@ def track_has_correction(tr: dict[str, Any], t0: float = 0.0, t1: float | None =
             continue
         if beat_tune.clip_active(beat_formant.with_track(raw, tr)):     # B6b: kanal formant ayari
             return True
+        if raw.get("reverse"):                                          # B8a: ters klip Python'da render edilir
+            return True
     return False
 
 
@@ -1062,6 +1066,9 @@ def render_track_audio(tr: dict[str, Any], sr: int = 48000, cache: dict[str, Any
         if beat_tune.clip_active(c):              # B4: ton + zamanlama duzeltme (FX'ten once; tek time_stretch, onbellekli)
             src = beat_tune.process_clip(c, src[a:b], sr, info)
             a, b = 0, len(src)
+        if c.get("reverse"):                      # B8a: ters klip (chop pedi): kesilen parca ters cevrilir, sonra fx/zarf
+            src = np.ascontiguousarray(src[a:b][::-1])
+            a, b = 0, len(src)
         off = int(round(c["start"] * sr))
         hd = tl = 0
         if beat_fx.active_fx(c.get("fx")):        # 2a: klip fx kuyrugu (tail_sec) / on-kabarma (head_sec)
@@ -1084,7 +1091,7 @@ def render_track_audio(tr: dict[str, Any], sr: int = 48000, cache: dict[str, Any
             # ile [off-hd, off+n+tl) boyuna uzatilip butun olarak islenir (kisa bolgeler; pencere disi kuyruk da dogru).
             full = np.zeros((hd + n + tl, 2), dtype="float32")
             full[hd:hd + n] = src[a:a + n] * _clip_env(c, n, sr)[:, None]
-            full, ci = beat_fx.process(full, sr, cfx)
+            full, ci = beat_fx.process(full, sr, cfx, t0_sec=(off - hd) / sr)
             info["skipped"] += ci["skipped"]
             if ci["engine"] != "none":
                 info["engine"] = ci["engine"]
@@ -1092,7 +1099,7 @@ def render_track_audio(tr: dict[str, Any], sr: int = 48000, cache: dict[str, Any
         elif cfx:
             plo = max(off, lo - pre) if windowed else off
             seg = src[a + (plo - off): a + (hi - off)].astype("float32", copy=True)
-            seg, ci = beat_fx.process(seg, sr, cfx)
+            seg, ci = beat_fx.process(seg, sr, cfx, t0_sec=plo / sr)
             info["skipped"] += ci["skipped"]
             if ci["engine"] != "none":
                 info["engine"] = ci["engine"]
@@ -1111,7 +1118,8 @@ def render_track_audio(tr: dict[str, Any], sr: int = 48000, cache: dict[str, Any
             through[lo - p0: hi - p0] += seg
     tfx = tr.get("fx") or []
     if (beat_fx.active_fx(tfx) or tr.get("denoise")) and len(through):
-        through, ti = beat_fx.process(through, sr, tfx, denoise=bool(tr.get("denoise")), denoise_fn=_ffmpeg_denoise)
+        through, ti = beat_fx.process(through, sr, tfx, denoise=bool(tr.get("denoise")), denoise_fn=_ffmpeg_denoise,
+                                      t0_sec=p0 / sr)
         info["skipped"] += ti["skipped"]
         if ti["engine"] != "none":
             info["engine"] = ti["engine"]
@@ -1169,7 +1177,8 @@ def preview_key(tr: dict[str, Any], t0: float, t1: float, sr: int = 48000, prero
             continue
         parts.append([_file_sig(beat_clean.source_path(c)), c["src_in"], c["src_out"], c["start"], c["gain_db"], c["fade_in"],
                       c["fade_out"], beat_fx.chain_hash(c.get("fx")), bool(c.get("skip_track_fx")),
-                      c.get("pan", 0.0), c.get("tail_sec", 0.0), c.get("head_sec", 0.0), beat_tune.sig_part(c)])
+                      c.get("pan", 0.0), c.get("tail_sec", 0.0), c.get("head_sec", 0.0), beat_tune.sig_part(c),
+                      bool(c.get("reverse"))])
     raw_key = json.dumps({"c": parts, "fx": beat_fx.chain_hash(tr.get("fx"), bool(tr.get("denoise"))),
                           "w": [round(t0, 3), round(t1, 3)], "sr": sr, "pre": preroll}, sort_keys=True, default=str)
     return hashlib.sha1(raw_key.encode("utf-8")).hexdigest()[:20]

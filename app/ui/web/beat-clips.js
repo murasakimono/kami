@@ -79,6 +79,7 @@
     // 2a: klip pan'i (-1..1) ve klip fx kuyrugu / on-kabarmasi (sn); alan yoksa eklenmez (Python ile ayni)
     if ("pan" in c) c.pan = r6(Math.max(-1, Math.min(1, num(c.pan))));
     for (const k of ["tail_sec", "head_sec"]) if (k in c) c[k] = r6(Math.max(0, Math.min(TAIL_MAX, num(c[k]))));
+    if ("reverse" in c) { if (c.reverse) c.reverse = true; else delete c.reverse; }   // B8a: ters klip (Python ile ayni)
     if ("comp" in c) {                // B3: akilli comping parcalari (Python normalize ile ayni)
       const cp = normComp(c.comp);
       if (cp.length) c.comp = cp; else delete c.comp;
@@ -105,13 +106,19 @@
     const [s, e] = clipBounds(c);
     t = num(t);
     if (t < s + MIN_LEN || t > e - MIN_LEN) return out;
-    const cut = r6(num(c.src_in) + (t - s));
     const left = copy(c);
-    left.src_out = cut;
-    left.fade_out = 0;
     const right = copy(c);
+    if (c.reverse) {                  // B8a: ters klipte zaman cizelgesinin solu kaynagin SONU (Python ile ayni)
+      const cut = r6(num(c.src_out) - (t - s));
+      left.src_in = cut;
+      right.src_out = cut;
+    } else {
+      const cut = r6(num(c.src_in) + (t - s));
+      left.src_out = cut;
+      right.src_in = cut;
+    }
+    left.fade_out = 0;
     right.id = newIdArg || newId();
-    right.src_in = cut;
     right.start = r6(t);
     right.fade_in = 0;
     withFx(left);
