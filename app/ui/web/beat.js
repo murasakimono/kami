@@ -2230,6 +2230,7 @@
     if (r?.ok) { setStatus("AI Miks: " + (r.actions || []).join(" · ")); TL?.restartIfPlaying(); }
   };
 
+  $("#finishBtn") && ($("#finishBtn").onclick = () => B6B?.openFinish($("#finishBtn")));     // B6b
   $("#mixdownBtn").onclick = async () => {
     if (!PROJ) return;
     const btn = $("#mixdownBtn");

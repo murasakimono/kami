@@ -511,7 +511,7 @@ def apply_fx_chain(in_path: str, out_path: str, fx_list: list[dict[str, Any]], u
 
 MASTER_DEFAULT = {"preset": "genel", "target_lufs": -14.0, "ceiling_db": -1.0, "mode": "platform", "ref_path": "",
                   "ref_start": 0.0, "amount": 100.0, "tone": "notr", "glue": 0.0, "width": 50.0, "level": "platform",
-                  "bypass": False}
+                  "bypass": False, "target_set": False}
 
 
 def _default_project(name: str = "Yeni Parça") -> dict[str, Any]:

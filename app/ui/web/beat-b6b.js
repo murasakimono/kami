@@ -261,9 +261,71 @@
       drawTagLayer();
     }
 
+    // ---------------------------------------------------------------- 4) Sarkiyi bitir
+    const ST_ICON = { ok: "✓", fix: "⚑", ask: "?", warn: "⚠", info: "ℹ" };
+    async function openFinish(anchorEl) {
+      const p = P();
+      if (!p) return;
+      const b = box("finish", "Şarkıyı bitir", 520);
+      b.classList.add("kb-ver");
+      const body = b.querySelector(".kb-b6b-body");
+      body.innerHTML = `
+        <div class="kb-mut">Önce kontrol listesi: her madde için durum + önerilen düzeltme. Onayladıklarını uygular (önce sürüm alınır,
+          tek geri al), sonra bounce ve seçtiğin çıktılar. Sözler yalnız bildirilir, metin değişmez.</div>
+        <div class="kb-b6b-items" data-n="items"><div class="kb-mut">Kontrol ediliyor…</div></div>
+        <b>Çıktılar</b>
+        <div class="kb-b6b-outs">
+          ${[["instrumental", "Enstrümantal"], ["acapella", "Akapella"], ["live", "Canlı (TV track)"], ["stems", "Stem'ler"], ["clip", "TikTok/Reels kesiti"]]
+            .map(([k, n]) => `<label class="kb-chk"><input type="checkbox" data-out="${k}"><span>${n}</span></label>`).join("")}
+          <select class="kb-sel" data-n="fmt"><option value="wav24">WAV 24-bit</option><option value="flac">FLAC</option><option value="mp3">MP3 320</option><option value="m4a">M4A</option></select>
+        </div>
+        ${PROG_HTML}
+        <div class="kb-b6b-sum" data-n="sum" hidden></div>
+        <div class="kb-pop-btns"><button type="button" class="btn" data-n="recheck">Yeniden kontrol</button><button type="button" class="btn ok" data-n="go" disabled>Onayla ve bitir</button></div>`;
+      const q = (k) => body.querySelector(`[data-n="${k}"]`);
+      const rc = (anchorEl || document.body).getBoundingClientRect();
+      place(b, rc.left - 300, rc.bottom + 6);
+      const check = async () => {
+        await host.flushSave?.();
+        q("items").innerHTML = `<div class="kb-mut">Kontrol ediliyor (miks seviyesi ölçülüyor)…</div>`;
+        q("go").disabled = true;
+        const r = await host.runJob("beat_finish_check", [P().id]).catch(() => null);
+        if (!r?.ok) { q("items").innerHTML = `<div class="kb-mut">Kontrol yapılamadı: ${esc(r?.error || "?")}</div>`; return; }
+        S.finish = r;
+        q("items").innerHTML = r.items.map((i) => `
+          <div class="kb-b6b-item st-${esc(i.status)}">
+            <span class="kb-b6b-ic">${ST_ICON[i.status] || "·"}</span>
+            <div><b>${esc(i.title)}</b> <span class="kb-mut">${esc(i.detail || "")}</span>
+              ${i.fix ? `<div>${i.status === "fix" ? `<label class="kb-chk"><input type="checkbox" data-item="${esc(i.id)}" checked><span>${esc(i.fix)}</span></label>` : `<span>${esc(i.fix)}</span>`}</div>` : ""}
+              ${i.status === "ask" && i.choices ? `<select class="kb-sel" data-ask="${esc(i.id)}"><option value="">— seç —</option>${i.choices.map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${c.lufs} LUFS)</option>`).join("")}</select>` : ""}
+            </div></div>`).join("") + `<div class="kb-mut">${esc(r.summary || "")}</div>`;
+        q("go").disabled = false;
+      };
+      q("recheck").onclick = check;
+      q("go").onclick = async () => {
+        const items = [...body.querySelectorAll("[data-item]")].filter((x) => x.checked).map((x) => x.dataset.item);
+        body.querySelectorAll("[data-ask]").forEach((s) => { if (s.value) items.push({ id: s.dataset.ask, value: s.value }); });
+        const kinds = [...body.querySelectorAll("[data-out]")].filter((x) => x.checked).map((x) => x.dataset.out);
+        const outputs = kinds.length ? { kinds, format: q("fmt").value } : null;
+        q("go").disabled = q("recheck").disabled = true;
+        progRow(b, true, 0, "Başlıyor…");
+        const r = await host.serverMutate("Şarkıyı bitir", () => host.runJob("beat_finish_apply", [P().id, items, outputs, true], () => pollProg(b)));
+        q("go").disabled = q("recheck").disabled = false;
+        progRow(b, false);
+        const sum = q("sum");
+        sum.hidden = false;
+        if (!r?.ok) { sum.textContent = "Uygulanamadı: " + (r?.error || "?"); return; }
+        sum.innerHTML = `<b>Bitti.</b> ${esc(r.summary || "")}${r.exports?.folder ? `<div class="kb-mut">Klasör: ${esc(r.exports.folder)}</div>` : ""}`
+          + (r.exports?.warnings?.length ? `<div class="kb-mut">⚠ ${esc(r.exports.warnings.join(" · "))}</div>` : "");
+        host.setStatus("Şarkıyı bitir: " + (r.summary || "tamam"));
+        check();
+      };
+      check();
+    }
+
     return {
-      openFormant, openKeyTempo, openTag,
-      afterRender: () => { drawTagLayer(); },
+      openFormant, openKeyTempo, openTag, openFinish,
+      afterRender: () => drawTagLayer(),
       onProject: () => { S.tags = null; S.tagSel = {}; Object.values(S.boxes).forEach((b) => { b.hidden = true; }); drawTagLayer(); },
       clipHasFormant: (tr, c) => Math.abs(Number((c.formant || tr.formant || {}).semi) || 0) >= 0.01,
       transposeKey,

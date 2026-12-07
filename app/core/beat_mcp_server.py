@@ -2502,7 +2502,8 @@ def kb_master(preset: str | None = None, target_lufs: float | None = None, ceili
         cur = {} if reset else beat_master.normalize(pr.get("master"))
         if "preset" in given and given["preset"] != "ozel" and "ceiling_db" not in given:
             cur.pop("ceiling_db", None)              # yeni platformun tavani
-        c = beat_master.normalize({**cur, **given})
+        extra = {"target_set": True} if "preset" in given else {}     # B6b: hedef bilerek secildi ('genel' dahil)
+        c = beat_master.normalize({**cur, **given, **extra})
         if c["mode"] == "reference":
             rp, _ = beat_master.resolve_ref(c, pr)
             if not rp or not os.path.isfile(rp):
@@ -3160,6 +3161,40 @@ def kb_producer_tag(action: str = "scan", ids: list[str] | None = None, mode: st
                                         f"{'enstrüman köküyle değiştirildi' if r['mode'] == 'inst' else 'kısıldı'}; kb_undo geri alır."}
 
 
+@tool("kb_finish_song", "Şarkıyı bitir: action='check' yayına hazırlık kontrol listesi (beat sonu + fade, baştaki sessizlik, "
+      "vokal zincirleri, seviye/kırpma, master platform hedefi, söz/zaman eksikleri — sözler yalnız bildirilir, metin "
+      "değişmez). action='apply': items (madde kimlikleri; yoksa düzeltilebilir hepsi) uygulanır; master hedefi "
+      "seçilmemişse platform ver (spotify, youtube, apple …). Önce otomatik sürüm, sonra bounce ve kinds verilirse "
+      "çıktılar (full, instrumental, acapella, live, stems, clip).", {
+          "action": {"type": "string", "enum": ["check", "apply"]},
+          "items": {"type": "array", "items": {"type": "string"}}, "platform": S_,
+          "kinds": {"type": "array", "items": {"type": "string"}}, "format": S_, "folder": S_,
+          "bounce": B_, "wait": WAIT, "pid": PID})
+def kb_finish_song(action: str = "check", items: list[str] | None = None, platform: str = "", kinds: list[str] | None = None,
+                   format: str = "wav24", folder: str = "", bounce: bool = True, wait: float = JOB_WAIT, pid: str = "") -> dict:
+    from app.core import beat_finish
+    pr = load(pid)
+    pid_ = pr["id"]
+    if action == "check":
+        r = beat_finish.finish_check(pr)
+        return {"ok": True, "items": [{k: v for k, v in i.items() if k not in ("plan",)} for i in r["items"]],
+                "fixable": r["fixable"], "summary": r["summary"]}
+    if action != "apply":
+        raise ToolError("action: check | apply")
+    chk = beat_finish.finish_check(pr, measure_levels=False)
+    sel = list(items) if items else list(chk["fixable"]) + (["levels"] if "levels" not in chk["fixable"] else [])
+    its: list[Any] = [{"id": i, "value": platform} if i == "master_target" else i for i in sel]
+    outs = {"kinds": list(kinds), "format": format, **({"folder": folder} if folder else {})} if kinds else None
+    holder: dict[str, Any] = {"pct": 0, "text": "Başlıyor…"}
+
+    def run():
+        r = beat_finish.finish_apply(pid_, its, outs, bool(bounce), _job_prog(holder), mutator=mutate)
+        if not r.get("ok"):
+            raise ToolError(_err_text(r.get("error")))
+        return r
+    return start_job("finish", run, wait, progress=lambda: dict(holder))
+
+
 # ================================================================ GERI AL
 @tool("kb_history", "Claude'un bu projede yaptığı son değişiklikler (geri alınabilir olanlar).", {"limit": {"type": "integer"}, "pid": PID})
 def kb_history(limit: int = 15, pid: str = "") -> dict:
@@ -3607,7 +3642,8 @@ INSTRUCTIONS = (
     "kb_timing_fix (elle zamanlı kelimeler kilitli). Master: kb_platforms → kb_master (platform / referansa göre / ton) → "
     "kb_master_report (LUFS, tepe, platform tahminleri; preview=true dinlemelik A/B) → kb_bounce ya da kb_export "
     "(tam şarkı, enstrümantal, akapella, canlı, stem, TikTok kesiti). Bus efektleri: kb_bus_fx. Her değişiklik Kami Beat penceresine 1 sn içinde yansır ve "
-    "kb_undo ile geri alınır. Uzun işlerde job_id gelirse kb_job_status ile sor. Süreler saniye, seviyeler dB, pan -1..1.")
+    "kb_undo ile geri alınır. B6b: kb_formant (perde aynı, ses rengi), kb_beat_key_tempo (beat tonu/temposu), kb_producer_tag "
+    "(yapımcı etiketi tara/sil), kb_finish_song (yayına hazırlık listesi + bounce + çıktılar). Uzun işlerde job_id gelirse kb_job_status ile sor. Süreler saniye, seviyeler dB, pan -1..1.")
 
 
 def _io():

@@ -135,7 +135,7 @@ class Api(StudioMixin, EnhanceMixin):
         "beat_master_preview", "beat_master_report", "beat_bus_preset",  # Kami Beat B5a
         "beat_vocal_like_preview", "beat_vocal_like_apply", "beat_version_save", "beat_version_diff",  # Kami Beat B5b
         "beat_move_clip_to_track", "beat_set_section_edge",  # Kami Beat B6a
-        "beat_set_beat_key_tempo", "beat_tag_scan", "beat_tag_apply",  # B6b
+        "beat_set_beat_key_tempo", "beat_tag_scan", "beat_tag_apply", "beat_finish_check", "beat_finish_apply",  # B6b
         "beat_version_listen", "beat_version_restore", "beat_version_copy", "beat_cloud_backup", "beat_cloud_list",
         "beat_cloud_restore", "beat_cloud_tick", "beat_cloud_status",
         "enhance_preview_split", "enhance_batch_start", "pic_tarif_run",
@@ -6911,6 +6911,30 @@ class Api(StudioMixin, EnhanceMixin):
             r = M.b6b_tag_apply(str(pid or ""), [dict(t) for t in (tags or []) if isinstance(t, dict)], str(mode or "inst"),
                                 self._b6b_prog(st), st["cancel"])
             return {"ok": True, "info": r, "project": M.load(str(pid or ""))}
+        except M.ToolError as exc:
+            return {"ok": False, "error": str(exc)}
+        finally:
+            st["running"] = False
+
+    def beat_finish_check(self, pid: str) -> dict[str, Any]:
+        """(arka plan isi) 'Sarkiyi bitir' kontrol listesi (projeye yazmaz)."""
+        from app.core import beat_finish, beat_studio
+        ld = beat_studio.load_project(str(pid or ""))
+        if not ld.get("ok"):
+            return ld
+        return beat_finish.finish_check(ld["project"])
+
+    def beat_finish_apply(self, pid: str, items: list | None = None, outputs: dict | None = None,
+                          bounce: bool = True) -> dict[str, Any]:
+        """(arka plan isi) Onaylanan maddeler: surum -> duzeltmeler (kb_undo geri alir) -> bounce -> ciktilar."""
+        from app.core import beat_finish, beat_mcp_server as M
+        st = self._b6b_state("finish")
+        try:
+            r = beat_finish.finish_apply(str(pid or ""), list(items or []), outputs if isinstance(outputs, dict) else None,
+                                         bool(bounce), self._b6b_prog(st), mutator=M.mutate)
+            if r.get("ok"):
+                r["project"] = M.load(str(pid or ""))
+            return r
         except M.ToolError as exc:
             return {"ok": False, "error": str(exc)}
         finally:

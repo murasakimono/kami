@@ -492,3 +492,143 @@ def test_tag_scan_without_uvr_clear_error(W, monkeypatch):
         M.kb_producer_tag(action="scan", wait=10)
     with pytest.raises(BP.ProcError, match="Enstrüman"):           # inst kok yokken 'inst' modu sessizce yanlis yapmaz
         BP.tag_apply(_load(pid), [{"t0": 1.0, "t1": 2.0, "on": True}], "inst")
+
+
+# ================================================================ 4) sarkiyi bitir
+def _finish_project(W, lead=1.0, beat_dur=40.0, vocal_dur=6.0, vocal_at=2.0):
+    from app.core import beat_studio as bs
+    pid = _project(W, beat=drums(beat_dur, lead=lead), vocal=vowel(150, dur=vocal_dur), vocal_at=vocal_at)
+    pr = _load(pid)
+    for t in pr["tracks"]:
+        if t["role"] != "beat":
+            t["fx"] = []
+    pr["lyrics"] = "[Verse]\nbirinci satır\nikinci satır"
+    bs.save_project(pr)
+    return pid
+
+
+def test_finish_check_items_deterministic(W):
+    from app.core import beat_finish as BF
+    pid = _finish_project(W)
+    pr = _load(pid)
+    lyr = pr["lyrics"]
+    r1 = BF.finish_check(pr)
+    r2 = BF.finish_check(_load(pid))
+    assert r1 == r2                                                     # deterministik
+    st = {i["id"]: i for i in r1["items"]}
+    assert set(st) == {"beat_end", "lead_silence", "vocal_chain", "levels", "master_target", "lyrics"}
+    assert st["beat_end"]["status"] == "fix"
+    bar = 2.0
+    assert st["beat_end"]["plan"]["end"] == pytest.approx(BF.bar_ceil(pr, 8.0) + 2 * bar, abs=1e-6)
+    assert st["lead_silence"]["status"] == "fix" and 0.9 <= st["lead_silence"]["plan"]["shift"] <= 1.0
+    assert st["vocal_chain"]["status"] == "fix" and st["vocal_chain"]["plan"]["tracks"] == {"vocal1": "clean_rap"}
+    assert st["master_target"]["status"] == "ask" and any(c["id"] == "spotify" for c in st["master_target"]["choices"])
+    assert st["lyrics"]["status"] == "info" and "zaman" in st["lyrics"]["detail"] and st["lyrics"]["fix"] is None
+    assert st["levels"]["status"] in ("ok", "warn", "fix")
+    assert "lead_silence" in r1["fixable"] and "lyrics" not in r1["fixable"]
+    assert _load(pid)["lyrics"] == lyr                                  # kontrol yazmaz
+
+
+def test_finish_apply_end_to_end(W):
+    from app.core import beat_clips, beat_finish as BF, beat_mcp_server as M, beat_versions
+    pid = _finish_project(W)
+    M.set_current(pid)
+    lyr = _load(pid)["lyrics"]
+    r = M.kb_finish_song(action="apply", platform="spotify", kinds=["instrumental"], folder=str(W / "out"), wait=50)
+    assert r["state"] == "done" and r["lyrics_unchanged"]
+    p = _load(pid)
+    assert p["lyrics"] == lyr
+    beat = p["tracks"][0]["clips"][0]
+    voc = p["tracks"][1]["clips"][0]
+    assert voc["start"] == pytest.approx(2.0 - 0.95, abs=0.03)                   # bastaki sessizlik kirpildi
+    e = beat_clips.clip_bounds(beat)[1]
+    last_v = beat_clips.clip_bounds(voc)[1]
+    assert e == pytest.approx(BF.bar_ceil(p, last_v) + 2 * BF.bar_len(p), abs=1e-4)
+    assert beat["fade_out"] >= 1.5
+    assert p["tracks"][1]["fx"] and p["tracks"][1]["preset"] == "clean_rap"
+    assert p["master"]["preset"] == "spotify" and p["master"]["target_set"]
+    assert "Şarkıyı bitir öncesi" in [v["name"] for v in beat_versions.list_versions(pid)]
+    assert r["bounce"]["ok"] and os.path.isfile(r["bounce"]["path"])
+    assert r["exports"]["files"] and all(os.path.isfile(f["path"]) for f in r["exports"]["files"])
+    after = {i["id"]: i["status"] for i in r["after"]}
+    assert after["beat_end"] == "ok" and after["lead_silence"] == "ok" and after["vocal_chain"] == "ok"
+    assert after["master_target"] == "ok"
+    M.kb_undo(force=True)                                               # duzeltmeler tek adimda geri alinir
+    assert _load(pid)["tracks"][1]["fx"] == []
+
+
+def test_finish_levels_fix_and_raw_clipping_report(W):
+    from app.core import beat_finish as BF, beat_studio as bs
+    pid = _finish_project(W, lead=0.0)
+    pr = _load(pid)
+    for t in pr["tracks"]:
+        t["volume_db"] = 18.0
+    bs.save_project(pr)
+    hot = vowel(150, dur=1.0) * 3.0                                     # ham kayitta kirpma
+    bs.add_take_to_track(pid, "adlib", _wav(W / "audio" / "hot.wav", np.clip(hot, -1, 1)), start=3.0)
+    pr = _load(pid)
+    st = {i["id"]: i for i in BF.finish_check(pr)["items"]}
+    assert st["levels"]["status"] == "fix" and st["levels"]["plan"]["gain_db"] < -10
+    assert st["levels"]["raw_clipping"] and st["levels"]["raw_clipping"][0]["runs"] > 0
+    done = BF.finish_fix(pr, ["levels"])
+    assert done[0]["id"] == "levels"
+    assert all(t["volume_db"] < 18.0 for t in pr["tracks"])
+    peak = BF._mix_peak(pr)
+    assert peak == pytest.approx(BF.PEAK_TARGET_DB, abs=0.6)
+    # master hedefi degeri verilmezse uygulanmaz (sorulur)
+    d2 = BF.finish_fix(pr, [{"id": "master_target"}])
+    assert d2[0].get("skipped") and BF.finish_check(pr, measure_levels=False)["items"][4]["status"] == "ask"
+
+
+# ================================================================ 5) arayuz baglantisi (API + JS)
+def test_api_methods_and_ui_wiring(W, monkeypatch):
+    import shutil
+    import subprocess
+    import types
+    from app.core import aitools, beat_mcp_server as M, beat_tune
+    from app.ui.api import Api
+    monkeypatch.setattr(aitools, "installed", lambda name: False)
+    for n in ("beat_set_beat_key_tempo", "beat_tag_scan", "beat_tag_apply", "beat_finish_check", "beat_finish_apply"):
+        assert n in Api.JOB_METHODS
+    assert {"kb_formant", "kb_beat_key_tempo", "kb_producer_tag", "kb_finish_song"} <= set(M.TOOLS) and len(M.TOOLS) == 97
+    monkeypatch.setattr(beat_tune, "time_stretch_fn", lambda: (lambda x, sr, stretch_factor=1.0, **kw: x[:, : int(round(x.shape[1] / stretch_factor))]))
+    pid = _project(W, beat=drums(8.0), vocal=vowel(150, dur=2.0), vocal_at=1.0)
+    api = types.SimpleNamespace()
+    for k in ("_b6b_state", "_b6b_prog"):
+        setattr(api, k, types.MethodType(getattr(Api, k), api))
+    info = Api.beat_beat_kt_info(api, pid)
+    assert info["ok"] and info["bpm"] == 120 and info["has_beat"]
+    r = Api.beat_set_beat_key_tempo(api, pid, 1, 126, None, "keep")
+    assert r["ok"] and r["project"]["bpm"] == 126 and r["info"]["semi"] == 1
+    assert Api.beat_b6b_progress(api)["kind"] == "key_tempo" and not Api.beat_b6b_progress(api)["running"]
+    sc = Api.beat_tag_scan(api, pid)                                   # bulutta UVR yok -> acik hata + arac
+    assert not sc["ok"] and sc["error"] == "uvr_missing" and sc["need_tool"] == "uvr" and "UVR" in sc["message"]
+    ch = Api.beat_finish_check(api, pid)
+    assert ch["ok"] and {i["id"] for i in ch["items"]} >= {"beat_end", "master_target"}
+    fa = Api.beat_finish_apply(api, pid, ["vocal_chain", {"id": "master_target", "value": "youtube"}], None, False)
+    assert fa["ok"] and fa["project"]["master"]["preset"] == "youtube"
+    web = ROOT / "app" / "ui" / "web"
+    html = (web / "beat.html").read_text("utf-8")
+    assert '<script src="beat-b6b.js"></script>' in html and 'id="finishBtn"' in html
+    assert html.index("beat-b6b.js") < html.index('src="beat.js"')
+    bj = (web / "beat.js").read_text("utf-8")
+    assert "B6B?.openKeyTempo(b)" in bj and "B6B?.openTag(b)" in bj and "onFormant:" in bj and "B6B?.afterRender()" in bj
+    tl = (web / "beat-timeline.js").read_text("utf-8")
+    assert 'data-act="formant"' in tl and "opts.onFormant?.(" in tl
+    fx = (web / "beat-fx.js").read_text("utf-8")
+    assert "c.formant || tr?.formant" in fx and "c.formant || null" in fx
+    b6 = (web / "beat-b6b.js").read_text("utf-8")
+    for s in ("beat_set_beat_key_tempo", "beat_tag_scan", "beat_tag_apply", "beat_finish_check", "beat_finish_apply",
+              "beat_b6b_progress", "beat_b6b_cancel", "host.serverMutate(", "host.edit(label"):
+        assert s in b6, s
+    node = shutil.which("node")
+    if node:
+        for f in ("beat-b6b.js", "beat.js", "beat-timeline.js", "beat-fx.js", "beat-master.js"):
+            p = subprocess.run([node, "--check", str(web / f)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+            assert p.returncode == 0, (f, p.stderr)
+        js = subprocess.run([node, "-e", "global.window={};require(process.argv[1]);const T=window.BeatB6b.transposeKey;"
+                             "console.log(JSON.stringify([T('Am',2),T('F#m',-1),T('Bb',1),T('C',-1)]))", str(web / "beat-b6b.js")],
+                            capture_output=True, text=True, encoding="utf-8", timeout=60)
+        from app.core import beat_beatproc as BP
+        assert js.returncode == 0, js.stderr
+        assert __import__("json").loads(js.stdout) == [BP.transpose_key(k, s) for k, s in (("Am", 2), ("F#m", -1), ("Bb", 1), ("C", -1))]

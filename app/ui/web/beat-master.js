@@ -193,7 +193,7 @@
     function wire() {
       $("#masterBtn").onclick = (e) => { e.currentTarget.blur(); show(); };
       $("#mstClose").onclick = () => show(false);
-      $("#mstPreset").addEventListener("change", (e) => set("Master hedefi: " + (platform(e.target.value)?.name || e.target.value), { preset: e.target.value }));
+      $("#mstPreset").addEventListener("change", (e) => set("Master hedefi: " + (platform(e.target.value)?.name || e.target.value), { preset: e.target.value, target_set: true }));   // B6b: hedef bilerek secildi
       $("#mstTarget").addEventListener("change", (e) => set("Master hedef LUFS", { preset: "ozel", target_lufs: Math.max(-30, Math.min(-6, Number(e.target.value) || -14)) }));
       $("#mstCeiling").addEventListener("change", (e) => set("Master tavanı", { ceiling_db: Math.max(-6, Math.min(0, Number(e.target.value) || -1)) }));
       for (const id of ["#mstTarget", "#mstCeiling"]) $(id).addEventListener("keydown", (e) => e.stopPropagation());

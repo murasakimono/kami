@@ -90,7 +90,7 @@ LEVELS = ("platform", "reference")
 
 DEFAULT: dict[str, Any] = {"preset": "genel", "target_lufs": -14.0, "ceiling_db": -1.0, "mode": "platform",
                            "ref_path": "", "ref_start": 0.0, "amount": 100.0, "tone": "notr", "glue": 0.0,
-                           "width": 50.0, "level": "platform", "bypass": False}
+                           "width": 50.0, "level": "platform", "bypass": False, "target_set": False}
 
 
 def _num(v: Any, d: float, lo: float | None = None, hi: float | None = None) -> float:
@@ -143,6 +143,7 @@ def normalize(m: Any) -> dict[str, Any]:
     lv = str(m.get("level") or "platform")
     out["level"] = lv if lv in LEVELS else "platform"
     out["bypass"] = bool(m.get("bypass"))
+    out["target_set"] = bool(m.get("target_set")) or preset != "genel"    # B6b: hedef bilerek secildi mi
     return out
 
 
