@@ -1228,18 +1228,38 @@
         <button data-act="throw" data-kind="throw_delay" data-note="1/8d">Yankı at (delay) <kbd>nokta 1/8</kbd></button>
         <button data-act="throw" data-kind="throw_reverb">Reverb at</button>
         <button data-act="throw" data-kind="throw_phone">Telefon at</button>
-        <button data-act="throw" data-kind="throw_reverse">Ters reverb</button><hr><button data-act="cancel">Vazgeç</button>`;
+        <button data-act="throw" data-kind="throw_reverse">Ters reverb</button><hr>
+        <button data-act="drop">Drop araçları <kbd>›</kbd></button>
+        <button data-act="chop">Chop pedine (bölge)</button><hr><button data-act="cancel">Vazgeç</button>`;
       document.body.appendChild(menu);
       menu.style.left = Math.min(x, window.innerWidth - menu.offsetWidth - 8) + "px";
       menu.style.top = Math.min(y + 8, window.innerHeight - menu.offsetHeight - 8) + "px";
       menu.addEventListener("click", (e) => {
         const btn = e.target.closest("button");
         if (!btn) return;
+        if (btn.dataset.act === "drop") { e.stopPropagation(); dropSubmenu(REGION); return; }     // B8a
+        if (btn.dataset.act === "droptool") {
+          const R0 = REGION;
+          hideMenu(); hideRegion();
+          if (R0) opts.onDrop?.(btn.dataset.tool, R0.trId, R0.t0, R0.t1, x, y);
+          return;
+        }
         const R = REGION;
         hideMenu(); hideRegion();
+        if (btn.dataset.act === "chop" && R) { opts.onChop?.(R.trId, R.clipId, R.t0, R.t1); return; }     // B8a
         if (btn.dataset.act === "regionfx" && R) opts.onRegionFx?.(R.trId, R.clipId, R.t0, R.t1);
         else if (btn.dataset.act === "throw" && R) opts.onThrow?.(R.trId, R.clipId, R.t0, R.t1, btn.dataset.kind, btn.dataset.note || "1/8");
       });
+    }
+    /** B8a: 'Drop araclari ›' alt menusu (ayni kutuda). R = {trId, t0, t1}. */
+    const DROP_TOOLS = [["sweep", "Filtre süpürmesi (LPF ↓)"], ["sweep_hpf", "Filtre süpürmesi (HPF ↑)"], ["break", "Kırılma: beat'i kes"],
+      ["break_dip", "Kırılma: beat'i kıs"], ["riser", "Riser (bölge sonunda biter)"], ["impact", "Impact (bölge sonunda)"],
+      ["riser_impact", "Riser + impact"], ["pump", "Sidechain pompası"], ["saturate", "Saturasyon"]];
+    function dropSubmenu(R) {
+      if (!menu || !R) return;
+      menu.innerHTML = `<button data-act="cancel" disabled>Drop araçları <kbd>${R.t0.toFixed(2)}–${R.t1.toFixed(2)} sn</kbd></button><hr>`
+        + DROP_TOOLS.map(([k, l]) => `<button data-act="droptool" data-tool="${k}">${l}</button>`).join("");
+      menu.style.top = Math.min(parseFloat(menu.style.top) || 0, window.innerHeight - menu.offsetHeight - 8) + "px";
     }
     /** Dongu bandi klibin icindeyse 'Bu bolgeye efekt (dongu)' icin aralik. */
     function loopRangeOn(clip) {
@@ -1290,7 +1310,8 @@
         <button data-act="formant">Formant…${hitC && Math.abs(Number((hitC.clip.formant || hitC.tr.formant || {}).semi) || 0) >= 0.01 ? ` <kbd>${(Number((hitC.clip.formant || hitC.tr.formant).semi) > 0 ? "+" : "") + Number((hitC.clip.formant || hitC.tr.formant).semi).toFixed(1)}</kbd>` : ""}</button>
         ${lr ? `<button data-act="loopfx">Bu bölgeye efekt (döngü) <kbd>${lr.a.toFixed(2)}–${lr.b.toFixed(2)}</kbd></button>
         <button data-act="loopthrow" data-kind="throw_delay" data-note="1/8">Döngüye yankı at <kbd>1/8</kbd></button>
-        <button data-act="loopthrow" data-kind="throw_reverb">Döngüye reverb at</button>` : `<button data-act="hint" disabled title="Klipte Ctrl+sürükleyerek veya döngü bandıyla aralık seç">Bölgeye efekt / atma: Ctrl+sürükle</button>`}`;
+        <button data-act="loopthrow" data-kind="throw_reverb">Döngüye reverb at</button>
+        <button data-act="loopdrop">Drop araçları (döngü) <kbd>›</kbd></button>` : `<button data-act="hint" disabled title="Klipte Ctrl+sürükleyerek veya döngü bandıyla aralık seç">Bölgeye efekt / atma: Ctrl+sürükle</button>`}`;
       document.body.appendChild(menu);
       const mw = menu.offsetWidth, mh = menu.offsetHeight;
       menu.style.left = Math.min(ev.clientX, window.innerWidth - mw - 8) + "px";
@@ -1309,6 +1330,13 @@
           return;
         }
         if (act === "back") { e.stopPropagation(); hideMenu(); card.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: ev.clientX, clientY: ev.clientY })); return; }
+        if (act === "loopdrop" && hitC && lr) { e.stopPropagation(); REGION = { trId: hitC.tr.id, clipId: hitC.clip.id, t0: lr.a, t1: lr.b }; dropSubmenu(REGION); return; }   // B8a
+        if (act === "droptool") {
+          const R0 = REGION;
+          hideMenu(); REGION = null;
+          if (R0) opts.onDrop?.(b.dataset.tool, R0.trId, R0.t0, R0.t1, ev.clientX, ev.clientY);
+          return;
+        }
         hideMenu();
         if (act === "mvto") { moveSelectedToTrack(b.dataset.tid); return; }
         if (act === "split") {

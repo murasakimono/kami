@@ -31,6 +31,7 @@
   let VREF = null;            // B5b: BeatVref (vokal gibi + surumler + bulut yedegi)
   let B6B = null;             // B6b: BeatB6b (formant, beat ton/tempo, yapimci etiketi, sarkiyi bitir)
   let COACH = null;           // B7: BeatCoach (kayit sonrasi koc karti + tam rapor)
+  let EDIT = null;            // B8a: BeatEdit (mashup katmani, sample cevirme, chop pedi, drop araclari)
   let MASTER_INFO = null;     // B5a: platformlar, bus onayarlari, bicimler
   let CLEAN = null;           // 2b: BeatClean (Temizle paneli)
   // ---- Asama 1d/1e ----
@@ -775,6 +776,7 @@
               <button type="button" class="btn" data-pick="${esc(tr.id)}" title="Ses dosyası ekle (kanal boşsa başa, değilse son klibin arkasına; belirli yere eklemek için şeride çift tıkla)">📂 Ses</button>
               ${takes.length ? `<select class="kb-sel" data-take="${esc(tr.id)}" title="Take Comping: seçili (yoksa aktif take'teki) klipleri bu take ile değiştir">${takeOpts}</select>` : ""}
               ${tr.role === "vocal" ? `<select class="kb-sel" data-preset="${esc(tr.id)}" title="Vokal Şablonu"><option value="">Şablon…</option>${presetOpts}</select>` : ""}
+              ${tr.mashup ? `<button type="button" class="btn" data-mash="${esc(tr.id)}" title="Mashup katmanı: ton/tempo eşleşmesi, ince ayar, kaydırma, vokal/enstrüman">Eşleşme</button>` : ""}
               ${tr.role === "beat" ? `<button type="button" class="btn" data-kt="${esc(tr.id)}" title="Beat'in tonu ve temposu (Rubber Band; kaynak değişmez, geri alınabilir)">Ton/Tempo</button><button type="button" class="btn" data-ptag="${esc(tr.id)}" title="Yapımcı etiketini temizle (“DJ X on the beat” gibi tekrar eden sesler)">Etiket</button>` : ""}
             </div>
             <div class="kb-ch-bot">
@@ -912,6 +914,8 @@
       afterRender: () => { COMP?.afterRender(); TUNE?.afterRender(); B6B?.afterRender(); },
       onTuneOpen: (tid, cid) => openTune(tid, cid),
       onFormant: (tid, cid, x, y) => B6B?.openFormant(tid, cid, x, y),     // B6b
+      onDrop: (tool, tid, a, b, x, y) => EDIT?.openDrop(tool, tid, a, b, x, y),   // B8a
+      onChop: (tid, cid, a, b) => EDIT?.chopFromRegion(tid, cid, a, b),
     });
     if (window.BeatComp) {
       COMP = BeatComp.create({
@@ -925,6 +929,12 @@
     if (window.BeatB6b) {
       B6B = BeatB6b.create({ api, getProj: () => PROJ, TL: () => TL, edit, runJob, serverMutate: (l, fn) => serverMutate(l, fn),
                              setStatus, flushSave: () => flushSave(), esc });
+    }
+    if (window.BeatEdit) {      // B8a
+      EDIT = BeatEdit.create({ api, getProj: () => PROJ, TL: () => TL, runJob, serverMutate: (l, fn) => serverMutate(l, fn), setStatus, esc });
+      $("#editMashBtn").onclick = () => EDIT.openMashupAdd();
+      $("#editFlipBtn").onclick = () => EDIT.openFlip();
+      $("#editPadBtn").onclick = () => EDIT.openPad();
     }
     if (window.BeatCoach) {     // B7
       COACH = BeatCoach.create({ api, getProj: () => PROJ, TL: () => TL, runJob, setStatus, esc,
@@ -1519,6 +1529,8 @@
       B6B?.openKeyTempo(b);
     } else if (b.dataset.ptag) {
       B6B?.openTag(b);
+    } else if (b.dataset.mash) {                     // B8a
+      EDIT?.openLayer(b.dataset.mash, b);
     } else if (b.dataset.mute) {
       edit("Mute", () => { const tr = PROJ.tracks.find((x) => x.id === b.dataset.mute); if (tr) tr.mute = !tr.mute; });
     } else if (b.dataset.solo) {

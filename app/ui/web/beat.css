@@ -1608,3 +1608,18 @@ body.kb-sim-on .kb-transport { box-shadow: 0 0 0 1px rgba(245, 158, 11, .55); bo
 .kb-coach-why summary { cursor: pointer; color: var(--mut); }
 .kb-coach-why div { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 4px; color: var(--mut); font-family: var(--mono); font-size: 11px; }
 .kb-coach-why i { font-style: normal; color: #6F6690; }
+
+/* B8a: edit / mashup studyosu */
+.kb-edit-loops { display: flex; flex-direction: column; gap: 4px; max-height: 280px; overflow: auto; }
+.kb-edit-loop { display: grid; grid-template-columns: 28px 1fr auto auto auto; gap: 6px; align-items: center; padding: 4px 6px; border-radius: 3px; background: var(--well); border: 1px solid var(--line); }
+.kb-edit-pad { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; user-select: none; }
+.kb-edit-cell { position: relative; aspect-ratio: 1 / 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  border-radius: 4px; border: 1px solid var(--line); background: var(--well); color: var(--tx); cursor: pointer; transition: transform .06s, background .06s; }
+.kb-edit-cell kbd { font-size: 14px; font-weight: 700; }
+.kb-edit-cell span { font-size: 10px; color: var(--mut, #8a8f98); font-variant-numeric: tabular-nums; }
+.kb-edit-cell i { position: absolute; top: 3px; right: 5px; font-style: normal; color: #FB923C; }
+.kb-edit-cell.sel { border-color: #14F195; }
+.kb-edit-cell.rev { background: color-mix(in srgb, var(--well) 80%, #FB923C 20%); }
+.kb-edit-cell.hit { transform: scale(.94); background: color-mix(in srgb, var(--well) 50%, #14F195 50%); }
+.kb-edit-cell.off { opacity: .35; cursor: default; }
+.kb-edit-slice { display: flex; flex-direction: column; gap: 4px; }
