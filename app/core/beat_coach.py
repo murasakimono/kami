@@ -532,7 +532,9 @@ def suggestions(rep: dict[str, Any]) -> list[dict[str, Any]]:
 def _summary(rep: dict[str, Any]) -> str:
     parts = []
     rh, lv, br, rm = rep.get("rhythm") or {}, rep.get("level") or {}, rep.get("breath") or {}, rep.get("room") or {}
-    if rh.get("ok"):
+    if rh.get("ok") and rh.get("locked") is False:
+        parts.append("ritim ızgaraya oturmuyor (yorum yok)")
+    elif rh.get("ok"):
         parts.append(f"ritim ±{rh['spread_ms' if rh.get('style_offset') else 'mean_abs_ms']:.0f} ms"
                      + (f" (sabit {rh['offset_ms']:+.0f} ms)" if rh.get("style_offset") else ""))
     if lv.get("ok"):
