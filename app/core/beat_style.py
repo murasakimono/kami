@@ -545,6 +545,12 @@ def relock_delays(proj: dict[str, Any]) -> int:
         return 0
     if bpm <= 0:
         return 0
+    n = 0
+    try:                       # B8a: BPM'e kilitli sidechain pompalari (bpm_lock) yeni tempoyu izler
+        from app.core import beat_drop
+        n += beat_drop.relock_pumps(proj)
+    except Exception:
+        pass
     lists: list[list[dict[str, Any]]] = []
     for tr in proj.get("tracks") or []:
         lists.append(tr.get("fx") or [])
@@ -552,7 +558,6 @@ def relock_delays(proj: dict[str, Any]) -> int:
             lists.append(c.get("fx") or [])
     for b in proj.get("buses") or []:
         lists.append(b.get("fx") or [])
-    n = 0
     for lst in lists:
         for i, f in enumerate(lst):
             if not isinstance(f, dict) or not f.get("sync"):

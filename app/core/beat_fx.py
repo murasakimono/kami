@@ -124,10 +124,24 @@ FX_SCHEMA: dict[str, dict[str, Any]] = {
     # (numpy) islem: her makinede ayni; canli monitorde ATLANIR (FIR gecikmesi).
     "match_eq": {"label": "Eşleme EQ", "group": "EQ", "pb": "match_eq", "custom": True, "params": [
         _p("strength_pct", "Güç", "%", 0.0, 150.0, 100.0, 1.0)]},
+    # B8a drop araclari (ozel numpy islem, zamana bagli: beat_drop; noktalar/vuruslar MUTLAK zaman cizelgesi sn'si).
+    # filter_sweep: fx['mode'] lpf|hpf, fx['points'] [[t, hz], ...] (kesim otomasyonu); noktalar disinda birebir.
+    "filter_sweep": {"label": "Filtre süpürmesi", "group": "EQ", "pb": "filter_sweep", "custom": True, "params": [
+        _p("slope_db", "Eğim", "dB/okt", 12.0, 48.0, 24.0, 6.0),
+        _p("res_db", "Rezonans", "dB", 0.0, 12.0, 3.0, 0.1)]},
+    # pump: sidechain pompasi; fx['bpm'] + fx['origin'] (BPM'e senkron, 'rate' vurusta bir) ya da fx['hits'] (kick).
+    "pump": {"label": "Sidechain pompası", "group": "Dinamik", "pb": "pump", "custom": True, "params": [
+        _p("depth_db", "Derinlik", "dB", 0.0, 24.0, 8.0, 0.1),
+        _p("release_ms", "Bırakma", "ms", 20.0, 1000.0, 180.0, 1.0, scale="log"),
+        _p("attack_ms", "Atak", "ms", 0.5, 30.0, 3.0, 0.1),
+        _p("rate", "Sıklık", "vuruş", 0.25, 4.0, 1.0, 0.25)]},
 }
+TIME_FX = {"filter_sweep", "pump"}       # B8a: tamponun mutlak baslangic saniyesini ('_t0') ister
 CUSTOM_FX = {k for k, v in FX_SCHEMA.items() if v.get("custom")}
 LIVE_SKIP = {"autotune": "otomatik ton (yalnız çevrimdışı: canlı monitörde yok)",
-             "match_eq": "eşleme EQ (yalnız çevrimdışı: canlı monitörde yok)"}
+             "match_eq": "eşleme EQ (yalnız çevrimdışı: canlı monitörde yok)",
+             "filter_sweep": "filtre süpürmesi (zaman çizelgesine bağlı: canlı monitörde yok)",
+             "pump": "sidechain pompası (zaman çizelgesine bağlı: canlı monitörde yok)"}
 
 VST_PARAM_TOP = 24          # cok parametreli eklentide arayuzde ilk gosterilen
 _IMPORTANT = ("mix", "dry", "wet", "gain", "output", "input", "volume", "level", "threshold", "ratio", "attack",
@@ -195,7 +209,7 @@ def active_fx(fx_list: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     return [fx for fx in (fx_list or []) if isinstance(fx, dict) and not fx.get("bypass")]
 
 
-CHAIN_HASH_VER = 2          # 01.12: limiter davranisi degisti -> eski onizleme onbellegi gecersiz
+CHAIN_HASH_VER = 3          # 01.12: limiter davranisi degisti; B8a: filter_sweep/pump + zamana bagli islem
 
 
 def chain_hash(fx_list: list[dict[str, Any]] | None, denoise: bool = False) -> str:
@@ -681,6 +695,16 @@ def _match_eq_fx(data, sr: int, fx: dict[str, Any], pb=None):
     return np.asarray(beat_master.fir_apply(data, h), dtype="float32")
 
 
+def _sweep_fx(data, sr: int, fx: dict[str, Any], pb=None):
+    from app.core import beat_drop
+    return beat_drop.fx_sweep(data, sr, fx, pb)
+
+
+def _pump_fx(data, sr: int, fx: dict[str, Any], pb=None):
+    from app.core import beat_drop
+    return beat_drop.fx_pump(data, sr, fx, pb)
+
+
 def _numpy_fallback(data, fx: dict[str, Any], sr: int = 48000):
     """pedalboard yokken birebir (dogrusal) yapilabilen efektler: gain, delay. Desteklenmiyorsa None."""
     t = str(fx.get("type") or "").lower()
@@ -693,8 +717,9 @@ def _numpy_fallback(data, fx: dict[str, Any], sr: int = 48000):
 
 
 def process(data, sr: int, fx_list: list[dict[str, Any]] | None, denoise: bool = False,
-            denoise_fn=None) -> tuple[Any, dict[str, Any]]:
-    """(N,2) float32 -> (N,2) float32 (ayni uzunluk). info: {engine, applied, skipped}."""
+            denoise_fn=None, t0_sec: float = 0.0) -> tuple[Any, dict[str, Any]]:
+    """(N,2) float32 -> (N,2) float32 (ayni uzunluk). info: {engine, applied, skipped}.
+    B8a: t0_sec = tamponun ilk orneginin mutlak zaman cizelgesi saniyesi (zamana bagli TIME_FX icin)."""
     import numpy as np
     info: dict[str, Any] = {"engine": "none", "applied": 0, "skipped": []}
     out = np.asarray(data, dtype="float32")
@@ -725,8 +750,9 @@ def process(data, sr: int, fx_list: list[dict[str, Any]] | None, denoise: bool =
                 info["skipped"].append("otomatik ton (pedalboard time_stretch yok)")
                 continue
             try:
-                fn = {"limiter": _limiter_fx, "autotune": _autotune_fx, "match_eq": _match_eq_fx}.get(ct, _reverse_reverb)
-                out = fn(out, sr, run[0], pb)
+                fn = {"limiter": _limiter_fx, "autotune": _autotune_fx, "match_eq": _match_eq_fx,
+                      "filter_sweep": _sweep_fx, "pump": _pump_fx}.get(ct, _reverse_reverb)
+                out = fn(out, sr, dict(run[0], _t0=float(t0_sec)) if ct in TIME_FX else run[0], pb)
                 info["applied"] += 1
             except Exception:
                 log.debug("ozel efekt atlandi", exc_info=True)

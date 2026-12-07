@@ -382,6 +382,9 @@ def _scale_times(proj: dict[str, Any], f: float, vocals: str, scale_lyrics: bool
         if isinstance(tr.get("automation"), dict) and (is_beat or move_v):
             a = beat_mixbus.normalize_automation(tr["automation"])
             tr["automation"] = dict(tr["automation"], **{k: [[_r6(p[0] * f), p[1]] for p in v] for k, v in a.items()})
+        if is_beat or move_v:                   # B8a: supurme noktalari / pompa kokeni ayni olcekle
+            from app.core import beat_drop
+            beat_drop.scale_fx_times(tr.get("fx"), f)
         if not is_beat and move_v:
             for c in tr.get("clips") or []:
                 c["start"] = _r6(_num(c.get("start"), 0.0) * f)
