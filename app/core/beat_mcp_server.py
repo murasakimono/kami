@@ -2991,6 +2991,95 @@ def kb_backup(action: str = "status", path: str = "", mode: str = "new", cloud_d
     raise ToolError(f"Bilinmeyen işlem: {action}")
 
 
+# ================================================================ B6b: BEAT TON/TEMPO + YAPIMCI ETIKETI + SARKIYI BITIR
+_B6B_CANCEL: dict[str, threading.Event] = {}
+
+
+def _bp():
+    from app.core import beat_beatproc
+    return beat_beatproc
+
+
+def _bp_call(fn: Callable[[], Any]) -> Any:
+    BP = _bp()
+    try:
+        return fn()
+    except BP.ProcError as exc:
+        raise ToolError(exc.msg + (f" {exc.extra.get('hint')}" if exc.extra.get("hint") and exc.code != "uvr_missing" else ""))
+    except BP.Cancelled:
+        raise ToolError("İptal edildi.")
+
+
+def b6b_key_tempo(pid: str, semi: float | None = None, bpm: float | None = None, pct: float | None = None,
+                  vocals: str = "keep", prog: Callable[[float, str], None] | None = None,
+                  cancel: threading.Event | None = None) -> dict[str, Any]:
+    """Arayuz (beat_set_beat_key_tempo) + MCP ortak cekirdegi: once surum (B5b), sonra gunluklu kayit (kb_undo)."""
+    from app.core import beat_versions
+    pid = cur_pid(pid)
+    ev = cancel or threading.Event()
+    try:
+        beat_versions.save(pid, "Ton/Tempo öncesi", "beat_edit", dedupe=True)
+    except Exception:
+        pass                                   # surum yazilamadi: islem yine yapilir
+    BP = _bp()
+    parts = []
+    if semi is not None:
+        parts.append(f"ton {float(semi):+g}")
+    if bpm:
+        parts.append(f"{float(bpm):g} BPM")
+    elif pct:
+        parts.append(f"%{float(pct):g}")
+    _, r = mutate(pid, "Beat ton/tempo: " + (", ".join(parts) or "aynı"),
+                  lambda pr: _bp_call(lambda: BP.set_key_tempo(pr, semi, bpm, pct, vocals, prog, ev.is_set)))
+    return r
+
+
+def _job_prog(holder: dict[str, Any]):
+    def prog(f, text=""):
+        holder["pct"] = int(round(max(0.0, min(1.0, float(f))) * 100))
+        if text:
+            holder["text"] = text
+    return prog
+
+
+@tool("kb_beat_key_tempo", "Beat'in tonunu ve temposunu değiştirir (Rubber Band R3, iki geçiş: önce perde sonra esnetme; "
+      "kaynak dosya değişmez, işlenmiş kopya önbellekte; bounce/önizleme aynı dosyayı okur). semi: ilk tona göre -6..+6 "
+      "yarım ton (proje tonu güncellenir, ton düzeltme yeni tonu kullanır). bpm: hedef BPM ya da pct: ilk tempoya göre % "
+      "(bölümler, ızgara, döngü, beat klipleri orantılı ölçeklenir, sync'li delay'ler yeniden kilitlenir). vocals: 'keep' "
+      "(varsayılan; vokal klipler yerinde kalır + uyarı) | 'move' (klip başlangıçları yeni tempoya taşınır) | 'stretch' "
+      "(move + B4 ritme oturt). semi=0 ve pct=100 orijinale döner. action='info' anlık durum, 'cancel' (job_id) iptal. "
+      "Önce otomatik sürüm; kb_undo geri alır.", {
+          "semi": N_, "bpm": N_, "pct": N_, "vocals": {"type": "string", "enum": ["keep", "move", "stretch"]},
+          "action": {"type": "string", "enum": ["set", "info", "cancel"]}, "job_id": S_, "wait": WAIT, "pid": PID})
+def kb_beat_key_tempo(semi: float | None = None, bpm: float | None = None, pct: float | None = None, vocals: str = "keep",
+                      action: str = "set", job_id: str = "", wait: float = JOB_WAIT, pid: str = "") -> dict:
+    BP = _bp()
+    if action == "cancel":
+        ev = _B6B_CANCEL.get(str(job_id or ""))
+        if ev is None:
+            raise ToolError("Bu kimlikte süren ton/tempo işi yok.")
+        ev.set()
+        return {"ok": True, "summary": "İptal istendi."}
+    pr = load(pid)
+    if action == "info" or (semi is None and not bpm and not pct):
+        v = BP.kt_view(pr)
+        return {"ok": True, **v, "summary": f"Beat: {v['bpm']:g} BPM, {v['key'] or '?'} (ilk: {v['bpm0']:g} BPM, "
+                                            f"{v['key0'] or '?'}; ton {v['semi']:+g}, tempo %{v['pct']:g})."}
+    ev = threading.Event()
+    holder: dict[str, Any] = {"pct": 0, "text": "Başlıyor…"}
+    pid_ = pr["id"]
+
+    def run():
+        r = b6b_key_tempo(pid_, semi, bpm, pct, vocals, _job_prog(holder), ev)
+        w = (" " + " ".join(r["warnings"])) if r["warnings"] else ""
+        return dict(r, summary=f"Beat {r['bpm']:g} BPM, {r['key'] or '?'} (ton {r['semi']:+g}, tempo %{r['pct']:g}); "
+                               f"{r['scaled']['sections']} bölüm ölçeklendi, {r['relocked']} delay kilitlendi.{w}")
+    res = start_job("beat_kt", run, wait, progress=lambda: dict(holder))
+    if res.get("job_id"):
+        _B6B_CANCEL[res["job_id"]] = ev
+    return res
+
+
 # ================================================================ GERI AL
 @tool("kb_history", "Claude'un bu projede yaptığı son değişiklikler (geri alınabilir olanlar).", {"limit": {"type": "integer"}, "pid": PID})
 def kb_history(limit: int = 15, pid: str = "") -> dict:

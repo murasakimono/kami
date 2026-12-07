@@ -220,3 +220,127 @@ def test_kb_formant_tool(W):
         M.kb_formant(track="vocal1")
     M.kb_undo(force=True)
     assert _load(pid)["tracks"][1]["clips"][0]["formant"]["semi"] == -2.5
+
+
+# ================================================================ 2) beat ton / tempo
+def _onsets(z, sr=SR):
+    e = np.convolve(np.abs(z[:, 0] if z.ndim == 2 else z), np.ones(96) / 96, "same")
+    th = 0.5 * e.max()
+    idx = np.where((e[1:] > th) & (e[:-1] <= th))[0]
+    out, last = [], -sr
+    for i in idx:
+        if i - last > 0.2 * sr:
+            out.append(i)
+            last = i
+    return np.array(out) / sr
+
+
+def test_key_tempo_project_scaling_cache_and_undo(W, monkeypatch):
+    """Ton/tempo: kopya onbellekte (kaynak dokunulmaz), BPM + ton guncellenir, bolum/dongu/beat klibi orantili,
+    vokal yerinde + uyari, relock, surum, kb_undo; orijinale donus kaynagi geri getirir. Rubber Band sahte (hiz)."""
+    from app.core import beat_beatproc as BP, beat_mcp_server as M, beat_tune, beat_versions
+
+    def fake_fn(x, sr, stretch_factor=1.0, pitch_shift_in_semitones=0.0, **kw):     # hizli sahte: dogrusal yeniden ornek
+        n = x.shape[1]
+        m = int(round(n / float(stretch_factor)))
+        src = np.linspace(0, n - 1, m)
+        return np.stack([np.interp(src, np.arange(n), ch) for ch in x]).astype(np.float32)
+    monkeypatch.setattr(beat_tune, "time_stretch_fn", lambda: fake_fn)
+    pid = _project(W, beat=drums(12.0), vocal=vowel(150, dur=2.0), vocal_at=4.0)
+    pr = _load(pid)
+    pr["key"], pr["key_known"] = "Am", True
+    pr["sections"] = [{"id": "s1", "name": "Verse", "start": 0.0, "end": 6.0}, {"id": "s2", "name": "Nakarat", "start": 6.0, "end": 12.0}]
+    pr["loop"] = {"on": True, "start": 2.0, "end": 4.0}
+    pr["lyric_times"] = {"bars_per_line": 1, "anchors": [{"line": 0, "t": 4.0, "text": "x"}]}
+    pr["tracks"][0]["automation"] = {"volume": [[6.0, -3.0]], "pan": []}
+    beat_tune.apply_op(pr, "tune_set", {"track": "vocal1", "preset": "dogal"})      # B4 otomatik gam: proje tonu
+    assert pr["tracks"][1]["clips"][0]["tune"]["auto_key"] == "Am"
+    from app.core import beat_studio as bs
+    bs.save_project(pr)
+    src = pr["tracks"][0]["clips"][0]["path"]
+    h0 = _sha(src)
+    M.set_current(pid)
+    v = M.kb_beat_key_tempo(action="info")
+    assert v["bpm"] == 120 and v["key"] == "Am" and v["vocal_clips"] == 1
+    r = M.kb_beat_key_tempo(semi=2, bpm=132, wait=30)
+    assert r["state"] == "done" and r["bpm"] == 132 and r["key"] == "Bm" and r["ratio"] == pytest.approx(1.1)
+    assert any("eski tempoda" in w for w in r["warnings"]) and any("eski tonda" in w for w in r["warnings"])
+    p = _load(pid)
+    c = p["tracks"][0]["clips"][0]
+    assert c["proc"]["src"] == src and c["path"] != src and Path(c["path"]).parent == BP.proc_dir()
+    assert os.path.isfile(c["path"]) and _sha(src) == h0
+    assert c["src_out"] == pytest.approx(12.0 / 1.1, abs=1e-4)
+    assert bs.audio_duration(c["path"]) == pytest.approx(12.0 / 1.1, abs=0.01)
+    assert [s["end"] for s in p["sections"]] == pytest.approx([6.0 / 1.1, 12.0 / 1.1], abs=1e-5)
+    assert p["loop"]["start"] == pytest.approx(2.0 / 1.1, abs=1e-5)
+    assert p["tracks"][0]["automation"]["volume"][0][0] == pytest.approx(6.0 / 1.1, abs=1e-5)
+    assert p["tracks"][1]["clips"][0]["start"] == pytest.approx(4.0)            # vokal yerinde
+    assert p["tracks"][1]["clips"][0]["tune"]["auto_key"] == "Bm"               # ton duzeltme yeni tonu kullanir
+    assert p["lyric_times"]["anchors"][0]["t"] == pytest.approx(4.0)            # vokal varken capalar vokale bagli
+    assert p["beat_kt"] == {"bpm0": 120.0, "key0": "Am", "key_known0": True, "semi": 2.0, "ratio": 1.1}
+    names = [x["name"] for x in beat_versions.list_versions(pid)]
+    assert "Ton/Tempo öncesi" in names
+    # tek render yolu: beat kanali islenmis dosyayi okur; onbellek silinse de ayni imzayla yeniden uretilir
+    out1 = bs.render_track_audio(p["tracks"][0])
+    os.remove(c["path"])
+    out2 = bs.render_track_audio(p["tracks"][0])
+    assert os.path.isfile(c["path"]) and np.allclose(out1, out2, atol=1e-6)
+    # art arda degisiklik kaynaktan yeniden yapilir (birikme yok): 'move' vokal baslangicini olcekler
+    r = M.kb_beat_key_tempo(pct=90, vocals="move", wait=30)
+    p = _load(pid)
+    assert r["bpm"] == pytest.approx(108) and r["key"] == "Bm"
+    assert p["tracks"][1]["clips"][0]["start"] == pytest.approx(4.0 * 1.1 / 0.9, abs=1e-4)
+    assert p["tracks"][0]["clips"][0]["src_out"] == pytest.approx(12.0 / 0.9, abs=1e-4)
+    assert p["sections"][1]["end"] == pytest.approx(12.0 / 0.9, abs=1e-4)
+    # orijinale don
+    M.kb_beat_key_tempo(semi=0, pct=100, wait=30)
+    p = _load(pid)
+    c = p["tracks"][0]["clips"][0]
+    assert c["path"] == src and "proc" not in c and p["bpm"] == 120 and p["key"] == "Am" and "beat_kt" not in p
+    assert p["sections"][1]["end"] == pytest.approx(12.0, abs=1e-4)
+    # geri al: bir onceki (108 BPM) duruma
+    M.kb_undo(force=True)
+    assert _load(pid)["bpm"] == pytest.approx(108)
+    assert _sha(src) == h0
+
+
+@pytest.mark.skipif(_pb() is None, reason="pedalboard yok")
+def test_key_tempo_rubber_band_timing_and_pitch():
+    """Gercek Rubber Band: parcali + hizalamali isleme vuruslari yeni izgarada tutar, perde dogru kayar."""
+    from app.core import beat_beatproc as BP
+    x = drums(30.0)
+    info = {}
+    y = BP.key_tempo_audio(x, SR, 0.0, 1.1, info=info)
+    assert len(y) == round(len(x) / 1.1)
+    o, ref = _onsets(y), _onsets(x) / 1.1
+    m = min(len(o), len(ref))
+    err = np.abs(o[:m] - ref[:m]) * 1000
+    assert m >= len(ref) - 1 and err.max() < 8.0, err.max()             # yalniz esnetme: < 8 ms (birikme yok)
+    t = np.arange(SR * 8) / SR
+    tone = np.stack([0.3 * np.sin(2 * np.pi * 220 * t)] * 2, 1).astype(np.float32)
+    z = BP.key_tempo_audio(tone, SR, 2.0, 0.9)
+    assert len(z) == round(len(tone) / 0.9)
+    f, P = ss.welch(z[SR:-SR, 0], SR, nperseg=16384)
+    assert f[np.argmax(P)] == pytest.approx(220 * 2 ** (2 / 12), rel=0.01)
+    y2 = BP.key_tempo_audio(x, SR, 2.0, 0.9)
+    o2, ref2 = _onsets(y2), _onsets(x) / 0.9
+    m2 = min(len(o2), len(ref2))
+    assert np.abs(o2[:m2] - ref2[:m2]).max() * 1000 < 25.0             # perde + esnetme (iki gecis)
+
+
+def test_key_tempo_cancel_leaves_project(W, monkeypatch):
+    from app.core import beat_beatproc as BP, beat_mcp_server as M, beat_tune
+    monkeypatch.setattr(beat_tune, "time_stretch_fn", lambda: (lambda x, sr, **kw: x))
+    pid = _project(W, beat=drums(14.0))
+    M.set_current(pid)
+    before = _load(pid)
+    import threading
+    ev = threading.Event()
+    ev.set()
+    with pytest.raises(M.ToolError, match="İptal"):
+        M.b6b_key_tempo(pid, semi=1, prog=None, cancel=ev)
+    after = _load(pid)
+    assert after["tracks"] == before["tracks"] and after["bpm"] == before["bpm"]
+    with pytest.raises(M.ToolError):
+        M.kb_beat_key_tempo(pct=300, wait=10)
+    assert BP.transpose_key("F#m", -1) == "Fm" and BP.transpose_key("C", 3) == "D#"

@@ -1550,3 +1550,5 @@ body.kb-sim-on .kb-transport { box-shadow: 0 0 0 1px rgba(245, 158, 11, .55); bo
 /* ---------------- B6b: formant, beat ton/tempo, yapimci etiketi, sarkiyi bitir ---------------- */
 .kb-b6b { max-height: calc(100vh - 40px); overflow: auto; }
 .kb-b6b-body { display: flex; flex-direction: column; gap: 8px; }
+.kb-b6b-now { display: flex; align-items: baseline; gap: 8px; }
+.kb-b6b-now b { color: var(--tx); font-variant-numeric: tabular-nums; }

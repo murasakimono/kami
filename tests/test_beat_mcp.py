@@ -261,6 +261,7 @@ def test_every_tool_callable(M, audio, tmp_path, monkeypatch):
         ("kb_preview", {"start": 4, "dur": 3}), ("kb_preview", {"start": 4, "dur": 2, "track": "vocal1"}),
         ("kb_bounce", {}),
         # B5a: master + ciktilar + bus fx
+        ("kb_beat_key_tempo", {"action": "info"}), ("kb_beat_key_tempo", {"semi": 0, "pct": 100}),     # B6b
         ("kb_platforms", {}),
         ("kb_master", {"preset": "apple", "mode": "style", "tone": "sicak", "glue": 30}),
         ("kb_master_report", {}),

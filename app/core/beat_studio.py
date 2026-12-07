@@ -1042,6 +1042,9 @@ def render_track_audio(tr: dict[str, Any], sr: int = 48000, cache: dict[str, Any
         if c.get("muted") or not c["path"]:
             continue
         sp = beat_clean.source_path(c)          # 2b: gecerli temizlik dosyasi varsa o (ham dosya degismez)
+        if c.get("proc") and not os.path.isfile(sp):     # B6b: islenmis beat kopyasi onbellekten silinmis -> yeniden
+            from app.core import beat_beatproc
+            sp = beat_beatproc.ensure_file(c)
         src = cache.get(sp)
         if src is None:
             if not os.path.isfile(sp):

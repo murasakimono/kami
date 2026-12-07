@@ -135,6 +135,7 @@ class Api(StudioMixin, EnhanceMixin):
         "beat_master_preview", "beat_master_report", "beat_bus_preset",  # Kami Beat B5a
         "beat_vocal_like_preview", "beat_vocal_like_apply", "beat_version_save", "beat_version_diff",  # Kami Beat B5b
         "beat_move_clip_to_track", "beat_set_section_edge",  # Kami Beat B6a
+        "beat_set_beat_key_tempo",  # B6b
         "beat_version_listen", "beat_version_restore", "beat_version_copy", "beat_cloud_backup", "beat_cloud_list",
         "beat_cloud_restore", "beat_cloud_tick", "beat_cloud_status",
         "enhance_preview_split", "enhance_batch_start", "pic_tarif_run",
@@ -6832,6 +6833,52 @@ class Api(StudioMixin, EnhanceMixin):
             return dict(r, project=M.load(str(pid or "")))
         except M.ToolError as exc:
             return {"ok": False, "error": str(exc)}
+
+    # ---- B6b: beat ton/tempo, yapimci etiketi, sarkiyi bitir (MCP ile ayni cekirdek + gunluk: kb_undo geri alir) ----
+    def _b6b_state(self, start: str = "") -> dict[str, Any]:
+        st = getattr(self, "_b6b", None)
+        if st is None or start:
+            st = {"kind": start, "pct": 0, "text": "", "running": bool(start), "cancel": threading.Event()}
+            self._b6b = st
+        return st
+
+    def _b6b_prog(self, st: dict[str, Any]):
+        def prog(f, text=""):
+            st["pct"] = int(round(max(0.0, min(1.0, float(f))) * 100))
+            if text:
+                st["text"] = str(text)
+        return prog
+
+    def beat_b6b_progress(self) -> dict[str, Any]:
+        st = self._b6b_state()
+        return {"ok": True, "kind": st["kind"], "pct": st["pct"], "text": st["text"], "running": st["running"]}
+
+    def beat_b6b_cancel(self) -> dict[str, Any]:
+        self._b6b_state()["cancel"].set()
+        return {"ok": True}
+
+    def beat_beat_kt_info(self, pid: str) -> dict[str, Any]:
+        """Beat ton/tempo penceresi icin anlik BPM / ton / ilk degerler."""
+        from app.core import beat_beatproc, beat_studio
+        ld = beat_studio.load_project(str(pid or ""))
+        if not ld.get("ok"):
+            return ld
+        return {"ok": True, **beat_beatproc.kt_view(ld["project"])}
+
+    def beat_set_beat_key_tempo(self, pid: str, semi: float | None = None, bpm: float | None = None,
+                                pct: float | None = None, vocals: str = "keep") -> dict[str, Any]:
+        """(arka plan isi) Beat'in tonu/temposu (beat_beatproc.set_key_tempo; once surum). Ilerleme: beat_b6b_progress,
+        iptal: beat_b6b_cancel. Proje kaydedilir; arayuz serverMutate ile geri al adimi ekler."""
+        from app.core import beat_mcp_server as M
+        st = self._b6b_state("key_tempo")
+        try:
+            r = M.b6b_key_tempo(str(pid or ""), None if semi is None else float(semi), float(bpm) if bpm else None,
+                                float(pct) if pct else None, str(vocals or "keep"), self._b6b_prog(st), st["cancel"])
+            return {"ok": True, "info": r, "project": M.load(str(pid or ""))}
+        except M.ToolError as exc:
+            return {"ok": False, "error": str(exc)}
+        finally:
+            st["running"] = False
 
     # ---- Asama 2b: otomatik temizlik, bus'lar ----
     def beat_clean_analyze(self, path: str) -> dict[str, Any]:

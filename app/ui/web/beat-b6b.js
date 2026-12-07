@@ -109,8 +109,58 @@
       place(b, x ?? window.innerWidth / 2 - 150, y ?? 120);
     }
 
+    // ---------------------------------------------------------------- 2) Ton / Tempo
+    async function openKeyTempo(anchorEl) {
+      const p = P();
+      if (!p) return;
+      await host.flushSave?.();
+      const info = await api()?.beat_beat_kt_info?.(p.id).catch(() => null);
+      const kt = info?.ok ? info : { bpm: p.bpm, key: p.key, bpm0: p.bpm, key0: p.key, semi: 0, pct: 100, vocal_clips: 0, has_beat: true };
+      const b = box("kt", "Beat: Ton / Tempo", 380);
+      const body = b.querySelector(".kb-b6b-body");
+      body.innerHTML = `
+        <div class="kb-b6b-now"><span>Şimdi</span><b data-k="now">${Number(kt.bpm).toFixed(1)} BPM · ${esc(kt.key || "—")}</b>
+          <span class="kb-mut">ilk: ${Number(kt.bpm0).toFixed(1)} BPM · ${esc(kt.key0 || "—")}</span></div>
+        <label class="kb-ref-row"><span>Ton</span><input type="range" min="-6" max="6" step="1" value="${Math.round(kt.semi || 0)}" data-k="semi"><b data-k="semiLbl"></b></label>
+        <label class="kb-ref-row"><span>Tempo</span><input type="number" min="${(kt.bpm0 * 0.5).toFixed(1)}" max="${(kt.bpm0 * 2).toFixed(1)}" step="0.5" value="${Number(kt.bpm).toFixed(1)}" data-k="bpm"><span>BPM</span>
+          <input type="number" min="50" max="200" step="1" value="${Number(kt.pct || 100).toFixed(0)}" data-k="pct"><span>%</span></label>
+        <label class="kb-ref-row"><span>Vokaller</span><select class="kb-sel" data-k="voc">
+          <option value="keep">Yerinde kalsın (önerilen)</option><option value="move">Başlangıçları yeni tempoya taşı</option>
+          <option value="stretch">Taşı + ritme oturt (B4)</option></select></label>
+        <div class="kb-mut" data-k="note">${kt.vocal_clips ? `${kt.vocal_clips} vokal klip eski tempo/tonda kaydedildi: varsayılan olarak yerinde kalır.` : "Bölümler, ızgara, döngü ve beat klipleri tempoyla orantılı ölçeklenir."}
+          Rubber Band (yüksek kalite), kaynak dosya değişmez; işlem öncesi sürüm alınır, geri alınabilir.</div>
+        ${PROG_HTML}
+        <div class="kb-pop-btns"><button type="button" class="btn" data-k="orig">Orijinale dön</button>
+          <button type="button" class="btn" data-k="cancel" hidden>İptal</button><button type="button" class="btn ok" data-k="go">Uygula</button></div>`;
+      const q = (k) => body.querySelector(`[data-k="${k}"]`);
+      const lbl = () => { const s = +q("semi").value; q("semiLbl").textContent = `${s > 0 ? "+" : ""}${s} → ${transposeKey(kt.key0, s)}`; };
+      lbl();
+      q("semi").oninput = lbl;
+      q("bpm").oninput = () => { q("pct").value = ((+q("bpm").value / kt.bpm0) * 100).toFixed(1); };
+      q("pct").oninput = () => { q("bpm").value = ((+q("pct").value / 100) * kt.bpm0).toFixed(1); };
+      const run = async (semi, bpm) => {
+        q("go").disabled = q("orig").disabled = true;
+        q("cancel").hidden = false;
+        progRow(b, true, 0, "Başlıyor…");
+        const r = await host.serverMutate(`Beat: ${semi > 0 ? "+" : ""}${semi} yarım ton · ${(+bpm).toFixed(1)} BPM`,
+          () => host.runJob("beat_set_beat_key_tempo", [P().id, semi, bpm, null, q("voc").value], () => pollProg(b)));
+        q("go").disabled = q("orig").disabled = false;
+        q("cancel").hidden = true;
+        progRow(b, false);
+        if (!r?.ok) { host.setStatus("Ton/tempo uygulanamadı: " + (r?.error || "?")); return; }
+        const i = r.info || {};
+        q("now").textContent = `${Number(i.bpm).toFixed(1)} BPM · ${i.key || "—"}`;
+        host.setStatus(`Beat ${Number(i.bpm).toFixed(1)} BPM, ${i.key || "—"} — ${i.scaled?.sections || 0} bölüm ölçeklendi${(i.warnings || []).length ? " · ⚠ " + i.warnings.join(" ") : ""}`);
+      };
+      q("go").onclick = () => run(+q("semi").value, +q("bpm").value);
+      q("orig").onclick = () => run(0, kt.bpm0);
+      q("cancel").onclick = () => api()?.beat_b6b_cancel?.();
+      const rc = (anchorEl || document.body).getBoundingClientRect();
+      place(b, rc.right + 8, rc.top);
+    }
+
     return {
-      openFormant,
+      openFormant, openKeyTempo,
       afterRender: () => {},
       onProject: () => { Object.values(S.boxes).forEach((b) => { b.hidden = true; }); },
       clipHasFormant: (tr, c) => Math.abs(Number((c.formant || tr.formant || {}).semi) || 0) >= 0.01,

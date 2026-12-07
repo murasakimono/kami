@@ -34,7 +34,8 @@ log = logging.getLogger("kami.beat_versions")
 AUTO_INTERVAL = 600.0          # sn: otomatik surumler arasi en az
 KEEP_ALL_S = 86400.0           # son 24 saat: hepsi
 MAX_VERSIONS = 200
-SOURCES = {"auto": "Otomatik", "manual": "Elle", "pre_restore": "Geri yüklemeden önce", "bounce": "Bounce"}
+SOURCES = {"auto": "Otomatik", "manual": "Elle", "pre_restore": "Geri yüklemeden önce", "bounce": "Bounce",
+           "beat_edit": "Beat işlemi"}     # B6b
 _META_KEYS = ("rev", "updated_at", "mcp_last", "last_mixdown")
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCKS_G = threading.Lock()
@@ -172,7 +173,8 @@ def save(pid: str, name: str = "", source: str = "manual", proj: dict[str, Any] 
         nm = str(name or "").strip()[:60]
         if not nm:
             nm = {"manual": f"Sürüm {sum(1 for e in items if e.get('source') == 'manual') + 1}",
-                  "pre_restore": "Geri yüklemeden önce", "bounce": "Bounce", "auto": "Otomatik"}[source]
+                  "pre_restore": "Geri yüklemeden önce", "bounce": "Bounce", "auto": "Otomatik",
+                  "beat_edit": "Beat işlemi öncesi"}[source]
         entry = {"id": vid, "t": round(now, 3), "name": nm, "source": source, "source_label": SOURCES[source],
                  "summary": summary(proj) + (f" · {note}" if note else ""), "hash": h,
                  "rev": int(proj.get("rev") or 0), "named": source == "manual", "project_name": proj.get("name", "")}
