@@ -214,12 +214,21 @@ def analyze_rhythm(m, sr: int, proj: dict[str, Any], start: float, units: list[d
     note = ""
     if style:
         note = f"Tüm take ~{abs(off):.0f} ms {'geride' if off > 0 else 'önde'}: sabit kayma, tarz olabilir (laid-back)."
-    return {"ok": True, "grid": grid, "basis": "line" if by_line else "bar", "count": len(rows),
+    # rastgele seviye: izgaraya hic oturmayan baslangiclarin |sapma| ortalamasi adim/4. Olculen buna yakinsa ritim
+    # ifadesi guvenilmez (triplet/serbest akis, yanlis BPM ya da izgara kokeni) -> oneriye donusmez.
+    step_ms = float(beat_warp.grid_step(proj.get("bpm"), grid)) * 1000.0
+    chance_ms = step_ms / 4.0
+    locked = spread < 0.75 * chance_ms              # sabit kayma (laid-back) kilitli sayilir: medyan etrafindaki dagilima bakilir
+    if not locked:
+        conf *= 0.25
+        note = (f"Heceler {grid} ızgarasına rastgele dağılmış gibi (dağılım {spread:.0f} ms, rastgele ≈ {chance_ms:.0f} ms): "
+                f"triplet/serbest akış olabilir ya da BPM/ızgara başlangıcı yanlış; ritim yorumu bu yüzden güvenilir değil.")
+    return {"ok": True, "grid": grid, "locked": bool(locked), "chance_ms": _r(chance_ms), "basis": "line" if by_line else "bar", "count": len(rows),
             "offset_ms": _r(off), "spread_ms": _r(spread), "mean_abs_ms": _r(mean_abs),
             "max_ms": _r(float(np.max(np.abs(devs)))), "style_offset": bool(style), "note": note,
             "units": out_units, "worst": [u["key"] for u in worst], "confidence": round(conf, 2),
             "why": {"onsets": len(rows), "median_dev_ms": _r(off), "spread_ms": _r(spread), "bpm": proj.get("bpm"),
-                    "grid": grid}, "onsets": rows[:400]}
+                    "grid": grid, "chance_ms": _r(chance_ms)}, "onsets": rows[:400]}
 
 
 # ---------------------------------------------------------------- seviye
@@ -458,7 +467,7 @@ def suggestions(rep: dict[str, Any]) -> list[dict[str, Any]]:
                   "text": f"P/B patlaması {rm['plosive_count']} yerde (ilki {fmt_t(t)}): pop filtresi kullan ya da "
                           f"mikrofonu ağzının 15-20° yanına çevir.",
                   "why": "Patlamalı ünsüzlerin hava darbesi 100 Hz altında güm sesi yapar; açı ve filtre darbeyi kapsülden uzak tutar."})
-    if rh.get("ok") and rh.get("worst"):
+    if rh.get("ok") and rh.get("worst") and rh.get("locked", True):
         u = next((x for x in rh["units"] if x["key"] == rh["worst"][0]), None)
         if u and (u.get("score_ms") or 0) >= LINE_BAD_MS:
             d = u["dir"]

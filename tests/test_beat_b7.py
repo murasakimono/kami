@@ -358,3 +358,20 @@ const C=window.BeatCoach.create({api:()=>null,getProj:()=>null,TL:()=>null,runJo
     for t in rep["tips"]:
         assert t["text"].replace("'", "&#39;").split("(")[0] in out["card"]
     assert "38 → 21 ms" in out["card"] and 'data-t="' in out["card"]
+
+
+def test_rhythm_random_onsets_not_locked():
+    """Izgaraya oturmayan (rastgele) baslangiclar: kilit yok, guven duser, ritim onerisi uretilmez."""
+    import numpy as np
+    from app.core import beat_coach as C, beat_analysis
+    rng = np.random.default_rng(3)
+    proj = {"bpm": 90.0, "tracks": [], "sections": [{"id": "s", "name": "Verse", "start": 0.0, "end": 60.0}]}
+    sr = beat_analysis.SR
+    times = np.sort(rng.uniform(1.0, 29.0, 70))
+    m = np.zeros(int(30 * sr), dtype="float32")
+    for t in times:
+        i = int(t * sr); n = int(0.06 * sr)
+        m[i:i + n] += (0.5 * np.sin(2 * np.pi * 220 * np.arange(n) / sr) * np.exp(-np.arange(n) / (0.02 * sr))).astype("float32")
+    r = C.analyze_rhythm(m, sr, proj, 0.0, None, "1/16")
+    assert r["ok"] and r["locked"] is False and r["confidence"] <= 0.25
+    assert "rastgele" in r["note"]
