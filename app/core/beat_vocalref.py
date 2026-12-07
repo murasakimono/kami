@@ -1270,9 +1270,13 @@ def separate(path: str, progress: Callable[[float, str], None] | None = None,
     files = [str(f) for f in r.get("files") or []]
     if not files:
         files = [str(f) for f in (d / "stems").glob("*.*")]
-    voc = next((f for f in files if re.search(r"vokal|vocal", os.path.basename(f), re.I)
-                and not re.search(r"instrument|enstr|no.?vocal", os.path.basename(f), re.I)), "")
-    inst = next((f for f in files if f != voc and re.search(r"instrument|enstr|no.?vocal", os.path.basename(f), re.I)), "")
+    def _label(f: str) -> str:
+        # kok etiketi: kaynak adini cikar (ad "... Instrumental ..." iceren beat'te vokal koku elenmesin)
+        b = os.path.basename(f)
+        return b[len(p.stem):] if b.lower().startswith(p.stem.lower()) else b
+    voc = next((f for f in files if re.search(r"vokal|vocal", _label(f), re.I)
+                and not re.search(r"instrument|enstr|no.?vocal", _label(f), re.I)), "")
+    inst = next((f for f in files if f != voc and re.search(r"instrument|enstr|no.?vocal", _label(f), re.I)), "")
     if not voc:
         return {"ok": False, "error": "no_vocal_stem", "sha": sha}
     meta = {"v": CACHE_VER, "src": str(p), "vocals": voc, "inst": inst, "sec": round(time.time() - t0, 1),

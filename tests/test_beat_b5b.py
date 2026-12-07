@@ -940,3 +940,25 @@ def test_verify_tool_quick(W):
     assert not (out / "_gecici_veri").exists() and not (out / "_bulut").exists()
     assert not list((real_data / "beat_projects").glob("*.kbeat.json")) if (real_data / "beat_projects").exists() else True
     assert "SORUN YOK" in T.summarize(rep)
+
+
+def test_separate_stem_label_ignores_source_name(tmp_path, monkeypatch):
+    """Beat adinda 'Instrumental' gecse de vokal koku bulunur (yalniz kok etiketine bakilir)."""
+    from app import paths
+    from app.core import beat_vocalref as V, kami_beat
+    monkeypatch.setattr(paths, "DATA_DIR", tmp_path)
+    src = tmp_path / "Dark Rap Instrumental 2025 (2).mp3"
+    src.write_bytes(b"x" * 64)
+
+    def fake_sep(path, out_dir, model="", on_progress=None, **kw):
+        os.makedirs(out_dir, exist_ok=True)
+        stem = Path(path).stem
+        fs = [os.path.join(out_dir, f"{stem} (Vokal).wav"), os.path.join(out_dir, f"{stem} (Enstrumantal).wav")]
+        for f in fs:
+            open(f, "wb").write(b"RIFF")
+        return {"ok": True, "files": fs}
+    monkeypatch.setattr(kami_beat, "separate_stems", fake_sep)
+    monkeypatch.setattr(V, "uvr_status", lambda: {"installed": True})
+    r = V.separate(str(src))
+    assert r.get("ok"), r
+    assert r["vocals"].endswith("(Vokal).wav") and r["inst"].endswith("(Enstrumantal).wav")
