@@ -302,7 +302,12 @@
             <input type="checkbox" id="micClean" checked>
             <span>Kayıt sonrası AI dip gürültü temizle</span>
           </label>
+          <label class="kb-chk" title="Her kayıttan sonra kısa koç kartı: ritim, seviye, nefes, oda + 1-3 öneri">
+            <input type="checkbox" id="coachAuto" checked>
+            <span>Kayıttan sonra Koç kartını göster</span>
+          </label>
           <button type="button" class="btn pri full" id="pcRecBtn">🎙 Kayda Başla</button>
+          <button type="button" class="btn full" id="coachBtn" title="Seçili klip (yoksa kanalın son take'i) için koç raporu: ritim, seviye, nefes, oda, öneriler, gelişim">Koç raporu</button>
           <small class="kb-mut" id="pcRecSt">Hazır — seçili vokal kanalına, çalma çizgisinden itibaren kaydeder.</small>
         </div>
 
@@ -667,6 +672,7 @@
   <script src="beat-master.js"></script>
   <script src="beat-vref.js"></script>
   <script src="beat-b6b.js"></script>
+  <script src="beat-coach.js"></script>
   <script src="beat.js"></script>
 </body>
 </html>

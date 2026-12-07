@@ -30,6 +30,7 @@
   let MASTER = null;          // B5a: BeatMaster (master paneli + ciktilar)
   let VREF = null;            // B5b: BeatVref (vokal gibi + surumler + bulut yedegi)
   let B6B = null;             // B6b: BeatB6b (formant, beat ton/tempo, yapimci etiketi, sarkiyi bitir)
+  let COACH = null;           // B7: BeatCoach (kayit sonrasi koc karti + tam rapor)
   let MASTER_INFO = null;     // B5a: platformlar, bus onayarlari, bicimler
   let CLEAN = null;           // 2b: BeatClean (Temizle paneli)
   // ---- Asama 1d/1e ----
@@ -229,6 +230,7 @@
     api()?.beat_set_current?.(PROJ.id)?.catch?.(() => null);   // B1: MCP "acik proje" = bu
     VREF?.onProject();
     B6B?.onProject();
+    COACH?.onProject();
     if (!opts.keepHistory) { UNDO.length = 0; REDO.length = 0; TL?.clearSel(); }
     FX_BUS = "";
     renderProject();
@@ -923,6 +925,16 @@
     if (window.BeatB6b) {
       B6B = BeatB6b.create({ api, getProj: () => PROJ, TL: () => TL, edit, runJob, serverMutate: (l, fn) => serverMutate(l, fn),
                              setStatus, flushSave: () => flushSave(), esc });
+    }
+    if (window.BeatCoach) {     // B7
+      COACH = BeatCoach.create({ api, getProj: () => PROJ, TL: () => TL, runJob, setStatus, esc,
+        selClip: () => {
+          const sel = TL ? [...TL.selection()].map((id) => TL.findClip(id)).filter(Boolean) : [];
+          return sel.length === 1 && sel[0].tr.role !== "beat" ? { tid: sel[0].tr.id, cid: sel[0].clip.id } : null;
+        } });
+      $("#coachAuto").checked = BeatCoach.autoOn();
+      $("#coachAuto").onchange = (e) => { BeatCoach.setAuto(e.target.checked); setStatus(e.target.checked ? "Koç: kayıttan sonra kart gösterilecek" : "Koç: otomatik kart kapalı (elle: Koç raporu)"); };
+      $("#coachBtn").onclick = () => { if (PROJ) COACH.openFor(PROJ.id); };
     }
     TL.setSnap(gridMode());
     initPreview();
@@ -2595,6 +2607,7 @@
       TL.animateTakeIn([top]);
       TL.setPlayhead(plan.mode === "punch" ? plan.t0 : plan.keep_from, false);
       if (plan.layer) afterLayerRecording(plan, ids);
+      else if (top) COACH?.afterRecording(PROJ.id, top, plan.tid);     // B7: koc karti (ayar acikken)
     } else {
       const err = { no_complete_lap: "Tam tur tamamlanmadı — take oluşmadı (ham kayıt klasörde duruyor).",
         punch_too_short: "Punch kaydı çok kısa kaldı.", punch_clip_not_found: "Punch klibi bulunamadı (silinmiş olabilir).",
