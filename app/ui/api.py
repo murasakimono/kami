@@ -135,7 +135,7 @@ class Api(StudioMixin, EnhanceMixin):
         "beat_master_preview", "beat_master_report", "beat_bus_preset",  # Kami Beat B5a
         "beat_vocal_like_preview", "beat_vocal_like_apply", "beat_version_save", "beat_version_diff",  # Kami Beat B5b
         "beat_move_clip_to_track", "beat_set_section_edge",  # Kami Beat B6a
-        "beat_set_beat_key_tempo",  # B6b
+        "beat_set_beat_key_tempo", "beat_tag_scan", "beat_tag_apply",  # B6b
         "beat_version_listen", "beat_version_restore", "beat_version_copy", "beat_cloud_backup", "beat_cloud_list",
         "beat_cloud_restore", "beat_cloud_tick", "beat_cloud_status",
         "enhance_preview_split", "enhance_batch_start", "pic_tarif_run",
@@ -6874,6 +6874,42 @@ class Api(StudioMixin, EnhanceMixin):
         try:
             r = M.b6b_key_tempo(str(pid or ""), None if semi is None else float(semi), float(bpm) if bpm else None,
                                 float(pct) if pct else None, str(vocals or "keep"), self._b6b_prog(st), st["cancel"])
+            return {"ok": True, "info": r, "project": M.load(str(pid or ""))}
+        except M.ToolError as exc:
+            return {"ok": False, "error": str(exc)}
+        finally:
+            st["running"] = False
+
+    def beat_tag_scan(self, pid: str, example_t0: float | None = None, example_t1: float | None = None) -> dict[str, Any]:
+        """(arka plan isi) Yapimci etiketi adaylari (zaman araliklari + guven). UVR yoksa need_tool='uvr' + yonlendirme."""
+        from app.core import beat_beatproc, beat_studio
+        st = self._b6b_state("tag_scan")
+        try:
+            ld = beat_studio.load_project(str(pid or ""))
+            if not ld.get("ok"):
+                return ld
+            ex = (float(example_t0), float(example_t1)) if example_t0 is not None and example_t1 is not None else None
+            r = beat_beatproc.tag_scan(ld["project"], "", ex, self._b6b_prog(st), st["cancel"])
+            cur = beat_beatproc.main_beat_clip(ld["project"]) or {}
+            applied = (beat_beatproc.normalize_proc(cur.get("proc")) or {}).get("tags") or []
+            return {"ok": True, "candidates": r["candidates"], "applied": applied, "cached": r["cached"]}
+        except beat_beatproc.ProcError as exc:
+            out = {"ok": False, "error": exc.code, "message": exc.msg}
+            if exc.code == "uvr_missing":
+                out["need_tool"] = "uvr"
+            return out
+        except beat_beatproc.Cancelled:
+            return {"ok": False, "error": "cancelled", "message": "İptal edildi."}
+        finally:
+            st["running"] = False
+
+    def beat_tag_apply(self, pid: str, tags: list | None = None, mode: str = "inst") -> dict[str, Any]:
+        """(arka plan isi) Secili etiket araliklari (kaynak sn) islenmis beat kopyasina; [] = temizligi kaldir."""
+        from app.core import beat_mcp_server as M
+        st = self._b6b_state("tag_apply")
+        try:
+            r = M.b6b_tag_apply(str(pid or ""), [dict(t) for t in (tags or []) if isinstance(t, dict)], str(mode or "inst"),
+                                self._b6b_prog(st), st["cancel"])
             return {"ok": True, "info": r, "project": M.load(str(pid or ""))}
         except M.ToolError as exc:
             return {"ok": False, "error": str(exc)}

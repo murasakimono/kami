@@ -47,6 +47,7 @@ XF_S = 0.03
 ALIGN_MAXLAG_S = 0.04
 TAG_XF_S = 0.03
 DUCK_DB = -24.0
+SIM_MIN = 0.8                 # etiket tekrari sayilma benzerligi
 _LOCK = threading.Lock()
 
 
@@ -486,6 +487,222 @@ def _warp_vocals(proj: dict[str, Any]) -> list[dict[str, Any]]:
         except Exception as exc:
             out.append({"track": tr["id"], "ok": False, "error": str(getattr(exc, "msg", exc))[:120]})
     return out
+
+
+# ---------------------------------------------------------------- yapimci etiketi tarama
+def main_beat_clip(proj: dict[str, Any], clip_id: str = "") -> dict[str, Any] | None:
+    from app.core import beat_clips
+    cl = [c for tr in beat_tracks(proj) for c in beat_clips.stack_view(tr.get("clips") or []) if c.get("path")]
+    if clip_id:
+        return next((c for tr in beat_tracks(proj) for c in tr.get("clips") or [] if c.get("id") == clip_id), None)
+    if not cl:
+        return None
+    return max(cl, key=lambda x: _num(x.get("src_out"), 0.0) - _num(x.get("src_in"), 0.0))
+
+
+def _mono16(path: str):
+    import numpy as np
+    from scipy import signal as ss
+    from app.core import beat_studio
+    x, _ = beat_studio._read_audio_np(path, SR)
+    return ss.resample_poly(x.mean(axis=1).astype(np.float64), 1, 3)
+
+
+def _frame_db(m, fs: int, win: float = 0.02, hop: float = 0.01):
+    import numpy as np
+    W, H = int(win * fs), int(hop * fs)
+    n = max(0, (len(m) - W) // H + 1)
+    if n == 0:
+        return np.zeros(0)
+    idx = np.arange(W)[None, :] + H * np.arange(n)[:, None]
+    return 10.0 * np.log10(1e-12 + (m[idx] ** 2).mean(axis=1))
+
+
+def _band_feats(m, fs: int, hop: float = 0.01):
+    """Log bant enerjileri (24 bant, 150 Hz-7 kHz) cerceve x bant."""
+    import numpy as np
+    nfft, H = 512, int(hop * fs)
+    n = max(0, (len(m) - nfft) // H + 1)
+    if n == 0:
+        return np.zeros((0, 24))
+    idx = np.arange(nfft)[None, :] + H * np.arange(n)[:, None]
+    S = np.abs(np.fft.rfft(m[idx] * np.hanning(nfft), axis=1)) ** 2
+    f = np.fft.rfftfreq(nfft, 1.0 / fs)
+    edges = np.geomspace(150.0, 7000.0, 25)
+    B = np.stack([S[:, (f >= edges[i]) & (f < edges[i + 1])].sum(axis=1) for i in range(24)], axis=1)
+    return np.log(1e-10 + B)
+
+
+def _similarity(A, B, max_shift: int = 30) -> float:
+    """Iki olayin (cerceve x bant) en iyi kaydirmadaki korelasyonu. Sureler cok farkliysa 0."""
+    if not len(A) or not len(B):
+        return 0.0
+    if min(len(A), len(B)) / max(len(A), len(B)) < 0.6:
+        return 0.0
+    if len(A) > len(B):
+        A, B = B, A
+    best = 0.0
+    for s in range(-max_shift, len(B) - len(A) + max_shift + 1):
+        a0, b0 = max(0, -s), max(0, s)
+        L = min(len(A) - a0, len(B) - b0)
+        if L < 0.7 * len(A):
+            continue
+        a, b = A[a0:a0 + L], B[b0:b0 + L]
+        # bant ve cerceve ortalamalari cikarilir: tum vokallerde ortak spektral egim / ses yuksekligi degil,
+        # zaman-frekans deseni karsilastirilir (ayni etiket ~1.0; farkli vokal olayi ~0.5)
+        a = (a - a.mean(axis=0, keepdims=True) - a.mean(axis=1, keepdims=True) + a.mean()).ravel()
+        b = (b - b.mean(axis=0, keepdims=True) - b.mean(axis=1, keepdims=True) + b.mean()).ravel()
+        den = math.sqrt(float((a * a).sum() * (b * b).sum())) or 1.0
+        best = max(best, float((a * b).sum()) / den)
+    return best
+
+
+def detect_tags(voc, mix, fs: int = 16000, example: tuple[float, float] | None = None) -> list[dict[str, Any]]:
+    """Vokal kokundeki belirgin enerji olaylari -> aday etiketler (kaynak sn) + tekrar sayisi + guven."""
+    import numpy as np
+    from scipy import ndimage
+    n = min(len(voc), len(mix))
+    voc, mix = voc[:n], mix[:n]
+    vd, md = _frame_db(voc, fs), _frame_db(mix, fs)
+    if not len(vd):
+        return []
+    floor = float(np.percentile(vd, 20))
+    act = (vd > max(-50.0, floor + 15.0)) & (vd - md > -10.0)
+    act = ndimage.binary_closing(act, structure=np.ones(25))          # 0.25 sn'den kisa bosluklar birlesir
+    act = ndimage.binary_opening(act, structure=np.ones(5))
+    lab, k = ndimage.label(act)
+    feats_all = _band_feats(voc, fs)
+    events = []
+    for i in range(1, k + 1):
+        fr = np.where(lab == i)[0]
+        a, b = fr[0] * 0.01, fr[-1] * 0.01 + 0.02
+        if b - a < 0.25 or b - a > 8.0:
+            continue
+        dom = float(np.mean(vd[fr] - md[fr]))
+        events.append({"t0": max(0.0, a - 0.08), "t1": b + 0.08, "dom": dom,
+                       "F": feats_all[fr[0]: fr[-1] + 1]})
+    exF = None
+    if example:
+        e0, e1 = int(example[0] / 0.01), int(example[1] / 0.01)
+        if e1 > e0:
+            exF = feats_all[max(0, e0): e1]
+    sims = [[0.0] * len(events) for _ in events]
+    for i in range(len(events)):
+        for j in range(i + 1, len(events)):
+            sims[i][j] = sims[j][i] = _similarity(events[i]["F"], events[j]["F"])
+    out = []
+    for i, ev in enumerate(events):
+        rep = [j for j in range(len(events)) if j != i and sims[i][j] >= SIM_MIN]
+        dom = max(0.0, min(1.0, (ev["dom"] + 10.0) / 15.0))
+        conf = 0.25 * dom + 0.75 * min(1.0, len(rep) / 2.0)
+        ex_sim = None
+        if exF is not None:
+            ex_sim = _similarity(ev["F"], exF)
+            if ex_sim >= SIM_MIN:
+                conf = max(conf, 0.5 + 0.5 * ex_sim)
+        out.append({"id": f"g{i + 1}", "t0": round(ev["t0"], 3), "t1": round(ev["t1"], 3), "conf": round(conf, 3),
+                    "repeats": len(rep), "dominance_db": round(ev["dom"], 1), "on": conf >= 0.5,
+                    **({"example_sim": round(ex_sim, 3)} if ex_sim is not None else {})})
+    return out
+
+
+def _tags_file(sha: str) -> Path:
+    from app.core import beat_vocalref
+    d = beat_vocalref.cache_root() / sha
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "producer_tags.json"
+
+
+def to_timeline(c: dict[str, Any], t_src: float) -> float:
+    """Kaynak saniyesi -> zaman cizelgesi (klibin islenmis dosya orani ile)."""
+    p = normalize_proc(c.get("proc"))
+    r = p["ratio"] if p else 1.0
+    return _num(c.get("start"), 0.0) + (t_src / r - _num(c.get("src_in"), 0.0))
+
+
+def from_timeline(c: dict[str, Any], t: float) -> float:
+    p = normalize_proc(c.get("proc"))
+    r = p["ratio"] if p else 1.0
+    return (t - _num(c.get("start"), 0.0) + _num(c.get("src_in"), 0.0)) * r
+
+
+def tag_scan(proj: dict[str, Any], clip_id: str = "", example: tuple[float, float] | None = None,
+             progress: Callable[[float, str], None] | None = None, cancel=None) -> dict[str, Any]:
+    """Beat'te tekrarlayan yapimci etiketlerini arar (ayirma onbellekli). example: kullanicinin isaretledigi ornek
+    (zaman cizelgesi sn). Projeye yazmaz; sonuc <sha>/producer_tags.json'a da yazilir (kimlikle uygulamak icin)."""
+    from app.core import beat_vocalref
+    c = main_beat_clip(proj, clip_id)
+    if c is None:
+        raise ProcError("no_beat", "Beat kanalında klip yok.")
+    src = orig_path(c)
+    prog = progress or (lambda f, s: None)
+    ev = cancel if isinstance(cancel, threading.Event) else None
+    sep = beat_vocalref.separate(src, (lambda f, s: prog(0.8 * f, s)), ev)
+    if not sep.get("ok"):
+        if sep.get("error") == "uvr_missing":
+            raise ProcError("uvr_missing", "Yapımcı etiketi bulmak için vokal ayırma (UVR) gerekli. "
+                            "Kami > Yapay zekâ araçları > 'UVR (vokal ayırma)' girdisinden kur, sonra yeniden tara.",
+                            hint=sep.get("hint", ""))
+        raise ProcError(str(sep.get("error") or "separation_failed"), f"Ayırma başarısız: {sep.get('error')}")
+    prog(0.85, "Etiket adayları aranıyor…")
+    ex_src = None
+    if example and len(example) == 2 and float(example[1]) > float(example[0]):
+        ex_src = (from_timeline(c, float(example[0])), from_timeline(c, float(example[1])))
+    cands = detect_tags(_mono16(sep["vocals"]), _mono16(src), 16000, ex_src)
+    for t in cands:
+        t["at"] = round(to_timeline(c, t["t0"]), 3)
+        t["at_end"] = round(to_timeline(c, t["t1"]), 3)
+    res = {"src": src, "sha": sep.get("sha", ""), "inst": sep.get("inst", ""), "clip_id": c.get("id"),
+           "candidates": cands, "cached": bool(sep.get("cached")), "t": time.time()}
+    try:
+        _tags_file(res["sha"]).write_text(json.dumps({k: v for k, v in res.items()}, ensure_ascii=False), "utf-8")
+    except OSError:
+        log.debug("etiket sonucu yazilamadi", exc_info=True)
+    prog(1.0, "Tarama bitti")
+    return res
+
+
+def last_scan(proj: dict[str, Any], clip_id: str = "") -> dict[str, Any] | None:
+    from app.core import beat_vocalref
+    c = main_beat_clip(proj, clip_id)
+    if c is None or not os.path.isfile(orig_path(c)):
+        return None
+    try:
+        f = _tags_file(beat_vocalref.file_sha1(orig_path(c)))
+        return json.loads(f.read_text("utf-8")) if f.is_file() else None
+    except (OSError, ValueError):
+        return None
+
+
+def tag_apply(proj: dict[str, Any], tags: list[dict[str, Any]] | None, mode: str = "inst", inst: str = "",
+              clip_id: str = "", progress: Callable[[float, str], None] | None = None, cancel=None) -> dict[str, Any]:
+    """Secili etiket araliklarini (kaynak sn; {t0,t1,on}) beat'in islenmis kopyasina uygular (ton/tempo ayari korunur).
+    tags=[] / hepsi kapali -> etiket temizligi kaldirilir. Ayni kaynagi kullanan tum beat klipleri guncellenir."""
+    c0 = main_beat_clip(proj, clip_id)
+    if c0 is None:
+        raise ProcError("no_beat", "Beat kanalında klip yok.")
+    src = orig_path(c0)
+    mode = mode if mode in ("inst", "duck") else "inst"
+    clean = [{"id": str(t.get("id") or f"g{i + 1}"), "t0": float(t["t0"]), "t1": float(t["t1"]),
+              "conf": float(t.get("conf", 1.0)), "on": bool(t.get("on", True))}
+             for i, t in enumerate(tags or []) if float(t.get("t1", 0)) > float(t.get("t0", 0))]
+    if mode == "inst" and any(t["on"] for t in clean):
+        if not inst:
+            sc = last_scan(proj, clip_id) or {}
+            inst = str(sc.get("inst") or "")
+        if not inst or not os.path.isfile(inst):
+            raise ProcError("inst_missing", "Enstrüman kökü yok (UVR ayırması gerekli); önce etiket taraması yap ya da 'kıs' modunu seç.")
+    n = 0
+    for tr in beat_tracks(proj):
+        for c in tr.get("clips") or []:
+            if not c.get("path") or orig_path(c) != src:
+                continue
+            p = normalize_proc(c.get("proc")) or normalize_proc({"src": src})
+            p = normalize_proc(dict(p, tags=clean, tag_mode=mode, inst=inst if mode == "inst" else ""))
+            _apply_proc_to_clip(c, p, 1.0, progress, cancel)
+            n += 1
+    on = [t for t in clean if t["on"]]
+    return {"clips": n, "tags_on": len(on), "mode": mode, "seconds_removed": round(sum(t["t1"] - t["t0"] for t in on), 2)}
 
 
 def new_id() -> str:

@@ -3034,6 +3034,21 @@ def b6b_key_tempo(pid: str, semi: float | None = None, bpm: float | None = None,
     return r
 
 
+def b6b_tag_apply(pid: str, tags: list[dict[str, Any]], mode: str = "inst", prog=None, cancel=None) -> dict[str, Any]:
+    from app.core import beat_versions
+    pid = cur_pid(pid)
+    ev = cancel or threading.Event()
+    try:
+        beat_versions.save(pid, "Etiket temizliği öncesi", "beat_edit", dedupe=True)
+    except Exception:
+        pass                                   # surum yazilamadi: islem yine yapilir
+    BP = _bp()
+    on = sum(1 for t in tags if t.get("on", True))
+    _, r = mutate(pid, f"Yapımcı etiketi: {on} aralık" if on else "Yapımcı etiketi temizliği kaldırıldı",
+                  lambda pr: _bp_call(lambda: BP.tag_apply(pr, tags, mode, "", "", prog, ev.is_set)))
+    return r
+
+
 def _job_prog(holder: dict[str, Any]):
     def prog(f, text=""):
         holder["pct"] = int(round(max(0.0, min(1.0, float(f))) * 100))
@@ -3078,6 +3093,71 @@ def kb_beat_key_tempo(semi: float | None = None, bpm: float | None = None, pct: 
     if res.get("job_id"):
         _B6B_CANCEL[res["job_id"]] = ev
     return res
+
+
+@tool("kb_producer_tag", "Free beat'lerdeki tekrarlayan yapımcı etiketlerini ('DJ X on the beat') bulur ve siler. "
+      "action='scan': beat'i ayırır (UVR, önbellekli; yoksa açık hata + kurulum yönlendirmesi), vokal kökündeki enerji "
+      "olaylarını aday yapar, birbirine (ve example_start/example_end ile işaretlenen örneğe) benzeyen TEKRARLARI yüksek "
+      "güvenle işaretler → aday listesi (id, zaman, güven, on). action='apply': ids (yoksa on=true olanlar) aralıklarında "
+      "beat yerine enstrüman kökü (mode='inst', kısa çapraz geçiş) ya da kısma (mode='duck'); kaynak değişmez, geri alınır. "
+      "action='clear' temizliği kaldırır, 'list' son taramayı gösterir.", {
+          "action": {"type": "string", "enum": ["scan", "apply", "clear", "list", "cancel"]},
+          "ids": {"type": "array", "items": {"type": "string"}, "description": "Uygulanacak aday kimlikleri (g1, g2 …)"},
+          "mode": {"type": "string", "enum": ["inst", "duck"]},
+          "example_start": N_, "example_end": N_, "job_id": S_, "wait": WAIT, "pid": PID})
+def kb_producer_tag(action: str = "scan", ids: list[str] | None = None, mode: str = "inst", example_start: float | None = None,
+                    example_end: float | None = None, job_id: str = "", wait: float = JOB_WAIT, pid: str = "") -> dict:
+    BP = _bp()
+    if action == "cancel":
+        ev = _B6B_CANCEL.get(str(job_id or ""))
+        if ev is None:
+            raise ToolError("Bu kimlikte süren tarama yok.")
+        ev.set()
+        return {"ok": True, "summary": "İptal istendi."}
+    pr = load(pid)
+    pid_ = pr["id"]
+
+    def brief(c):
+        return {k: c.get(k) for k in ("id", "at", "at_end", "t0", "t1", "conf", "repeats", "on")}
+    if action == "list":
+        sc = BP.last_scan(pr)
+        if not sc:
+            raise ToolError("Henüz tarama yok: action='scan'.")
+        cur = BP.main_beat_clip(pr) or {}
+        applied = (BP.normalize_proc(cur.get("proc")) or {}).get("tags") or []
+        return {"ok": True, "candidates": [brief(c) for c in sc["candidates"]], "applied": applied,
+                "summary": f"{len(sc['candidates'])} aday, {sum(1 for c in sc['candidates'] if c['on'])} tanesi tekrar eden etiket."}
+    if action == "scan":
+        ev = threading.Event()
+        holder: dict[str, Any] = {"pct": 0, "text": "Başlıyor…"}
+        ex = (float(example_start), float(example_end)) if example_start is not None and example_end is not None else None
+
+        def run():
+            r = _bp_call(lambda: BP.tag_scan(load(pid_), "", ex, _job_prog(holder), ev))
+            on = [c for c in r["candidates"] if c["on"]]
+            return {"ok": True, "candidates": [brief(c) for c in r["candidates"]], "cached_separation": r["cached"],
+                    "summary": (f"{len(r['candidates'])} aday; {len(on)} tanesi tekrar eden etiket (ör. "
+                                + ", ".join(f"{c['at']:.1f} sn" for c in on[:4]) + "). Uygulamak için action='apply'."
+                                if on else f"{len(r['candidates'])} aday, tekrar eden etiket bulunamadı.")}
+        res = start_job("tag_scan", run, wait, progress=lambda: dict(holder))
+        if res.get("job_id"):
+            _B6B_CANCEL[res["job_id"]] = ev
+        return res
+    if action == "clear":
+        r = b6b_tag_apply(pid_, [], mode)
+        return {"ok": True, **r, "summary": "Yapımcı etiketi temizliği kaldırıldı."}
+    if action != "apply":
+        raise ToolError("action: scan | apply | clear | list | cancel")
+    sc = BP.last_scan(pr)
+    if not sc:
+        raise ToolError("Önce action='scan' ile tara.")
+    want = set(ids or [])
+    tags = [dict(c, on=(c["id"] in want) if want else bool(c["on"])) for c in sc["candidates"]]
+    if not any(t["on"] for t in tags):
+        raise ToolError("Seçili aday yok (ids ver ya da taramada tekrar eden etiket çıkmalı).")
+    r = b6b_tag_apply(pid_, tags, mode)
+    return {"ok": True, **r, "summary": f"{r['tags_on']} etiket aralığı ({r['seconds_removed']} sn) "
+                                        f"{'enstrüman köküyle değiştirildi' if r['mode'] == 'inst' else 'kısıldı'}; kb_undo geri alır."}
 
 
 # ================================================================ GERI AL

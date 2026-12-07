@@ -773,7 +773,7 @@
               <button type="button" class="btn" data-pick="${esc(tr.id)}" title="Ses dosyası ekle (kanal boşsa başa, değilse son klibin arkasına; belirli yere eklemek için şeride çift tıkla)">📂 Ses</button>
               ${takes.length ? `<select class="kb-sel" data-take="${esc(tr.id)}" title="Take Comping: seçili (yoksa aktif take'teki) klipleri bu take ile değiştir">${takeOpts}</select>` : ""}
               ${tr.role === "vocal" ? `<select class="kb-sel" data-preset="${esc(tr.id)}" title="Vokal Şablonu"><option value="">Şablon…</option>${presetOpts}</select>` : ""}
-              ${tr.role === "beat" ? `<button type="button" class="btn" data-kt="${esc(tr.id)}" title="Beat'in tonu ve temposu (Rubber Band; kaynak değişmez, geri alınabilir)">Ton/Tempo</button>` : ""}
+              ${tr.role === "beat" ? `<button type="button" class="btn" data-kt="${esc(tr.id)}" title="Beat'in tonu ve temposu (Rubber Band; kaynak değişmez, geri alınabilir)">Ton/Tempo</button><button type="button" class="btn" data-ptag="${esc(tr.id)}" title="Yapımcı etiketini temizle (“DJ X on the beat” gibi tekrar eden sesler)">Etiket</button>` : ""}
             </div>
             <div class="kb-ch-bot">
               <span>Ses</span>
@@ -1505,6 +1505,8 @@
       await pickAudioFor(b.dataset.pick);
     } else if (b.dataset.kt) {                       // B6b
       B6B?.openKeyTempo(b);
+    } else if (b.dataset.ptag) {
+      B6B?.openTag(b);
     } else if (b.dataset.mute) {
       edit("Mute", () => { const tr = PROJ.tracks.find((x) => x.id === b.dataset.mute); if (tr) tr.mute = !tr.mute; });
     } else if (b.dataset.solo) {

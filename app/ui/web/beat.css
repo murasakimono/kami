@@ -1552,3 +1552,11 @@ body.kb-sim-on .kb-transport { box-shadow: 0 0 0 1px rgba(245, 158, 11, .55); bo
 .kb-b6b-body { display: flex; flex-direction: column; gap: 8px; }
 .kb-b6b-now { display: flex; align-items: baseline; gap: 8px; }
 .kb-b6b-now b { color: var(--tx); font-variant-numeric: tabular-nums; }
+.kb-b6b-warn { color: #FB923C; }
+.kb-tag-row { grid-template-columns: 1fr auto auto; }
+.kb-tag-row > .kb-mut { grid-column: auto; padding-left: 0; }
+.kb-tag-layer { position: absolute; left: 0; right: 0; top: 0; bottom: 0; z-index: 4; pointer-events: none; }
+.kb-tag-mk { position: absolute; top: 2px; bottom: 2px; border: 1px dashed rgba(251, 146, 60, .75); border-radius: 3px;
+  background: rgba(251, 146, 60, .10); pointer-events: auto; cursor: pointer; font-style: normal; font-size: 10px;
+  color: #FB923C; display: flex; align-items: flex-start; justify-content: center; }
+.kb-tag-mk.on { border-style: solid; background: rgba(251, 146, 60, .28); }

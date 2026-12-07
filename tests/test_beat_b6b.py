@@ -344,3 +344,151 @@ def test_key_tempo_cancel_leaves_project(W, monkeypatch):
     with pytest.raises(M.ToolError):
         M.kb_beat_key_tempo(pct=300, wait=10)
     assert BP.transpose_key("F#m", -1) == "Fm" and BP.transpose_key("C", 3) == "D#"
+
+
+# ================================================================ 3) yapimci etiketi
+@pytest.fixture()
+def UVR(W, monkeypatch):
+    from app.core import aitools, kami_beat
+    stems: dict = {}
+    calls = []
+
+    def fake(audio_path, out_dir="", model="", on_progress=None, cancel=None):
+        calls.append(audio_path)
+        os.makedirs(out_dir, exist_ok=True)
+        v = _wav(Path(out_dir) / "beat (Vocals).wav", stems["voc"])
+        i = _wav(Path(out_dir) / "beat (Instrumental).wav", stems["inst"])
+        return {"ok": True, "dir": out_dir, "files": [i, v]}
+    monkeypatch.setattr(kami_beat, "separate_stems", fake)
+    monkeypatch.setattr(aitools, "installed", lambda name: True)
+    return {"stems": stems, "calls": calls}
+
+
+TAG_AT = (2.0, 9.5, 17.0)
+ONEOFF_AT = 13.0
+
+
+def _tag_beat(dur=24.0):
+    """Beat + 3 kez tekrarlayan etiket (ayni 'ses') + 1 kez farkli vokal olayi. (karisik, enstruman, vokal kok)."""
+    inst = drums(dur, seed=3)
+    n = len(inst)
+    voc = np.zeros(n, dtype=np.float32)
+    tag = vowel(170.0, F=((650, 80), (1100, 90), (2600, 120)), dur=0.9, glide=-4.0) * 0.8
+    for t in TAG_AT:
+        i = int(t * SR)
+        voc[i:i + len(tag)] += tag
+    other = vowel(240.0, F=((400, 80), (2000, 90), (2900, 120)), dur=1.4, glide=3.0) * 0.6
+    i = int(ONEOFF_AT * SR)
+    voc[i:i + len(other)] += other
+    mix = inst + np.stack([voc, voc], 1)
+    stem_v = np.stack([voc, voc], 1) + 0.01 * inst                      # ayirma sizintisi
+    return mix.astype(np.float32), inst, stem_v.astype(np.float32)
+
+
+def test_tag_scan_finds_repeating_tags(W, UVR):
+    from app.core import beat_beatproc as BP, beat_mcp_server as M
+    mix, inst, stem_v = _tag_beat()
+    UVR["stems"].update(voc=stem_v, inst=inst)
+    pid = _project(W, beat=mix)
+    M.set_current(pid)
+    r = M.kb_producer_tag(action="scan", wait=30)
+    assert r["state"] == "done"
+    cands = r["candidates"]
+    on = [c for c in cands if c["on"]]
+    for t in TAG_AT:
+        hit = [c for c in on if c["t0"] - 0.2 <= t <= c["t0"] + 0.2]
+        assert hit and hit[0]["conf"] >= 0.75 and hit[0]["repeats"] >= 2 and hit[0]["t1"] >= t + 0.85, (t, cands)
+    false_pos = [c for c in on if not any(c["t0"] - 0.2 <= t <= c["t0"] + 0.2 for t in TAG_AT)]
+    assert not false_pos, false_pos                                     # tek seferlik farkli olay acik degil
+    odd = [c for c in cands if c["t0"] - 0.2 <= ONEOFF_AT <= c["t0"] + 0.2]
+    assert odd and not odd[0]["on"] and odd[0]["conf"] < 0.5
+    assert len(UVR["calls"]) == 1
+    M.kb_producer_tag(action="scan", wait=30)                           # ayirma onbellekte (sha1)
+    assert len(UVR["calls"]) == 1
+    # kullanicinin isaretledigi ornek: tek seferlik olay isaretlenirse o yuksek guven alir
+    sc = BP.tag_scan(_load(pid), example=(ONEOFF_AT, ONEOFF_AT + 1.4))
+    odd = [c for c in sc["candidates"] if c["t0"] - 0.2 <= ONEOFF_AT <= c["t0"] + 0.2][0]
+    assert odd["on"] and odd["example_sim"] >= 0.8
+    lst = M.kb_producer_tag(action="list")
+    assert len(lst["candidates"]) == len(sc["candidates"])
+
+
+def test_tag_apply_instrument_stem_and_undo(W, UVR):
+    from app.core import beat_beatproc as BP, beat_mcp_server as M, beat_studio as bs
+    mix, inst, stem_v = _tag_beat()
+    UVR["stems"].update(voc=stem_v, inst=inst)
+    pid = _project(W, beat=mix)
+    M.set_current(pid)
+    src = _load(pid)["tracks"][0]["clips"][0]["path"]
+    h0 = _sha(src)
+    M.kb_producer_tag(action="scan", wait=30)
+    r = M.kb_producer_tag(action="apply")
+    assert r["tags_on"] == 3 and r["mode"] == "inst"
+    p = _load(pid)
+    c = p["tracks"][0]["clips"][0]
+    assert c["path"] != src and c["proc"]["src"] == src and len([t for t in c["proc"]["tags"] if t["on"]]) == 3
+    y = bs.render_track_audio(p["tracks"][0])
+    n = min(len(y), len(mix))
+    for t in TAG_AT:
+        a, b = int((t + 0.05) * SR), int((t + 0.85) * SR)
+        res_db = 10 * np.log10(np.mean((y[a:b] - inst[a:b]) ** 2) / np.mean((mix[a:b] - inst[a:b]) ** 2))
+        assert res_db < -30, res_db                                     # etiket enerjisi > 30 dB azaldi
+    tags = c["proc"]["tags"]
+    mask = np.zeros(n, bool)
+    for t in tags:
+        if t["on"]:
+            mask[max(0, int((t["t0"] - 0.05) * SR)): int((t["t1"] + 0.05) * SR)] = True
+    srcd, _ = bs._read_audio_np(src, SR)
+    assert np.array_equal(y[:n][~mask], srcd[:n][~mask])               # aralik disi birebir kaynak
+    assert _sha(src) == h0
+    # kis modu: aralik yaklasik DUCK_DB kadar kisik
+    r = M.b6b_tag_apply(pid, [dict(t) for t in tags], "duck")
+    y2 = bs.render_track_audio(_load(pid)["tracks"][0])
+    a, b = int((TAG_AT[0] + 0.1) * SR), int((TAG_AT[0] + 0.8) * SR)
+    d = 20 * np.log10(np.std(y2[a:b]) / np.std(mix[a:b]))
+    assert d == pytest.approx(BP.DUCK_DB, abs=0.5)
+    # temizle -> kaynaga don; geri al -> kis modu
+    M.kb_producer_tag(action="clear")
+    c = _load(pid)["tracks"][0]["clips"][0]
+    assert c["path"] == src and "proc" not in c
+    M.kb_undo(force=True)
+    assert _load(pid)["tracks"][0]["clips"][0]["proc"]["tag_mode"] == "duck"
+
+
+def test_tag_and_tempo_combined_keep_source_time(W, UVR, monkeypatch):
+    """Etiket araliklari KAYNAK saniyesinde tutulur: tempo degisince zaman cizelgesindeki yerleri olceklenir."""
+    from app.core import beat_beatproc as BP, beat_mcp_server as M, beat_tune
+
+    def fake_fn(x, sr, stretch_factor=1.0, pitch_shift_in_semitones=0.0, **kw):
+        n = x.shape[1]
+        m = int(round(n / float(stretch_factor)))
+        return np.stack([np.interp(np.linspace(0, n - 1, m), np.arange(n), ch) for ch in x]).astype(np.float32)
+    monkeypatch.setattr(beat_tune, "time_stretch_fn", lambda: fake_fn)
+    mix, inst, stem_v = _tag_beat()
+    UVR["stems"].update(voc=stem_v, inst=inst)
+    pid = _project(W, beat=mix)
+    M.set_current(pid)
+    M.kb_producer_tag(action="scan", wait=30)
+    M.kb_producer_tag(action="apply")
+    M.kb_beat_key_tempo(pct=80, wait=30)
+    p = _load(pid)
+    c = p["tracks"][0]["clips"][0]
+    assert c["proc"]["ratio"] == 0.8 and len([t for t in c["proc"]["tags"] if t["on"]]) == 3
+    t0 = next(t for t in c["proc"]["tags"] if t["on"])["t0"]
+    assert BP.to_timeline(c, t0) == pytest.approx(t0 / 0.8, abs=1e-4)
+    assert BP.from_timeline(c, BP.to_timeline(c, t0)) == pytest.approx(t0, abs=1e-6)
+
+
+def test_tag_scan_without_uvr_clear_error(W, monkeypatch):
+    from app.core import aitools, beat_beatproc as BP, beat_mcp_server as M, kami_beat
+    monkeypatch.setattr(aitools, "installed", lambda name: False)
+    monkeypatch.setattr(kami_beat, "separate_stems", lambda *a, **k: pytest.fail("UVR yokken cagrildi"))
+    pid = _project(W, beat=drums(6.0))
+    M.set_current(pid)
+    with pytest.raises(BP.ProcError) as ei:
+        BP.tag_scan(_load(pid))
+    assert ei.value.code == "uvr_missing" and "UVR" in ei.value.msg and "kur" in ei.value.msg
+    with pytest.raises(M.ToolError, match="UVR"):
+        M.kb_producer_tag(action="scan", wait=10)
+    with pytest.raises(BP.ProcError, match="Enstrüman"):           # inst kok yokken 'inst' modu sessizce yanlis yapmaz
+        BP.tag_apply(_load(pid), [{"t0": 1.0, "t1": 2.0, "on": True}], "inst")

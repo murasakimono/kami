@@ -38,7 +38,7 @@
         b.style.width = width + "px";
         b.setAttribute("role", "dialog");
         b.innerHTML = `<div class="kb-refbox-head"><b>${esc(title)}</b><button type="button" class="btn ic" data-x="close" title="Kapat">✕</button></div><div class="kb-b6b-body"></div>`;
-        b.querySelector('[data-x="close"]').onclick = () => { b.hidden = true; };
+        b.querySelector('[data-x="close"]').onclick = () => { b.hidden = true; if (id === "tag") drawTagLayer(); };
         document.body.appendChild(b);
         S.boxes[id] = b;
       }
@@ -159,10 +159,112 @@
       place(b, rc.right + 8, rc.top);
     }
 
+    // ---------------------------------------------------------------- 3) yapimci etiketi
+    function beatLane() {
+      const tr = (P()?.tracks || []).find((t) => t.role === "beat");
+      return tr ? TL()?.contentEl?.()?.querySelector(`.kb-tl-lane[data-lane="${CSS.escape(tr.id)}"]`) : null;
+    }
+    function drawTagLayer() {
+      const T = TL(), lane = beatLane();
+      document.querySelectorAll(".kb-tag-layer").forEach((x) => x.remove());
+      if (!T || !lane || !S.tags || S.boxes.tag?.hidden) return;
+      const L = document.createElement("div");
+      L.className = "kb-tag-layer";
+      L.innerHTML = S.tags.map((c) => `<i class="kb-tag-mk ${S.tagSel[c.id] ? "on" : ""}" data-tag="${esc(c.id)}" style="left:${T.t2x(c.at)}px;width:${Math.max(4, T.t2x(c.at_end - c.at))}px"
+        title="${esc(fmtT(c.at))} · güven %${Math.round(c.conf * 100)}${c.repeats ? ` · ${c.repeats} tekrar` : ""} — tıkla: aç/kapa">${S.tagSel[c.id] ? "✂" : ""}</i>`).join("");
+      L.addEventListener("pointerdown", (e) => {
+        const m = e.target.closest(".kb-tag-mk");
+        if (!m) return;
+        e.stopPropagation(); e.preventDefault();
+        S.tagSel[m.dataset.tag] = !S.tagSel[m.dataset.tag];
+        renderTagList(); drawTagLayer();
+      });
+      lane.appendChild(L);
+    }
+    function listen(a, b) {
+      const T = TL();
+      if (!T) return;
+      T.stop?.();
+      T.setPlayhead(Math.max(0, a - 0.5), false);
+      T.play(Math.max(0, a - 0.5), { loop: null });
+      clearTimeout(S.listenT);
+      S.listenT = setTimeout(() => T.stop?.(), Math.max(800, (b - a + 1.0) * 1000));
+    }
+    function renderTagList() {
+      const b = S.boxes.tag;
+      if (!b) return;
+      const list = b.querySelector('[data-g="list"]');
+      if (!S.tags) { list.innerHTML = `<div class="kb-mut">Henüz tarama yok.</div>`; return; }
+      if (!S.tags.length) { list.innerHTML = `<div class="kb-mut">Vokal kökünde aday olay bulunamadı.</div>`; return; }
+      list.innerHTML = S.tags.map((c) => `
+        <div class="kb-ver-row kb-tag-row ${S.tagSel[c.id] ? "sel" : ""}" data-id="${esc(c.id)}">
+          <label class="kb-chk"><input type="checkbox" data-on="${esc(c.id)}" ${S.tagSel[c.id] ? "checked" : ""}><span>${esc(fmtT(c.at))}–${esc(fmtT(c.at_end))}</span></label>
+          <span class="kb-mut">güven %${Math.round(c.conf * 100)}${c.repeats ? ` · ${c.repeats} tekrar` : " · tek"}</span>
+          <button type="button" class="btn" data-play="${esc(c.id)}" title="Bu aralığı zaman çizelgesinde dinle">▶</button>
+        </div>`).join("");
+      list.querySelectorAll("[data-on]").forEach((x) => { x.onchange = () => { S.tagSel[x.dataset.on] = x.checked; renderTagList(); drawTagLayer(); }; });
+      list.querySelectorAll("[data-play]").forEach((x) => { x.onclick = () => { const c = S.tags.find((z) => z.id === x.dataset.play); if (c) listen(c.at, c.at_end); }; });
+    }
+    async function openTag(anchorEl) {
+      const p = P();
+      if (!p) return;
+      const b = box("tag", "Yapımcı etiketini temizle", 420);
+      const body = b.querySelector(".kb-b6b-body");
+      body.innerHTML = `
+        <div class="kb-mut">Beat ayrılır (UVR, önbellekli); vokal kökünde belirgin ve <b>tekrar eden</b> sesler etiket adayı olur.
+          Seçilenler beat'in işlenmiş kopyasında enstrüman köküyle değiştirilir (kaynak değişmez, geri alınabilir).</div>
+        <label class="kb-chk"><input type="checkbox" data-g="ex"><span>Döngü bölgesi örnek etiket (benzerleri yüksek güvenle işaretlenir)</span></label>
+        <div class="kb-pop-btns"><button type="button" class="btn" data-g="scan">Tara</button><button type="button" class="btn" data-g="cancel" hidden>İptal</button></div>
+        ${PROG_HTML}
+        <div class="kb-mut kb-b6b-warn" data-g="msg" hidden></div>
+        <div class="kb-ver-list" data-g="list"></div>
+        <label class="kb-ref-row"><span>Yöntem</span><select class="kb-sel" data-g="mode"><option value="inst">Enstrüman köküyle değiştir</option><option value="duck">Aralığı kıs (−24 dB)</option></select></label>
+        <div class="kb-pop-btns"><button type="button" class="btn" data-g="clear">Temizliği kaldır</button><button type="button" class="btn ok" data-g="apply">Uygula</button></div>`;
+      const q = (k) => body.querySelector(`[data-g="${k}"]`);
+      const msg = (t) => { q("msg").hidden = !t; q("msg").textContent = t || ""; };
+      q("scan").onclick = async () => {
+        await host.flushSave?.();
+        const lp = P()?.loop;
+        const L = lp && q("ex").checked && Number(lp.end) - Number(lp.start) >= 0.2 ? [Number(lp.start), Number(lp.end)] : [null, null];
+        q("scan").disabled = true; q("cancel").hidden = false; msg("");
+        progRow(b, true, 0, "Başlıyor…");
+        const r = await host.runJob("beat_tag_scan", [P().id, L[0], L[1]], () => pollProg(b)).catch((e) => ({ ok: false, message: String(e) }));
+        q("scan").disabled = false; q("cancel").hidden = true; progRow(b, false);
+        if (!r?.ok) { msg((r?.message || r?.error || "Tarama başarısız") + (r?.need_tool === "uvr" ? " (Kami ana pencere > Yapay zekâ araçları)" : "")); S.tags = null; renderTagList(); return; }
+        S.tags = r.candidates || [];
+        const applied = new Set((r.applied || []).filter((t) => t.on).map((t) => `${t.t0}|${t.t1}`));
+        S.tagSel = {};
+        S.tags.forEach((c) => { S.tagSel[c.id] = applied.size ? applied.has(`${c.t0}|${c.t1}`) : !!c.on; });
+        msg(S.tags.some((c) => c.on) ? "" : "Tekrar eden etiket bulunamadı; adayları dinleyip elle seçebilirsin.");
+        renderTagList(); drawTagLayer();
+      };
+      q("cancel").onclick = () => api()?.beat_b6b_cancel?.();
+      const apply = async (tags, label) => {
+        q("apply").disabled = q("clear").disabled = true;
+        progRow(b, true, 0, "Uygulanıyor…");
+        const r = await host.serverMutate(label, () => host.runJob("beat_tag_apply", [P().id, tags, q("mode").value], () => pollProg(b)));
+        q("apply").disabled = q("clear").disabled = false; progRow(b, false);
+        if (!r?.ok) { msg("Uygulanamadı: " + (r?.error || "?")); return; }
+        host.setStatus(`${label} — ${r.info?.seconds_removed ?? 0} sn`);
+        drawTagLayer();
+      };
+      q("apply").onclick = () => {
+        if (!S.tags) { msg("Önce tara."); return; }
+        const tags = S.tags.map((c) => ({ id: c.id, t0: c.t0, t1: c.t1, conf: c.conf, on: !!S.tagSel[c.id] }));
+        if (!tags.some((t) => t.on)) { msg("Seçili aday yok."); return; }
+        apply(tags, `Yapımcı etiketi temizlendi: ${tags.filter((t) => t.on).length} aralık`);
+      };
+      q("clear").onclick = () => apply([], "Yapımcı etiketi temizliği kaldırıldı");
+      renderTagList();
+      const rc = (anchorEl || document.body).getBoundingClientRect();
+      place(b, rc.right + 8, rc.top);
+      drawTagLayer();
+    }
+
     return {
-      openFormant, openKeyTempo,
-      afterRender: () => {},
-      onProject: () => { Object.values(S.boxes).forEach((b) => { b.hidden = true; }); },
+      openFormant, openKeyTempo, openTag,
+      afterRender: () => { drawTagLayer(); },
+      onProject: () => { S.tags = null; S.tagSel = {}; Object.values(S.boxes).forEach((b) => { b.hidden = true; }); drawTagLayer(); },
       clipHasFormant: (tr, c) => Math.abs(Number((c.formant || tr.formant || {}).semi) || 0) >= 0.01,
       transposeKey,
     };
