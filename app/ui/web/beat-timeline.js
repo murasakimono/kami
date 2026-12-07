@@ -1287,6 +1287,7 @@
         <button data-act="mute">${anyMuted ? "Klibin sesini aç" : "Klibi sessize al"}</button>
         ${findClip(card.dataset.clip)?.clip.stack_id ? `<hr><button data-act="stack">Take destesini aç</button>` : ""}
         <hr><button data-act="clipfx">Klip efektleri…</button>
+        <button data-act="formant">Formant…${hitC && Math.abs(Number((hitC.clip.formant || hitC.tr.formant || {}).semi) || 0) >= 0.01 ? ` <kbd>${(Number((hitC.clip.formant || hitC.tr.formant).semi) > 0 ? "+" : "") + Number((hitC.clip.formant || hitC.tr.formant).semi).toFixed(1)}</kbd>` : ""}</button>
         ${lr ? `<button data-act="loopfx">Bu bölgeye efekt (döngü) <kbd>${lr.a.toFixed(2)}–${lr.b.toFixed(2)}</kbd></button>
         <button data-act="loopthrow" data-kind="throw_delay" data-note="1/8">Döngüye yankı at <kbd>1/8</kbd></button>
         <button data-act="loopthrow" data-kind="throw_reverb">Döngüye reverb at</button>` : `<button data-act="hint" disabled title="Klipte Ctrl+sürükleyerek veya döngü bandıyla aralık seç">Bölgeye efekt / atma: Ctrl+sürükle</button>`}`;
@@ -1319,6 +1320,7 @@
         else if (act === "mute") toggleMuteSelected();
         else if (act === "stack") { const h = findClip(card.dataset.clip); if (h) openStackMenu(card, h); }
         else if (act === "clipfx" && hitC) opts.onClipFx?.(hitC.tr.id, hitC.clip.id);
+        else if (act === "formant" && hitC) opts.onFormant?.(hitC.tr.id, hitC.clip.id, ev.clientX, ev.clientY);     // B6b
         else if (act === "loopfx" && hitC && lr) opts.onRegionFx?.(hitC.tr.id, hitC.clip.id, lr.a, lr.b);
         else if (act === "loopthrow" && hitC && lr) opts.onThrow?.(hitC.tr.id, hitC.clip.id, lr.a, lr.b, b.dataset.kind, b.dataset.note || "1/8");
       });

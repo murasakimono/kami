@@ -3242,6 +3242,50 @@ def kb_tune(track: str = "vocal1", clip_id: str = "", section: str = "", line: i
                        f"— {len(r['clips'])} klip. Dinlemek için kb_preview; ölçmek için kb_pitch_analyze."}
 
 
+@tool("kb_formant", "Formant kaydırma (B6b; perde DEĞİŞMEZ, ses rengi değişir): semi -6..+6 yarım ton (+ ince/çocuk, "
+      "- derin/dev). preserve: perde kaydırmada (ton düzeltme / elle yarım ton) formantı koru. scope='track' kanalın "
+      "tamamına (alanı olmayan tüm klipler, sonra kaydedilenler dahil), yoksa clip_id ya da bölüm/satır/kelime/zaman "
+      "aralığı (aralık klibin ortasındaysa o kısım ayrı klip yapılır), hiçbiri yoksa kanalın tüm klipleri. "
+      "action='remove' ayarı kaldırır. Yıkıcı değil: render'da uygulanır, kaynak dosya değişmez.", {
+          **RANGE_PROPS, "semi": N_, "preserve": B_, "scope": {"type": "string", "enum": ["clips", "track"]},
+          "action": {"type": "string", "enum": ["set", "remove"]}})
+def kb_formant(track: str = "vocal1", clip_id: str = "", section: str = "", line: int | None = None, text: str = "",
+               occurrence: int | None = None, start: float | None = None, end: float | None = None,
+               semi: float | None = None, preserve: bool | None = None, scope: str = "clips", action: str = "set",
+               pid: str = "") -> dict:
+    pr0 = load(pid)
+    tr0 = _track(pr0, track, "vocal1")
+    rng = None if scope == "track" else _tune_range(pr0, tr0, section, line, text, occurrence, start, end)
+    if action != "remove" and semi is None and preserve is None:
+        raise ToolError("semi (-6..+6) ya da preserve ver; kaldırmak için action='remove'.")
+    args: dict[str, Any] = {"track": tr0["id"], "semi": semi, "preserve": preserve, "scope": scope}
+    if clip_id and scope != "track":
+        args["clip_ids"] = [clip_id]
+    elif rng:
+        args["t0"], args["t1"] = rng[0], rng[1]
+    op = "formant_clear" if action == "remove" else "formant_set"
+    BT = _bt()
+    box: dict[str, Any] = {}
+
+    def fn(p):
+        try:
+            box["r"] = BT.apply_op(p, op, args)
+        except BT.OpError as exc:
+            raise _tune_err(exc)
+    what = "kanal" if scope == "track" else (rng[2] if rng else (clip_id or tr0.get("name")))
+    mutate(pr0["id"], f"Claude: formant {'kaldır' if op == 'formant_clear' else ''} ({what})".replace("  ", " "), fn)
+    r = box["r"]
+    f = r.get("formant") or {}
+    tgt = "kanal geneli" if r["scope"] == "track" else f"{len(r['clips'])} klip"
+    if op == "formant_clear":
+        return {"ok": True, "scope": r["scope"], "clips": r["clips"], "summary": f"Formant ayarı kaldırıldı ({tgt})."}
+    sm = f.get("semi", 0.0)
+    feel = "değişmez" if abs(sm) < 0.01 else ("daha ince/genç" if sm > 0 else "daha derin/iri")
+    return {"ok": True, "scope": r["scope"], "clips": r["clips"], "formant": f,
+            "summary": f"Formant {sm:+.1f} yarım ton (ses rengi {feel}, perde aynı), formantı koru "
+                       f"{'açık' if f.get('preserve', True) else 'kapalı'} — {tgt}. Dinlemek için kb_preview."}
+
+
 @tool("kb_tune_note", "Tek notayı düzeltir (BandLab Retune gibi). Nota: note_id (kb_pitch_analyze) ya da time (sn, o andaki nota) "
       "ya da text (+occurrence: o kelimenin notaları). target: hedef nota adı ('A3', 'La3', 'C#4') ya da MIDI sayısı; shift: "
       "yarım ton (+1/-1); action: 'off' (olduğu gibi bırak) | 'snap' (gama oturt) | 'reset' (otomatik).", {

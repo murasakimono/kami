@@ -29,6 +29,7 @@
   let PREV = null;            // BeatFx.createPreview
   let MASTER = null;          // B5a: BeatMaster (master paneli + ciktilar)
   let VREF = null;            // B5b: BeatVref (vokal gibi + surumler + bulut yedegi)
+  let B6B = null;             // B6b: BeatB6b (formant, beat ton/tempo, yapimci etiketi, sarkiyi bitir)
   let MASTER_INFO = null;     // B5a: platformlar, bus onayarlari, bicimler
   let CLEAN = null;           // 2b: BeatClean (Temizle paneli)
   // ---- Asama 1d/1e ----
@@ -227,6 +228,7 @@
     fixMcpSigs();
     api()?.beat_set_current?.(PROJ.id)?.catch?.(() => null);   // B1: MCP "acik proje" = bu
     VREF?.onProject();
+    B6B?.onProject();
     if (!opts.keepHistory) { UNDO.length = 0; REDO.length = 0; TL?.clearSel(); }
     FX_BUS = "";
     renderProject();
@@ -904,8 +906,9 @@
       onCleanOpen: (tid, cid) => openClean(tid, cid),
       breathSuggest: (c) => CLEAN?.breathSuggest(c),
       // B3: kelime / atma katmani
-      afterRender: () => { COMP?.afterRender(); TUNE?.afterRender(); },
+      afterRender: () => { COMP?.afterRender(); TUNE?.afterRender(); B6B?.afterRender(); },
       onTuneOpen: (tid, cid) => openTune(tid, cid),
+      onFormant: (tid, cid, x, y) => B6B?.openFormant(tid, cid, x, y),     // B6b
     });
     if (window.BeatComp) {
       COMP = BeatComp.create({
@@ -915,6 +918,10 @@
     }
     if (window.BeatTune) {
       TUNE = BeatTune.create({ api, getProj: () => PROJ, TL: () => TL, selTid: () => SEL_TID, snap, commitFrom, onStatus: setStatus, runJob });
+    }
+    if (window.BeatB6b) {
+      B6B = BeatB6b.create({ api, getProj: () => PROJ, TL: () => TL, edit, runJob, serverMutate: (l, fn) => serverMutate(l, fn),
+                             setStatus, flushSave: () => flushSave(), esc });
     }
     TL.setSnap(gridMode());
     initPreview();

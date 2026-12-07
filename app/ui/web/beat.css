@@ -1546,3 +1546,7 @@ body.kb-sim-on .kb-transport { box-shadow: 0 0 0 1px rgba(245, 158, 11, .55); bo
 .kb-ver-src.s-bounce { color: #F59E0B; border-color: rgba(245, 158, 11, .4); }
 .kb-ver-src.s-pre_restore { color: #EC4899; border-color: rgba(236, 72, 153, .4); }
 .kb-cloud-ok { color: #14F195; line-height: 1.45; }
+
+/* ---------------- B6b: formant, beat ton/tempo, yapimci etiketi, sarkiyi bitir ---------------- */
+.kb-b6b { max-height: calc(100vh - 40px); overflow: auto; }
+.kb-b6b-body { display: flex; flex-direction: column; gap: 8px; }

@@ -318,13 +318,15 @@
   function trackHasFx(tr, P) {
     if ((tr.fx || []).some((f) => f && !f.bypass) || tr.denoise) return true;
     if ((tr.clips || []).some((c) => !c.muted && (c.fx || []).some((f) => f && !f.bypass))) return true;
-    if ((tr.clips || []).some((c) => !c.muted && clipCorrected(c))) return true;      // B4: ton/zamanlama Python'da
+    if ((tr.clips || []).some((c) => !c.muted && clipCorrected(c, tr))) return true;  // B4: ton/zamanlama; B6b: formant Python'da
     if (!P) return false;
     if (Object.keys(activeSends(tr, P.buses)).length) return true;
     return makeRoomOn(tr) && vocalKeys(P, tr.id).length > 0;
   }
   /** B4: klipte duyulan ton / zamanlama duzeltmesi (Python beat_tune.clip_active yaklasigi). */
-  function clipCorrected(c) {
+  function clipCorrected(c, tr) {
+    const f = c.formant || tr?.formant;                                              // B6b: formant kaydirma
+    if (f && Math.abs(Number(f.semi) || 0) >= 0.01) return true;
     const t = c.tune, w = c.warp;
     const tOn = !!(t && t.on !== false && ((Number(t.amount ?? 60) > 0) || Object.values(t.notes || {}).some((e) => e && (e.target != null || e.shift))));
     const wOn = !!(w && w.on !== false && (w.anchors || []).some((a) => Math.abs(Number(a[1]) - Number(a[0])) > 1e-5));
@@ -337,7 +339,7 @@
     return [c.id, c.path, c.src_in, c.src_out, c.start, c.gain_db, c.fade_in, c.fade_out,
       !!c.muted, c.stack_id || "", !!c.stack_active, c.fx || null, !!c.skip_track_fx,
       Number(c.pan) || 0, Number(c.tail_sec) || 0, Number(c.head_sec) || 0, cl, c.comp || null,   // 2a: pan + kuyruk; B3: comp
-      c.tune || null, c.warp || null];                                                              // B4: ton / zamanlama
+      c.tune || null, c.warp || null, c.formant || null];                                           // B4: ton / zamanlama; B6b: formant
   }
   function trackSig(tr, P, ab) {
     const clips = (tr.clips || []).map((c) => clipSig(c, ab));
@@ -349,7 +351,7 @@
       if (makeRoomOn(tr)) extra.push(["m", tr.make_room, vocalKeys(P, tr.id).map((k) => [k.id, Number(k.volume_db) || 0,
         k.automation?.volume || [], (k.fx || []), (k.clips || []).map((c) => clipSig(c, ab))])]);
     }
-    return JSON.stringify([tr.fx || [], !!tr.denoise, clips, extra]);
+    return JSON.stringify([tr.fx || [], !!tr.denoise, clips, extra, tr.formant || null]);
   }
   /** A/B "ham" modunda Python'a giden kopyadan temizlik alanlari cikarilir (render ham kaynagi okur). */
   function stripClean(tr) {

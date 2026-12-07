@@ -1,0 +1,222 @@
+"""Kami Beat B6b: formant kaydirma, beat ton/tempo, yapimci etiketi temizleme, "sarkiyi bitir".
+Ses olcumleri sentetik sinyallerle (gercek vokal/beat yok). UVR (vokal ayirma) mock'lanir; Rubber Band gercek
+pedalboard ile (yoksa ilgili testler atlanir)."""
+from __future__ import annotations
+
+import hashlib
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from scipy import signal as ss
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+SR = 48000
+
+
+@pytest.fixture()
+def W(tmp_path, monkeypatch):
+    from app import paths
+    from app.core import beat_fx, beat_mcp_server, beat_studio, beat_style
+    monkeypatch.setattr(beat_studio, "projects_dir", lambda: (tmp_path / "proj").mkdir(exist_ok=True) or tmp_path / "proj")
+    monkeypatch.setattr(beat_studio, "recordings_dir", lambda: (tmp_path / "rec").mkdir(exist_ok=True) or tmp_path / "rec")
+    monkeypatch.setattr(beat_studio, "_GLOBAL_LATENCY_GETTER", None)
+    monkeypatch.setattr(beat_studio, "scan_vst3", lambda: {"ok": True, "plugins": []})
+    monkeypatch.setattr(beat_style, "settings_dir", lambda: (tmp_path / "set").mkdir(exist_ok=True) or tmp_path / "set")
+    monkeypatch.setattr(beat_fx, "_PB_OVERRIDE", False)
+    monkeypatch.setattr(paths, "DATA_DIR", tmp_path / "data")
+    monkeypatch.setattr(beat_mcp_server, "_plugins", lambda: [])
+    (tmp_path / "data").mkdir()
+    return tmp_path
+
+
+def _wav(path: Path, x) -> str:
+    from app.core import beat_studio
+    x = np.asarray(x, dtype="float32")
+    if x.ndim == 1:
+        x = np.stack([x, x], axis=1)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    beat_studio._write_wav_np(str(path), x, SR)
+    return str(path)
+
+
+def _sha(p: str) -> str:
+    return hashlib.sha1(Path(p).read_bytes()).hexdigest()
+
+
+def vowel(f0=150.0, F=((700, 80), (1200, 90), (2500, 120)), dur=2.0, glide=0.0, sr=SR):
+    """Sentetik vokal: testere dis (glottal) + seri formant rezonatorleri; glide: perde kaymasi (yarim ton/sn)."""
+    n = int(sr * dur)
+    t = np.arange(n) / sr
+    f = f0 * 2.0 ** (glide * t / 12.0) * (1 + 0.002 * np.sin(2 * np.pi * 5 * t))
+    x = ss.sawtooth(np.cumsum(2 * np.pi * f / sr), 0.95)
+    for fc, bw in F:
+        r = np.exp(-np.pi * bw / sr)
+        a = [1, -2 * r * np.cos(2 * np.pi * fc / sr), r * r]
+        x = ss.lfilter([sum(a)], a, x)
+    return (x / np.max(np.abs(x)) * 0.7).astype(np.float32)
+
+
+def drums(dur=12.0, bpm=120.0, lead=0.0, seed=1):
+    """Sentetik beat: kick (her vurus) + hat (ara) + bas/akor; lead sn bastaki sessizlik. (n, 2)."""
+    rng = np.random.default_rng(seed)
+    n = int(dur * SR)
+    t = np.arange(n) / SR
+    x = np.zeros(n)
+    spb = 60.0 / bpm
+    for k in range(int((dur - lead) / spb)):
+        i = int((lead + k * spb) * SR)
+        L = min(int(0.25 * SR), n - i)
+        tt = np.arange(L) / SR
+        x[i:i + L] += np.sin(2 * np.pi * (50 + 80 * np.exp(-tt * 30)) * tt) * np.exp(-tt * 8) * 0.6
+        j = i + int(spb / 2 * SR)
+        H = max(0, min(int(0.04 * SR), n - j))
+        x[j:j + H] += rng.standard_normal(H) * np.exp(-np.arange(H) / SR * 80) * 0.2
+    pad = 0.12 * np.sin(2 * np.pi * 220 * t) * (0.6 + 0.4 * np.sin(2 * np.pi * 0.25 * t))
+    x += np.where(t >= lead, pad, 0.0)
+    return np.stack([x, x * 0.9], axis=1).astype(np.float32)
+
+
+def _project(W, beat=None, vocal=None, vocal_at=4.0, name="B6b"):
+    from app.core import beat_studio as bs
+    p = bs.create_project(name)["project"]
+    bs.save_project(p)
+    pid = p["id"]
+    if beat is not None:
+        assert bs.add_take_to_track(pid, "beat", _wav(W / "audio" / "beat.wav", beat), start=0.0).get("ok")
+    if vocal is not None:
+        assert bs.add_take_to_track(pid, "vocal1", _wav(W / "audio" / "vokal.wav", vocal), start=vocal_at).get("ok")
+    return pid
+
+
+def _load(pid):
+    from app.core import beat_studio as bs
+    return bs.load_project(pid)["project"]
+
+
+def _pb():
+    from app.core import beat_tune
+    return beat_tune.time_stretch_fn()
+
+
+# ================================================================ 1) formant
+@pytest.mark.parametrize("f0", [110.0, 150.0, 220.0])
+def test_formant_shift_measured(f0):
+    """Olcum: f0 degismez (< %0.1), zarf hedef kadar kayar (+-0.35 yarim ton), zarf sekli korunur (corr > 0.95)."""
+    from app.core import beat_formant as F
+    x = vowel(f0)
+    cut = slice(SR // 4, -SR // 4)
+    for s in (3.0, -3.0, 6.0, -6.0):
+        y = F.shift(np.stack([x, x], axis=1), SR, s)[:, 0]
+        m = F.measure_formant_shift(x[cut], y[cut], SR)
+        assert abs(m["f0_out"] / m["f0_ref"] - 1.0) < 0.001, (f0, s, m)
+        assert abs(m["semi"] - s) <= 0.35, (f0, s, m)
+        assert m["corr"] > 0.95, (f0, s, m)
+        assert 0.7 < float(np.std(y) / np.std(x)) < 1.4                  # seviye makul kalir
+
+
+def test_formant_identity_silence_and_stereo():
+    from app.core import beat_formant as F
+    x = vowel(150.0, dur=1.0)
+    assert F.shift(np.stack([x, x], 1), SR, 0.0)[:, 0] is not None
+    assert np.array_equal(F.shift(np.stack([x, x], 1), SR, 0.0), np.stack([x, x], 1))
+    assert np.max(np.abs(F.envelope_shift_mono(np.zeros(SR), SR, 4.0))) < 1e-9
+    st = np.stack([x, vowel(150.0, F=((500, 80), (900, 90), (2400, 120)), dur=1.0)], 1)
+    y = F.shift(st, SR, 2.0)
+    assert y.shape == st.shape and not np.allclose(y[:, 0], y[:, 1])
+    assert F.normalize({"semi": 9}) == {"semi": 6.0, "preserve": True} and F.normalize("x") is None
+
+
+def test_formant_in_single_render_path(W):
+    """Klip formanti tek render yoluna girer (bounce == onizleme), onbellek anahtari formanti icerir; kanal ayari
+    alansiz kliplere gecer, klibin kendi alani onu ezer; kaynak dosya degismez."""
+    from app.core import beat_formant as F, beat_studio as bs, beat_tune
+    v = vowel(150.0, dur=3.0)
+    pid = _project(W, vocal=v, vocal_at=1.0)
+    pr = _load(pid)
+    tr = next(t for t in pr["tracks"] if t["id"] == "vocal1")
+    tr["fx"] = []
+    src = tr["clips"][0]["path"]
+    h0 = _sha(src)
+    dry = bs.render_track_audio(tr)
+    k0 = bs.preview_key(tr, 0.0, 4.0)
+    beat_tune.apply_op(pr, "formant_set", {"track": "vocal1", "semi": 4.0})
+    c = tr["clips"][0]
+    assert c["formant"] == {"semi": 4.0, "preserve": True}
+    assert bs.track_has_correction(tr)
+    wet = bs.render_track_audio(tr)
+    assert wet.shape == dry.shape and not np.allclose(wet, dry, atol=1e-3)
+    a = int(1.0 * SR)
+    expect = F.shift(dry[a:a + len(v)], SR, 4.0)
+    assert np.allclose(wet[a:a + len(v)], expect, atol=2e-4)
+    assert bs.preview_key(tr, 0.0, 4.0) != k0
+    assert list(beat_tune.tune_dir().glob("*.wav"))                    # islenmis kopya onbellekte
+    m = F.measure_formant_shift(dry[a + SR // 4: a + len(v) - SR // 4, 0], wet[a + SR // 4: a + len(v) - SR // 4, 0], SR)
+    assert abs(m["semi"] - 4.0) <= 0.35
+    # pencereli render (onizleme) == tam render
+    win = bs.render_track_audio(tr, t0=1.5, t1=3.0)
+    assert np.allclose(win, wet[int(1.5 * SR): int(3.0 * SR)], atol=1e-5)
+    # kanal duzeyi: alansiz klip kanal ayarini alir; klibin kendi alani ezer
+    beat_tune.apply_op(pr, "formant_clear", {"track": "vocal1"})
+    assert "formant" not in c
+    r = beat_tune.apply_op(pr, "formant_set", {"track": "vocal1", "scope": "track", "semi": -3.0, "preserve": False})
+    assert r["scope"] == "track" and tr["formant"] == {"semi": -3.0, "preserve": False}
+    t_lvl = bs.render_track_audio(tr)
+    assert np.allclose(t_lvl[a:a + len(v)], F.shift(dry[a:a + len(v)], SR, -3.0), atol=2e-4)
+    c["formant"] = {"semi": 0.0, "preserve": True}
+    assert np.allclose(bs.render_track_audio(tr), dry, atol=1e-6)        # klip alani (0) kanal ayarini ezer
+    assert _sha(src) == h0
+
+
+def test_formant_preserve_switch_reaches_rubber_band(W, monkeypatch):
+    """'Formanti koru' anahtari perde kaydirmada Rubber Band'e giden preserve_formants'i belirler."""
+    from app.core import beat_tune
+    seen = []
+
+    def fake_fn(x, sr, **kw):
+        seen.append(kw)
+        return x
+    monkeypatch.setattr(beat_tune, "time_stretch_fn", lambda: fake_fn)
+    monkeypatch.setattr(beat_tune, "clip_curve", lambda c, analysis=None: {"ok": True, "t": [0.0, 1.0], "shift": [2.0, 2.0],
+                                                                            "tune": {"formant": True}})
+    seg = np.stack([vowel(150, dur=1.0)] * 2, 1)
+    c = {"id": "c1", "path": str(_wav(W / "a.wav", seg)), "src_in": 0.0, "src_out": 1.0,
+         "tune": {"on": True, "amount": 80}, "formant": {"semi": 0.0, "preserve": False}}
+    beat_tune.process_clip(c, seg, SR)
+    assert seen and seen[-1]["preserve_formants"] is False
+    c2 = dict(c, formant={"semi": 0.0, "preserve": True})
+    beat_tune.process_clip(c2, seg, SR)
+    assert seen[-1]["preserve_formants"] is True
+    # formant alanli klipte preserve imzaya girer (onbellek karismaz)
+    assert beat_tune.render_sig(c, SR) != beat_tune.render_sig(c2, SR)
+
+
+def test_formant_without_pedalboard_still_renders(W, monkeypatch):
+    from app.core import beat_formant as F, beat_tune
+    monkeypatch.setattr(beat_tune, "time_stretch_fn", lambda: None)
+    seg = np.stack([vowel(150, dur=1.0)] * 2, 1)
+    c = {"id": "c1", "path": str(_wav(W / "a.wav", seg)), "src_in": 0.0, "src_out": 1.0, "formant": {"semi": 2.0}}
+    info = {}
+    y = beat_tune.process_clip(c, seg, SR, info)
+    assert np.allclose(y, F.shift(seg, SR, 2.0), atol=1e-5) and not info["skipped"]
+
+
+def test_kb_formant_tool(W):
+    from app.core import beat_mcp_server as M
+    pid = _project(W, vocal=vowel(150, dur=2.0), vocal_at=0.5)
+    M.set_current(pid)
+    r = M.kb_formant(track="vocal1", semi=-2.5, preserve=True)
+    assert r["ok"] and r["formant"]["semi"] == -2.5 and "derin" in r["summary"] and len(r["clips"]) == 1
+    assert _load(pid)["tracks"][1]["clips"][0]["formant"]["semi"] == -2.5
+    r = M.kb_formant(track="vocal1", scope="track", semi=1.0)
+    assert r["scope"] == "track" and _load(pid)["tracks"][1]["formant"]["semi"] == 1.0
+    r = M.kb_formant(track="vocal1", action="remove")
+    assert "formant" not in _load(pid)["tracks"][1]["clips"][0]
+    with pytest.raises(M.ToolError):
+        M.kb_formant(track="vocal1")
+    M.kb_undo(force=True)
+    assert _load(pid)["tracks"][1]["clips"][0]["formant"]["semi"] == -2.5

@@ -117,6 +117,13 @@ def normalize(clip: dict[str, Any]) -> dict[str, Any]:
                     c.pop(k, None)
                 else:
                     c[k] = v
+    if "formant" in c:                 # B6b: formant kaydirma (alan yoksa eklenmez)
+        from app.core import beat_formant
+        v = beat_formant.normalize(c.get("formant"))
+        if v is None:
+            c.pop("formant", None)
+        else:
+            c["formant"] = v
     return _clamp_fades(c)
 
 

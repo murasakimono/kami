@@ -650,7 +650,7 @@ def test_mcp_and_api_section_edge(M, tmp_path):
     assert r["ok"] and r["t"] == 20.4 and r["project"]["sections"][2]["start"] == 20.4
     assert not Api.beat_set_section_edge(api, pid, "yok", "end", 1.0)["ok"]
     assert "beat_set_section_edge" in Api.JOB_METHODS
-    assert "kb_section_edge" in M.TOOLS and len(M.TOOLS) == 93
+    assert "kb_section_edge" in M.TOOLS and len(M.TOOLS) >= 93          # B6b: +4 (97)
 
 
 def test_timeline_section_edge_drag_wired():

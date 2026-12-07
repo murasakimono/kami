@@ -124,8 +124,14 @@ def warp_active(c: dict[str, Any]) -> bool:
     return isinstance(w, dict) and bool(w.get("on", True)) and bool(w.get("anchors")) and beat_warp.is_warped(c)
 
 
+def formant_active(c: dict[str, Any]) -> bool:
+    """B6b: klipte (kanal ayari with_track ile tasinmis olabilir) formant kaydirma var mi."""
+    from app.core import beat_formant
+    return beat_formant.active(c.get("formant"))
+
+
 def clip_active(c: dict[str, Any]) -> bool:
-    return tune_active(c) or warp_active(c)
+    return tune_active(c) or warp_active(c) or formant_active(c)
 
 
 def sig_part(c: dict[str, Any]) -> list[Any]:
@@ -136,6 +142,10 @@ def sig_part(c: dict[str, Any]) -> list[Any]:
     if warp_active(c):
         xs, ys = beat_warp.knots(c)
         out.append(["w", [round(x, 5) for x in xs], [round(y, 5) for y in ys]])
+    if formant_active(c) or (tune_active(c) and isinstance(c.get("formant"), dict)):
+        from app.core import beat_formant
+        f = beat_formant.normalize(c.get("formant")) or {}
+        out.append(["f", f.get("semi", 0.0), bool(f.get("preserve", True)), beat_formant.FORMANT_VER])
     return out
 
 
@@ -307,15 +317,17 @@ def process_clip(c: dict[str, Any], seg, sr: int, info: dict[str, Any] | None = 
     import numpy as np
     info = {} if info is None else info
     info.setdefault("skipped", [])
-    t_on, w_on = tune_active(c), warp_active(c)
-    if not (t_on or w_on) or not len(seg):
+    t_on, w_on, f_on = tune_active(c), warp_active(c), formant_active(c)
+    if not (t_on or w_on or f_on) or not len(seg):
         return seg
-    fn = time_stretch_fn()
-    if fn is None:
+    fn = time_stretch_fn() if (t_on or w_on) else None
+    if fn is None and (t_on or w_on):
         if SKIP_NO_PB not in info["skipped"]:
             info["skipped"].append(SKIP_NO_PB)
-        return seg
-    sig = render_sig(c, sr)
+        if not f_on:
+            return seg
+        t_on = w_on = False                      # B6b: formant numpy ile yine islenir
+    sig = render_sig(c, sr) + ("" if fn is not None or not (tune_active(c) or warp_active(c)) else "_f")
     with _LOCK:
         hit = _MEM.get(sig)
     if hit is not None and len(hit) == len(seg):
@@ -338,20 +350,31 @@ def process_clip(c: dict[str, Any], seg, sr: int, info: dict[str, Any] | None = 
         if cv.get("ok"):
             pitch = frames_to_samples(cv["t"], cv["shift"], _num(c.get("src_in"), 0.0), n, sr)
             formant = bool(cv["tune"].get("formant", True))
+            if isinstance(c.get("formant"), dict):          # B6b: klip/kanal "Formanti koru" anahtari
+                formant = bool(c["formant"].get("preserve", True))
             if not np.any(np.abs(pitch) > 1e-4):
                 pitch = None
         else:
             info["skipped"].append("ton düzeltme: perde analizi yok (" + str(cv.get("error")) + ")")
     stretch = beat_warp.stretch_samples(c, n, sr) if w_on else None
-    if pitch is None and stretch is None:
-        return seg
-    if pitch is None:
-        pitch = np.zeros(n)
-    try:
-        y = run_stretch(fn, seg, sr, stretch, pitch, formant)
-    except Exception as exc:
-        log.warning("time_stretch basarisiz", exc_info=True)
-        info["skipped"].append(f"ton/zamanlama düzeltme hatası: {exc}"[:160])
+    y = seg
+    if pitch is not None or stretch is not None:
+        if pitch is None:
+            pitch = np.zeros(n)
+        try:
+            y = run_stretch(fn, seg, sr, stretch, pitch, formant)
+        except Exception as exc:
+            log.warning("time_stretch basarisiz", exc_info=True)
+            info["skipped"].append(f"ton/zamanlama düzeltme hatası: {exc}"[:160])
+            y = seg
+    if f_on:                                     # B6b: formant kaydirma (perde ve uzunluk degismez)
+        from app.core import beat_formant
+        try:
+            y = beat_formant.shift(y, sr, beat_formant.semi_of(c.get("formant")))
+        except Exception as exc:
+            log.warning("formant kaydirma basarisiz", exc_info=True)
+            info["skipped"].append(f"formant kaydırma hatası: {exc}"[:160])
+    if y is seg:
         return seg
     try:
         from app.core import beat_clean
@@ -633,6 +656,8 @@ def apply_op(proj: dict[str, Any], op: str, a: dict[str, Any]) -> dict[str, Any]
     if op == "scale_sync":
         return {"sync": sync_scales(proj, force=bool(a.get("force")))}
     tr = _track(proj, str(a.get("track") or ""))
+    if op in ("formant_set", "formant_clear"):
+        return formant_op(tr, op, a)
     if op in ("tune_set", "tune_toggle", "tune_clear", "warp_fix", "warp_toggle", "warp_clear"):
         t0, t1 = a.get("t0"), a.get("t1")
         ids = a.get("clip_ids") or ([a["clip_id"]] if a.get("clip_id") else None)
@@ -754,6 +779,38 @@ def apply_op(proj: dict[str, Any], op: str, a: dict[str, Any]) -> dict[str, Any]
         c["warp"] = beat_warp.normalize(w)
         return {"clip_id": c["id"]}
     raise OpError("bad_op", f"bilinmeyen işlem: {op}")
+
+
+def formant_op(tr: dict[str, Any], op: str, a: dict[str, Any]) -> dict[str, Any]:
+    """B6b: formant ayari. scope='track' -> kanal alani (alansiz tum klipler), yoksa secili klipler (clip_ids ya da
+    t0..t1, hicbiri yoksa kanalin tum klipleri). semi (-6..+6) / preserve verilmeyen alan eski degerinde kalir.
+    formant_clear alani siler (kanal ayarina / formantsiz hale doner)."""
+    from app.core import beat_formant
+    track_scope = str(a.get("scope") or "") == "track"
+    if track_scope:
+        targets = [tr]
+    else:
+        ids = a.get("clip_ids") or ([a["clip_id"]] if a.get("clip_id") else None)
+        t0, t1 = a.get("t0"), a.get("t1")
+        if not ids and t0 is not None and t1 is not None and a.get("split", True):
+            ids = split_for_range(tr, float(t0), float(t1))
+            t0 = t1 = None
+        targets = target_clips(tr, ids, t0, t1)
+        if not targets:
+            raise OpError("nothing_here", "seçimde klip yok")
+    for o in targets:
+        if op == "formant_clear":
+            o.pop("formant", None)
+            continue
+        cur = beat_formant.normalize(o.get("formant")) or {"semi": 0.0, "preserve": True}
+        if a.get("semi") is not None:
+            cur["semi"] = float(a["semi"])
+        if a.get("preserve") is not None:
+            cur["preserve"] = bool(a["preserve"])
+        o["formant"] = beat_formant.normalize(cur)
+    f = None if op == "formant_clear" else targets[0].get("formant")
+    return {"scope": "track" if track_scope else "clips",
+            "clips": [] if track_scope else [c["id"] for c in targets], "formant": f}
 
 
 # ---------------------------------------------------------------- analiz gorunumleri (arayuz + MCP)

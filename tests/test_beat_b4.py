@@ -653,7 +653,7 @@ def test_ui_wiring_and_js_syntax():
     tl = (WEB / "beat-timeline.js").read_text(encoding="utf-8")
     assert "kb-tune-badge" in tl and "onTuneOpen" in tl
     fxj = (WEB / "beat-fx.js").read_text(encoding="utf-8")
-    assert "clipCorrected(c)" in fxj and "c.tune || null, c.warp || null" in fxj
+    assert "clipCorrected(c" in fxj and "c.tune || null, c.warp || null" in fxj
 
 
 def test_api_tune_op_and_view(tmp_path, B):

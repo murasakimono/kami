@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from app import paths
-from app.core import beat_clean, beat_clips, beat_fx, beat_mixbus, beat_transport, beat_tune, kami_beat
+from app.core import beat_clean, beat_clips, beat_formant, beat_fx, beat_mixbus, beat_transport, beat_tune, kami_beat
 
 log = logging.getLogger(__name__)
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -1012,7 +1012,7 @@ def track_has_correction(tr: dict[str, Any], t0: float = 0.0, t1: float | None =
         s, e = beat_clips.clip_bounds(raw)
         if e <= t0 or (t1 is not None and s >= t1) or raw.get("muted"):
             continue
-        if beat_tune.clip_active(raw):
+        if beat_tune.clip_active(beat_formant.with_track(raw, tr)):     # B6b: kanal formant ayari
             return True
     return False
 
@@ -1038,7 +1038,7 @@ def render_track_audio(tr: dict[str, Any], sr: int = 48000, cache: dict[str, Any
     w1 = None if t1 is None else max(w0, int(round(float(t1) * sr)))
     items = []
     for raw in beat_clips.stack_view(list(tr.get("clips") or [])):   # 1b: destede yalniz aktif take duyulur
-        c = beat_clips.normalize(raw)
+        c = beat_formant.with_track(beat_clips.normalize(raw), tr)    # B6b: kanal formant ayari alansiz kliplere
         if c.get("muted") or not c["path"]:
             continue
         sp = beat_clean.source_path(c)          # 2b: gecerli temizlik dosyasi varsa o (ham dosya degismez)
@@ -1160,7 +1160,7 @@ def preview_key(tr: dict[str, Any], t0: float, t1: float, sr: int = 48000, prero
     lo = t0 - preroll
     parts = []
     for raw in beat_clips.stack_view(list(tr.get("clips") or [])):
-        c = beat_clips.normalize(raw)
+        c = beat_formant.with_track(beat_clips.normalize(raw), tr)
         s, e = clip_fx_span(c)
         if c.get("muted") or not c["path"] or e <= lo or s >= t1:
             continue

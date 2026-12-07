@@ -211,6 +211,7 @@ def test_every_tool_callable(M, audio, tmp_path, monkeypatch):
         ("kb_tune", {"track": "vocal1", "preset": "Sıkı"}),
         ("kb_tune_note", lambda: {"track": "vocal1", "note_id": call(M, "kb_pitch_analyze", track="vocal1")["notes"][0]["id"],
                                   "action": "off"}),
+        ("kb_formant", {"track": "vocal1", "semi": 2, "preserve": True}),          # B6b
         ("kb_timing_analyze", {"track": "vocal1"}),
         ("kb_timing_fix", {"track": "vocal1", "grid": "1/16"}),
         ("kb_word_time", {"track": "vocal1", "action": "clear", "allow_manual_override": True}),
