@@ -200,7 +200,7 @@ def finish_check(proj: dict[str, Any], measure_levels: bool = True) -> dict[str,
             items.append({"id": "lead_silence", "title": "Baştaki sessizlik", "status": "ok",
                           "detail": f"İlk ses {first:.2f} sn'de.", "fix": None})
     # 3) vokal zincirleri
-    bare = [t for t in proj.get("tracks") or [] if t.get("role") != "beat" and _audible(t)
+    bare = [t for t in proj.get("tracks") or [] if t.get("role") not in ("beat", "sample") and _audible(t)
             and not beat_fx.active_fx(t.get("fx")) and not t.get("mute")]
     if bare:
         from app.core import beat_studio

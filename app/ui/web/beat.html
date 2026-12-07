@@ -135,7 +135,7 @@
         <div class="kb-hud-count kb-num" id="hudCount" hidden></div>
         <div class="kb-pop kb-addtrack" id="addTrackPop" hidden role="dialog" aria-label="Kanal ekle">
           <b>Kanal ekle</b>
-          <label><span>Rol</span><select id="atRole" class="kb-sel"><option value="vocal">Vokal</option><option value="beat">Beat / Altyapı</option><option value="fx">FX / Efekt</option></select></label>
+          <label><span>Rol</span><select id="atRole" class="kb-sel"><option value="vocal">Vokal</option><option value="beat">Beat / Altyapı</option><option value="fx">FX / Efekt</option><option value="sample">Sample / Mashup</option></select></label>
           <label><span>Ad</span><input type="text" id="atName" maxlength="40" placeholder="Örn: Back Vokal"></label>
           <label><span>Renk</span><input type="color" id="atColor" value="#38BDF8"></label>
           <div class="kb-pop-btns"><button type="button" class="btn ok" id="atOk">Ekle</button><button type="button" class="btn" id="atCancel">Vazgeç</button></div>
@@ -309,6 +309,14 @@
           <button type="button" class="btn pri full" id="pcRecBtn">🎙 Kayda Başla</button>
           <button type="button" class="btn full" id="coachBtn" title="Seçili klip (yoksa kanalın son take'i) için koç raporu: ritim, seviye, nefes, oda, öneriler, gelişim">Koç raporu</button>
           <small class="kb-mut" id="pcRecSt">Hazır — seçili vokal kanalına, çalma çizgisinden itibaren kaydeder.</small>
+        </div>
+
+        <div class="kb-mod" id="editMod">
+          <div class="kb-mod-head"><b>Edit / Mashup stüdyosu</b></div>
+          <button type="button" class="btn full" id="editMashBtn" title="Şarkı/sample'ı yeni katman olarak ekle: BPM ve ton bulunur, projeye otomatik eşlenir (kaynak değişmez)">Katman ekle (mashup)</button>
+          <button type="button" class="btn full" id="editFlipBtn" title="Eski şarkının tonunu/temposunu bul, döngü adaylarını dinle, klibe ya da chop pedine gönder">Sample çevir</button>
+          <button type="button" class="btn full" id="editPadBtn" title="4x4 chop pedi: 1-4 / Q-R / A-F / Z-V tuşlarıyla çal, kaydet → zaman çizelgesi">Chop pedi</button>
+          <small class="kb-mut">Drop araçları: zaman çizelgesinde klip üstünde Ctrl+sürükle → sağ tık “Drop araçları ›”.</small>
         </div>
 
         <div class="kb-mod" id="monMod">
@@ -673,6 +681,7 @@
   <script src="beat-vref.js"></script>
   <script src="beat-b6b.js"></script>
   <script src="beat-coach.js"></script>
+  <script src="beat-edit.js"></script>
   <script src="beat.js"></script>
 </body>
 </html>

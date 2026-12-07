@@ -25,7 +25,7 @@ from typing import Any
 from app.core import beat_clips
 
 LAYER_KINDS = ("double", "adlib", "chant")
-TRACK_ROLES = ("vocal", "beat", "fx")
+TRACK_ROLES = ("vocal", "beat", "fx", "sample")   # B8a: sample = mashup / chop / drop FX katmani
 PROTECTED_TRACKS = ("beat", "vocal1")        # temel kanallar silinmez (beat_mcp / booth varsayilanlari bunlara bakar)
 MAX_TRACKS = 24
 CHANT_MAX = 4
@@ -33,7 +33,7 @@ DOUBLE_MAX = 4
 TRACK_PALETTE = ("#9D6BFF", "#F59E0B", "#38BDF8", "#EC4899", "#A3E635", "#F97316", "#2DD4BF", "#E879F9")
 LAYER_NAMES = {"double": "Double", "adlib": "Adlib", "chant": "Chant"}
 LAYER_PRESET = {"double": "double_layer", "adlib": "adlib_layer", "chant": "chant_layer"}
-ROLE_NAMES = {"vocal": "Vokal", "beat": "Beat", "fx": "FX / Efekt"}
+ROLE_NAMES = {"vocal": "Vokal", "beat": "Beat", "fx": "FX / Efekt", "sample": "Sample"}
 
 
 def _r3(x: float) -> float:

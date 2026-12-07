@@ -65,7 +65,7 @@ def classify(proj: dict[str, Any]) -> dict[str, str]:
         tid = str(t.get("id"))
         if role == "beat":
             out[tid] = "beat"
-        elif role == "fx":
+        elif role in ("fx", "sample"):          # B8a: sample katmani (mashup/chop/drop) enstruman tarafinda
             out[tid] = "fx"
         elif t.get("layer") or t.get("layer_of") or tid == "adlib" or BACKING_RE.search(str(t.get("name") or "")):
             out[tid] = "backing"
