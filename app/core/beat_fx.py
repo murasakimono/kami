@@ -135,13 +135,37 @@ FX_SCHEMA: dict[str, dict[str, Any]] = {
         _p("release_ms", "Bırakma", "ms", 20.0, 1000.0, 180.0, 1.0, scale="log"),
         _p("attack_ms", "Atak", "ms", 0.5, 30.0, 3.0, 0.1),
         _p("rate", "Sıklık", "vuruş", 0.25, 4.0, 1.0, 0.25)]},
+    # B8b hareketli efekt + komik paket (ozel numpy islem; beat_motion / beat_comedy). tape: klip duzeyi (kuyruklu klip
+    # yolu: tampon klip basinda baslar), fx['mode'] stop|start|slow, fx['dur'] sn, fx['end_speed'] (slow).
+    "tape": {"label": "Bant durdur / başlat", "group": "Hareket", "pb": "tape", "custom": True, "params": [
+        _p("curve", "Eğri", "", 0.25, 4.0, 1.0, 0.05)]},
+    "voice_shift": {"label": "Perde + formant (cırtlak / dev)", "group": "Pitch", "pb": "voice_shift", "custom": True, "params": [
+        _p("semitones", "Yarım ton", "st", -12.0, 12.0, 8.0, 0.1),
+        _p("window_ms", "Pencere", "ms", 20.0, 120.0, 50.0, 1.0)]},
+    "robot": {"label": "Robot", "group": "Pitch", "pb": "robot", "custom": True, "params": [
+        _p("pitch_hz", "Perde", "Hz", 50.0, 400.0, 110.0, 1.0, scale="log"),
+        _p("ring_hz", "Halka mod.", "Hz", 0.0, 200.0, 30.0, 1.0),
+        _p("ring_mix", "Halka karışımı", "%", 0.0, 1.0, 0.25, 0.01),
+        _p("mix", "Karışım", "%", 0.0, 1.0, 1.0, 0.01)]},
+    "drunk": {"label": "Drunk tune (wow)", "group": "Pitch", "pb": "drunk", "custom": True, "params": [
+        _p("depth_cents", "Sapma", "cent", 5.0, 150.0, 60.0, 1.0),
+        _p("rate_hz", "Hız", "Hz", 0.1, 4.0, 0.7, 0.01, scale="log")]},
+    "fry": {"label": "Vocal fry", "group": "Renk", "pb": "fry", "custom": True, "params": [
+        _p("depth", "Derinlik", "%", 0.0, 1.0, 0.6, 0.01),
+        _p("rate_hz", "Darbe", "Hz", 20.0, 120.0, 55.0, 1.0),
+        _p("jitter", "Düzensizlik", "%", 0.0, 0.6, 0.3, 0.01)]},
 }
-TIME_FX = {"filter_sweep", "pump"}       # B8a: tamponun mutlak baslangic saniyesini ('_t0') ister
+TIME_FX = {"filter_sweep", "pump", "voice_shift", "robot", "drunk", "fry"}   # B8a/B8b: mutlak baslangic sn ('_t0') ister
 CUSTOM_FX = {k for k, v in FX_SCHEMA.items() if v.get("custom")}
 LIVE_SKIP = {"autotune": "otomatik ton (yalnız çevrimdışı: canlı monitörde yok)",
              "match_eq": "eşleme EQ (yalnız çevrimdışı: canlı monitörde yok)",
              "filter_sweep": "filtre süpürmesi (zaman çizelgesine bağlı: canlı monitörde yok)",
-             "pump": "sidechain pompası (zaman çizelgesine bağlı: canlı monitörde yok)"}
+             "pump": "sidechain pompası (zaman çizelgesine bağlı: canlı monitörde yok)",
+             "tape": "bant durdur/başlat (klip düzeyi: canlı monitörde yok)",
+             "voice_shift": "perde+formant (zaman çizelgesine bağlı: canlı monitörde yok)",
+             "robot": "robot (zaman çizelgesine bağlı: canlı monitörde yok)",
+             "drunk": "drunk tune (zaman çizelgesine bağlı: canlı monitörde yok)",
+             "fry": "vocal fry (zaman çizelgesine bağlı: canlı monitörde yok)"}
 
 VST_PARAM_TOP = 24          # cok parametreli eklentide arayuzde ilk gosterilen
 _IMPORTANT = ("mix", "dry", "wet", "gain", "output", "input", "volume", "level", "threshold", "ratio", "attack",
@@ -209,7 +233,7 @@ def active_fx(fx_list: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     return [fx for fx in (fx_list or []) if isinstance(fx, dict) and not fx.get("bypass")]
 
 
-CHAIN_HASH_VER = 3          # 01.12: limiter davranisi degisti; B8a: filter_sweep/pump + zamana bagli islem
+CHAIN_HASH_VER = 4          # 01.12: limiter; B8a: filter_sweep/pump + zamana bagli islem; B8b: tape/voice_shift/robot/drunk/fry
 
 
 def chain_hash(fx_list: list[dict[str, Any]] | None, denoise: bool = False) -> str:
@@ -705,6 +729,16 @@ def _pump_fx(data, sr: int, fx: dict[str, Any], pb=None):
     return beat_drop.fx_pump(data, sr, fx, pb)
 
 
+def _b8b_fx(name: str):
+    def run(data, sr: int, fx: dict[str, Any], pb=None):
+        if name == "tape":
+            from app.core import beat_motion
+            return beat_motion.fx_tape(data, sr, fx, pb)
+        from app.core import beat_comedy
+        return getattr(beat_comedy, "fx_" + name)(data, sr, fx, pb)
+    return run
+
+
 def _numpy_fallback(data, fx: dict[str, Any], sr: int = 48000):
     """pedalboard yokken birebir (dogrusal) yapilabilen efektler: gain, delay. Desteklenmiyorsa None."""
     t = str(fx.get("type") or "").lower()
@@ -751,7 +785,8 @@ def process(data, sr: int, fx_list: list[dict[str, Any]] | None, denoise: bool =
                 continue
             try:
                 fn = {"limiter": _limiter_fx, "autotune": _autotune_fx, "match_eq": _match_eq_fx,
-                      "filter_sweep": _sweep_fx, "pump": _pump_fx}.get(ct, _reverse_reverb)
+                      "filter_sweep": _sweep_fx, "pump": _pump_fx,
+                      **{k: _b8b_fx(k) for k in ("tape", "voice_shift", "robot", "drunk", "fry")}}.get(ct, _reverse_reverb)
                 out = fn(out, sr, dict(run[0], _t0=float(t0_sec)) if ct in TIME_FX else run[0], pb)
                 info["applied"] += 1
             except Exception:

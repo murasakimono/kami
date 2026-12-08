@@ -738,7 +738,9 @@ def timeline_words(proj: dict[str, Any], tr: dict[str, Any], member: dict[str, A
     anchors = project_anchors(proj) if str(lyrics).strip() else {}
     marks = normalize_marks(tr.get("words_manual"))
     for c in clips:
-        if c.get("muted") or not c.get("path"):
+        # B8b: hareketli efekt kopyalari (stutter, kelime tekrari, ters adlib) kelime sayilmaz; yerine konan ozgun
+        # bolge (motion_mute) sessiz olsa da kelimeleri yerinde gorunur -> kelimeler / soz paneli degismez
+        if c.get("motion") or (c.get("muted") and not c.get("motion_mute")) or not c.get("path"):
             continue
         pm = [m for m in marks if m["path"] == str(c["path"])]
         al, eng = aligned_for_path(str(c["path"]), lyrics, _clip_anchors(c, anchors), pm)
