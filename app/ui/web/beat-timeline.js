@@ -1230,6 +1230,7 @@
         <button data-act="throw" data-kind="throw_phone">Telefon at</button>
         <button data-act="throw" data-kind="throw_reverse">Ters reverb</button><hr>
         <button data-act="drop">Drop araçları <kbd>›</kbd></button>
+        ${opts.onMotion ? `<button data-act="motion">Efektler <kbd>›</kbd></button>` : ""}
         <button data-act="chop">Chop pedine (bölge)</button><hr><button data-act="cancel">Vazgeç</button>`;
       document.body.appendChild(menu);
       menu.style.left = Math.min(x, window.innerWidth - menu.offsetWidth - 8) + "px";
@@ -1238,6 +1239,13 @@
         const btn = e.target.closest("button");
         if (!btn) return;
         if (btn.dataset.act === "drop") { e.stopPropagation(); dropSubmenu(REGION); return; }     // B8a
+        if (btn.dataset.act === "motion") { e.stopPropagation(); motionSubmenu(REGION); return; }     // B8b
+        if (btn.dataset.act === "motiontool") {
+          const R0 = REGION;
+          hideMenu(); hideRegion();
+          if (R0) opts.onMotion?.(btn.dataset.tool, R0.trId, R0.t0, R0.t1, x, y);
+          return;
+        }
         if (btn.dataset.act === "droptool") {
           const R0 = REGION;
           hideMenu(); hideRegion();
@@ -1259,6 +1267,14 @@
       if (!menu || !R) return;
       menu.innerHTML = `<button data-act="cancel" disabled>Drop araçları <kbd>${R.t0.toFixed(2)}–${R.t1.toFixed(2)} sn</kbd></button><hr>`
         + DROP_TOOLS.map(([k, l]) => `<button data-act="droptool" data-tool="${k}">${l}</button>`).join("");
+      menu.style.top = Math.min(parseFloat(menu.style.top) || 0, window.innerHeight - menu.offsetHeight - 8) + "px";
+    }
+    /** B8b: 'Efektler ›' alt menusu (hareketli efektler + komik onayarlar; liste BeatFun.REGION_ITEMS). */
+    function motionSubmenu(R) {
+      if (!menu || !R) return;
+      const items = opts.motionItems?.() || [];
+      menu.innerHTML = `<button data-act="cancel" disabled>Efektler <kbd>${R.t0.toFixed(2)}–${R.t1.toFixed(2)} sn</kbd></button><hr>`
+        + items.map(([k, l]) => k === "-" ? "<hr>" : `<button data-act="motiontool" data-tool="${k}">${l}</button>`).join("");
       menu.style.top = Math.min(parseFloat(menu.style.top) || 0, window.innerHeight - menu.offsetHeight - 8) + "px";
     }
     /** Dongu bandi klibin icindeyse 'Bu bolgeye efekt (dongu)' icin aralik. */

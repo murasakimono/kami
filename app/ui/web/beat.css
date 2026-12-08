@@ -1623,3 +1623,16 @@ body.kb-sim-on .kb-transport { box-shadow: 0 0 0 1px rgba(245, 158, 11, .55); bo
 .kb-edit-cell.hit { transform: scale(.94); background: color-mix(in srgb, var(--well) 50%, #14F195 50%); }
 .kb-edit-cell.off { opacity: .35; cursor: default; }
 .kb-edit-slice { display: flex; flex-direction: column; gap: 4px; }
+
+/* B8b: eglence studyosu */
+.kb-fun-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 6px 0; }
+.kb-fun-tags { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+.kb-fun-tags .kb-chip { cursor: pointer; border: 0; }
+.kb-fun-sec { margin-top: 6px; }
+.kb-fun-sec summary { cursor: pointer; color: var(--mut); font-size: 12px; }
+.kb-meme-it { cursor: grab; grid-template-columns: 28px 1fr auto 28px 28px; }
+.kb-fun-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 8px 0; }
+.kb-fun-card { display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 8px; border-radius: 4px; background: var(--well); border: 1px solid var(--line); color: inherit; cursor: pointer; }
+.kb-fun-card.on { border-color: #9D6BFF; box-shadow: 0 0 0 1px #9D6BFF inset; }
+.kb-fun-card span { font-size: 11px; }
+.kb-fun-steps { margin: 6px 0 6px 18px; padding: 0; font-size: 12px; }

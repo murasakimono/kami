@@ -32,6 +32,7 @@
   let B6B = null;             // B6b: BeatB6b (formant, beat ton/tempo, yapimci etiketi, sarkiyi bitir)
   let COACH = null;           // B7: BeatCoach (kayit sonrasi koc karti + tam rapor)
   let EDIT = null;            // B8a: BeatEdit (mashup katmani, sample cevirme, chop pedi, drop araclari)
+  let FUN = null;             // B8b: BeatFun (hareketli efektler, meme paleti, komik paket, tarz donusturucu)
   let MASTER_INFO = null;     // B5a: platformlar, bus onayarlari, bicimler
   let CLEAN = null;           // 2b: BeatClean (Temizle paneli)
   // ---- Asama 1d/1e ----
@@ -917,11 +918,14 @@
       onFormant: (tid, cid, x, y) => B6B?.openFormant(tid, cid, x, y),     // B6b
       onDrop: (tool, tid, a, b, x, y) => EDIT?.openDrop(tool, tid, a, b, x, y),   // B8a
       onChop: (tid, cid, a, b) => EDIT?.chopFromRegion(tid, cid, a, b),
+      onMotion: (kind, tid, a, b, x, y) => FUN?.onMotion(kind, tid, a, b, x, y),      // B8b
+      motionItems: () => window.BeatFun?.REGION_ITEMS || [],
     });
     if (window.BeatComp) {
       COMP = BeatComp.create({
         api, getProj: () => PROJ, TL: () => TL, selTid: () => SEL_TID, snap, commitFrom, onStatus: setStatus, runJob,
         onRegionFx: (tid, cid, a, b) => regionFx(tid, cid, a, b),
+        onMotion: (kind, tid, a, b, x, y) => FUN?.onMotion(kind, tid, a, b, x, y),    // B8b
       });
     }
     if (window.BeatTune) {
@@ -936,6 +940,13 @@
       $("#editMashBtn").onclick = () => EDIT.openMashupAdd();
       $("#editFlipBtn").onclick = () => EDIT.openFlip();
       $("#editPadBtn").onclick = () => EDIT.openPad();
+    }
+    if (window.BeatFun) {       // B8b
+      FUN = BeatFun.create({ api, getProj: () => PROJ, TL: () => TL, selTid: () => SEL_TID, runJob,
+                             serverMutate: (l, fn) => serverMutate(l, fn), setStatus, esc });
+      $("#funMemeBtn").onclick = () => FUN.openPalette();
+      $("#funComedyBtn").onclick = () => FUN.openComedy();
+      $("#funConvertBtn").onclick = () => FUN.openConvert();
     }
     if (window.BeatCoach) {     // B7
       COACH = BeatCoach.create({ api, getProj: () => PROJ, TL: () => TL, runJob, setStatus, esc,
@@ -3006,9 +3017,10 @@
 
   // ---- 1e: raftan / fikirlerden zaman cizelgesine surukle-birak ----
   $("#tlScroll").addEventListener("dragover", (e) => {
-    if (LIB?.dragKind(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }
+    if (LIB?.dragKind(e) || FUN?.dragKind(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }
   });
   $("#tlScroll").addEventListener("drop", (e) => {
+    if (FUN?.dragKind(e) && TL?.dropAt) { e.preventDefault(); FUN.dropOnTimeline(e, TL.dropAt(e)); return; }   // B8b: meme paleti
     if (!LIB?.dragKind(e) || !TL?.dropAt) return;
     e.preventDefault();
     LIB.dropOnTimeline(e, TL.dropAt(e));

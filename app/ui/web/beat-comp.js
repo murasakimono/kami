@@ -405,6 +405,10 @@
         ${sid ? `<div class="kb-ctx-sub" id="wmTakes"><span class="kb-mut">Başka take'ten al: puanlar yükleniyor…</span></div>` : ""}
         <button data-m="dbl">Double'a kopyala</button><button data-m="adl">Adlib'e kopyala</button>
         <button data-m="rfx" ${comped ? `disabled title="Comp'lu destede bölge efekti için önce Düzleştir"` : ""}>Bölgeye efekt…</button>
+        ${opts.onMotion ? `<hr><div class="kb-ctx-t">Efektler</div>
+        <button data-m="mo" data-k="word_repeat">Kelime tekrarı…</button><button data-m="mo" data-k="stutter:1/16">Stutter <kbd>1/16</kbd></button>
+        <button data-m="mo" data-k="reverse_adlib:before">Ters adlib <kbd>kabarma</kbd></button><button data-m="mo" data-k="adlib_tag">“Yeah” etiketi (bu kelime)…</button>
+        <button data-m="mo" data-k="comedy:chipmunk">Cırtlak</button><button data-m="mo" data-k="comedy:robot">Robot</button>` : ""}
         ${sr.words.length === 1 && w0.li != null ? `<hr><button data-m="ms">Başı = çalma çizgisi <kbd>elle</kbd></button>` : ""}`;
       document.body.appendChild(menu);
       menu.style.left = Math.min(x, innerWidth - menu.offsetWidth - 8) + "px";
@@ -419,6 +423,7 @@
         else if (m === "del") op("delete", { t0: sr.t0, t1: sr.t1 }, `${what} silindi (boşluk bırakıldı)`);
         else if (m === "dbl" || m === "adl") op("copy_to", { t0: sr.t0, t1: sr.t1, kind: m === "dbl" ? "double" : "adlib" }, `${what} → ${m === "dbl" ? "Double" : "Adlib"}`);
         else if (m === "rfx" && holder) opts.onRegionFx(tr.id, holder.id, sr.t0, sr.t1);
+        else if (m === "mo") opts.onMotion?.(b.dataset.k, tr.id, sr.t0, sr.t1, x, y);       // B8b
         else if (m === "ms") op("mark", { li: w0.li, t0: TL()?.getPlayhead() ?? 0, override: true }, `“${w0.w}” elle zamanlandı`);
         else if (m === "take") op("comp_set", { stack_id: sid, t0: sr.t0, t1: sr.t1, clip_id: b.dataset.cid }, `${what} → ${b.dataset.k}. take`);
       });
