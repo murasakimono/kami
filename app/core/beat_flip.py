@@ -36,7 +36,7 @@ from typing import Any, Callable
 
 log = logging.getLogger(__name__)
 
-AN_VER = 2                      # B8b: 3'lu tempo sinifi + harmonik bastirilmis ton (eski onbellek gecersiz)
+AN_VER = 3                      # B8b: 3'lu tempo sinifi + harmonik bastirilmis ton (eski onbellek gecersiz)
 SR = 48000
 LOOP_BARS = (1, 2, 4)
 LOOP_TOP = 12
@@ -240,8 +240,11 @@ def layer_plan(meta: dict[str, Any], proj_bpm: float, proj_key: str) -> dict[str
     """meta -> {ratio, semi, mult, ratio_auto, semi_auto} (ince ayar dahil)."""
     from app.core import beat_beatproc as BP
     key_unc = key_uncertain(meta)
+    tempo_unc = bool(meta.get("bpm_uncertain")) and not meta.get("bpm_pick")
     if meta.get("match", True):
-        ra, mult = match_ratio(meta.get("bpm"), proj_bpm)
+        # 08.12: tempo belirsizse (3'lu akraba sinif, orn. 165 / 110) kullanici secmeden tempo eslemesi yapilmaz
+        src_bpm = _num(meta.get("bpm_pick"), 0.0) or _num(meta.get("bpm"), 0.0)
+        ra, mult = (1.0, 1.0) if tempo_unc else match_ratio(src_bpm, proj_bpm)
         # B8b: ton guveni dusukse (< KEY_UNCERTAIN) ton eslemesi otomatik yapilmaz; kullanici semi_fine ile secer
         sa = 0 if key_unc else match_semi(str(meta.get("key") or ""), proj_key)
     else:
@@ -249,7 +252,8 @@ def layer_plan(meta: dict[str, Any], proj_bpm: float, proj_key: str) -> dict[str
     ratio = ra * (1.0 + _num(meta.get("tempo_fine"), 0.0) / 100.0)
     semi = sa + _num(meta.get("semi_fine"), 0.0)
     return {"ratio": _r(max(BP.RATIO_MIN, min(BP.RATIO_MAX, ratio))), "semi": round(max(-BP.SEMI_MAX, min(BP.SEMI_MAX, semi)), 2),
-            "mult": mult, "ratio_auto": ra, "semi_auto": sa, "key_uncertain": key_unc}
+            "mult": mult, "ratio_auto": ra, "semi_auto": sa, "key_uncertain": key_unc, "tempo_uncertain": tempo_unc,
+            "bpm_alt": meta.get("bpm_alt") or 0.0}
 
 
 def key_uncertain(meta: dict[str, Any]) -> bool:
@@ -328,6 +332,7 @@ def mashup_add(proj: dict[str, Any], path: str, part: str = "full", match: bool 
     meta: dict[str, Any] = {"orig": orig, "sha": an["sha"], "part": part, "src": src, "bpm": an["bpm"],
                             "bpm_conf": an["bpm_conf"], "key": an["key"], "key_conf": an["key_conf"],
                             "key_uncertain": bool(an.get("key_uncertain", _num(an.get("key_conf"), 1.0) < 0.4)),
+                            "bpm_uncertain": bool(an.get("bpm_uncertain")), "bpm_alt": an.get("bpm_alt") or 0.0,
                             "downbeat": an["downbeat"], "match": bool(match), "semi_fine": _num(semi_fine, 0.0),
                             "tempo_fine": max(-25.0, min(25.0, _num(tempo_fine, 0.0))), "nudge_beats": _num(nudge_beats, 0.0),
                             "align": bool(align), "anchor": _r(anchor), "repeats": max(1, int(_num(repeats, 1)))}
@@ -362,13 +367,13 @@ def mashup_add(proj: dict[str, Any], path: str, part: str = "full", match: bool 
     tr.setdefault("clips", []).extend(clips)
     prog(1.0, "Hazır")
     return {"track": tr["id"], "clips": [c["id"] for c in clips], "plan": plan, "meta": meta,
-            "analysis": {k: an.get(k) for k in ("bpm", "bpm_conf", "key", "key_conf", "key_uncertain", "key_candidates",
+            "analysis": {k: an.get(k) for k in ("bpm", "bpm_conf", "bpm_uncertain", "bpm_alt", "key", "key_conf", "key_uncertain", "key_candidates",
                                                 "downbeat", "first_beat", "db_conf")}}
 
 
 def mashup_update(proj: dict[str, Any], track: str, match: bool | None = None, semi_fine: float | None = None,
                   tempo_fine: float | None = None, part: str | None = None, nudge_beats: float | None = None,
-                  align: bool | None = None, progress=None, cancel=None) -> dict[str, Any]:
+                  align: bool | None = None, progress=None, cancel=None, bpm_pick: float | None = None) -> dict[str, Any]:
     """Katman ayarini degistirir; klipler KAYNAKTAN yeniden uretilir (anchor sabit). Kanal fx/ses korunur."""
     tr = next((t for t in proj.get("tracks") or [] if t.get("id") == track), None)
     if tr is None or not isinstance(tr.get("mashup"), dict):
@@ -384,6 +389,8 @@ def mashup_update(proj: dict[str, Any], track: str, match: bool | None = None, s
         meta["nudge_beats"] = _num(nudge_beats, 0.0)
     if align is not None:
         meta["align"] = bool(align)
+    if bpm_pick is not None:                          # tempo belirsizken kullanicinin sectigi kaynak BPM (0 = secimi kaldir)
+        meta["bpm_pick"] = max(0.0, min(300.0, _num(bpm_pick, 0.0)))
     if part is not None and part in ("full", "vocals", "inst") and part != meta.get("part"):
         meta["part"] = part
         meta["src"] = meta["orig"] if part == "full" else _separate(meta["orig"], part, progress, cancel)

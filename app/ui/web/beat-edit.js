@@ -117,7 +117,8 @@
         b.hidden = true;
         const i = r.info, pl = i.plan, m = i.meta;
         const half = pl.mult === 0.5 ? " (yarı tempo)" : pl.mult === 2 ? " (çift tempo)" : "";
-        const kun = pl.key_uncertain ? " — ton belirsiz: ton eşlemesi yapılmadı, katman ayarından yarım tonu seç" : "";
+        const kun = (pl.key_uncertain ? " — ton belirsiz: ton eşlemesi yapılmadı, katman ayarından yarım tonu seç" : "")
+          + (pl.tempo_uncertain ? ` — tempo belirsiz (${m.bpm} / ${m.bpm_alt} BPM): tempo eşlenmedi, katman ayarından doğrusunu seç` : "");
         host.setStatus(`✓ Katman: ${m.bpm} BPM (güven ${(+m.bpm_conf).toFixed(2)}), ${m.key || "?"} (güven ${(+m.key_conf).toFixed(2)}) → oran ${(+pl.ratio).toFixed(3)}${half}, ton ${pl.semi > 0 ? "+" : ""}${pl.semi}${kun}`);
       };
       place(b);
@@ -132,6 +133,8 @@
       body.innerHTML = `
         <div class="kb-b6b-now"><span class="kb-mut">Kaynak</span><b>${esc(String(m.bpm))} BPM · ${esc(m.key || "?")}</b><span class="kb-mut">güven ${(+m.bpm_conf).toFixed(2)} / ${(+m.key_conf).toFixed(2)}</span></div>
         ${m.key_uncertain ? `<div class="kb-b6b-warn">Ton belirsiz (güven &lt; 0.40): otomatik ton eşlemesi yapılmadı — yarım tonu kulağınla seç.</div>` : ""}
+        ${m.bpm_uncertain ? `<div class="kb-b6b-warn">Tempo belirsiz: ${esc(String(m.bpm))} mı ${esc(String(m.bpm_alt))} mı ayırt edilemedi (3'lü ritim). Doğrusunu seç (yapımcı sayfasında yazıyorsa onu):</div>
+        <label class="kb-ref-row"><span>Gerçek BPM</span><select class="kb-sel" data-l="bpmpick"><option value="0" ${!m.bpm_pick ? "selected" : ""}>Seçilmedi (tempo eşlenmez)</option>${[m.bpm, m.bpm_alt].filter(Boolean).map((v) => `<option value="${v}" ${+m.bpm_pick === +v ? "selected" : ""}>${v} BPM</option>`).join("")}</select></label>` : ""}
         <label class="kb-chk"><input type="checkbox" data-l="match" ${m.match !== false ? "checked" : ""}><span>Projeye eşle (oto: ${m.semi_auto > 0 ? "+" : ""}${m.semi_auto ?? 0} yt, ${m.mult === 0.5 ? "yarı tempo" : m.mult === 2 ? "çift tempo" : "aynı tempo"})</span></label>
         <label class="kb-ref-row"><span>Yarım ton</span><input type="range" min="-6" max="6" step="1" value="${+m.semi_fine || 0}" data-l="semi"><b data-l="semiL">${(+m.semi_fine || 0) > 0 ? "+" : ""}${+m.semi_fine || 0}</b></label>
         <label class="kb-ref-row"><span>Tempo</span><input type="range" min="-10" max="10" step="0.1" value="${+m.tempo_fine || 0}" data-l="tempo"><b data-l="tempoL">${(+m.tempo_fine || 0).toFixed(1)}%</b></label>
@@ -148,6 +151,7 @@
         progRow(b, true, 2, "Başlıyor…");
         const opts = { match: q("match").checked, semi_fine: +q("semi").value, tempo_fine: +q("tempo").value,
           nudge_beats: +q("nudge").value, part: q("part").value };
+        if (q("bpmpick")) opts.bpm_pick = +q("bpmpick").value;
         const r = await host.serverMutate("Katman eşleşmesi güncellendi", () => host.runJob("beat_mashup_update", [P().id, tid, opts], () => pollProg(b)));
         q("go").disabled = false;
         progRow(b, false);

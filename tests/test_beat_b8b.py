@@ -618,3 +618,26 @@ def test_b8b_mcp_api_ui_wiring(W):
     for f in ("beat-fun.js", "beat-timeline.js", "beat-comp.js", "beat-edit.js", "beat.js"):
         out = subprocess.run(["node", "--check", str(ROOT / "app/ui/web" / f)], capture_output=True, text=True)
         assert out.returncode == 0, out.stderr
+
+
+def test_tempo_uncertain_layer_plan_waits_for_pick():
+    """3'lu akraba tempo belirsizse (gercek veri: 165 / 110) tempo eslemesi kullanici secene kadar yapilmaz."""
+    from app.core import beat_flip as F
+    meta = {"bpm": 110.0, "bpm_uncertain": True, "bpm_alt": 165.0, "key": "Cm", "key_conf": 1.0, "match": True}
+    p = F.layer_plan(meta, 82.8, "Cm")
+    assert p["tempo_uncertain"] and p["ratio"] == 1.0 and p["mult"] == 1.0
+    meta["bpm_pick"] = 165.0
+    p2 = F.layer_plan(meta, 82.8, "Cm")
+    assert not p2["tempo_uncertain"] and abs(p2["ratio"] - 165.0 / (2 * 82.8)) < 0.01
+    meta2 = dict(meta, bpm_uncertain=False, bpm_pick=0)
+    assert not F.layer_plan(meta2, 82.8, "Cm")["tempo_uncertain"]
+
+
+def test_tempo_from_env_reports_margin_fields():
+    import numpy as np
+    from app.core import kami_beat as KB
+    fps = 100.0
+    env = np.zeros(int(30 * fps)); env[::int(fps * 60 / 120)] = 1.0       # 120 BPM duz darbe
+    t = KB.tempo_from_env(env, fps, env.copy(), env.copy())
+    assert abs(t["bpm"] - 120.0) < 1.0 and "uncertain" in t and "tri_margin" in t
+    assert t["uncertain"] is False

@@ -217,6 +217,10 @@ def _ac_at(ac, lag):
 BODY_HZ = 3000.0
 TRIPLET_RATIOS = (1.0, 1.5, 2.0 / 3.0, 4.0 / 3.0, 0.75)
 TRIPLET_SWITCH = 1.10          # sinif degisimi icin gereken ustunluk (karar sinirinda eski davranis korunur)
+# 08.12 gercek veri: ayni beat'in 60 sn pencereleri 165 / 110 arasinda 3'e 3 bolundu (sinif puanlari %10 icinde).
+# Secilen sinif ikinci en iyi 3'lu akrabadan TEMPO_UNCERTAIN katindan az ustunse tempo "belirsiz" isaretlenir ve
+# alternatif dondurulur; mashup bu durumda tempo eslemesini otomatik yapmaz (kullanici secer).
+TEMPO_UNCERTAIN = 1.25
 
 
 def _bar_consistency(acs, L: float, weights=None) -> float:
@@ -242,6 +246,7 @@ def tempo_from_env(env, fps: float, low_env=None, body_env=None) -> dict[str, An
     i = int(np.argmax(score))
     b0 = float(bpms[i])
     tri = 1.0
+    tri_margin, alt_bpm = 99.0, 0.0
     if low_env is not None and len(low_env) >= fps * 4 and float(np.max(low_env)) > 0:
         acl = np.maximum(0.0, _autocorr(np.asarray(low_env, dtype=np.float64)))
         use_body = body_env is not None and len(body_env) >= fps * 4 and float(np.max(body_env)) > 0
@@ -268,6 +273,13 @@ def tempo_from_env(env, fps: float, low_env=None, body_env=None) -> dict[str, An
         cls = {r: _cls(r) for r in TRIPLET_RATIOS}
         base = cls[1.0][0]
         rbest = max(cls, key=lambda r: cls[r][0])
+        r_ch = rbest if (rbest != 1.0 and cls[rbest][0] > TRIPLET_SWITCH * max(base, 1e-12)) else 1.0
+        others = [(v, b) for r, (v, b) in cls.items() if r != r_ch and b > 0 and abs(b - cls[r_ch][1]) > 1.0
+                  and abs(b / max(cls[r_ch][1], 1e-9) - 2.0) > 0.02 and abs(b / max(cls[r_ch][1], 1e-9) - 0.5) > 0.01]
+        if others:
+            v2, b2 = max(others)
+            tri_margin = float(cls[r_ch][0] / max(v2, 1e-12))
+            alt_bpm = float(b2)
         if rbest != 1.0 and cls[rbest][0] > TRIPLET_SWITCH * max(base, 1e-12):
             tri = rbest
             cands = [b0 * rbest * o for o in (1.0, 0.5, 2.0) if BPM_MIN <= b0 * rbest * o <= BPM_MAX]
@@ -308,8 +320,17 @@ def tempo_from_env(env, fps: float, low_env=None, body_env=None) -> dict[str, An
         bpm = round(bpm * 2.0) / 2.0
     med = float(np.median(score))
     conf = float(np.clip((score[i] - med) / (score[i] + 1e-12), 0.0, 1.0))
+    if alt_bpm:                                      # alternatifi secilen tempoya yakin oktava tasi
+        while alt_bpm > bpm * 1.42:
+            alt_bpm /= 2.0
+        while alt_bpm < bpm / 1.42:
+            alt_bpm *= 2.0
+        if abs(alt_bpm - round(alt_bpm * 2.0) / 2.0) <= 0.15:
+            alt_bpm = round(alt_bpm * 2.0) / 2.0
+    unc = bool(alt_bpm) and tri_margin < TEMPO_UNCERTAIN
     return {"bpm": round(bpm, 2), "conf": round(conf, 3), "half": round(bpm / 2, 2), "double": round(bpm * 2, 2),
-            "period": 60.0 * fps / bpm, "tri": round(tri, 4)}
+            "period": 60.0 * fps / bpm, "tri": round(tri, 4), "tri_margin": round(min(tri_margin, 99.0), 3),
+            "uncertain": unc, "alt": round(alt_bpm, 2) if unc else 0.0}
 
 
 def beat_phase(env, fps: float, period: float, low_env=None, accent_env=None) -> dict[str, float]:
@@ -461,7 +482,8 @@ def analyze_audio_np(x, sr: int = AN_SR) -> dict[str, Any]:
     return {"bpm": t["bpm"], "bpm_conf": t["conf"], "half": t["half"], "double": t["double"], **ph,
             "key": k["key"], "camelot": k["camelot"], "scale": k["scale"], "key_conf": k["conf"],
             "key_uncertain": bool(k.get("uncertain", True)), "key_candidates": k.get("candidates", []),
-            "tempo_tri": t.get("tri", 1.0), "duration": round(len(x) / float(sr), 3)}
+            "tempo_tri": t.get("tri", 1.0), "bpm_uncertain": bool(t.get("uncertain")), "bpm_alt": t.get("alt", 0.0),
+            "tempo_margin": t.get("tri_margin"), "duration": round(len(x) / float(sr), 3)}
 
 
 def analyze_audio(audio_path: str, max_s: float = 90.0, ffmpeg: str = "") -> dict[str, Any]:

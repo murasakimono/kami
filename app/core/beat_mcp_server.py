@@ -3314,7 +3314,8 @@ def b8_mashup_update(pid: str, track: str, opts: dict[str, Any] | None = None, p
     def fn(pr):
         tid = _track(pr, track)["id"]
         return _b8_call(lambda: BF.mashup_update(pr, tid, o.get("match"), o.get("semi_fine"), o.get("tempo_fine"),
-                                                 o.get("part"), o.get("nudge_beats"), o.get("align"), prog, cancel))
+                                                 o.get("part"), o.get("nudge_beats"), o.get("align"), prog, cancel,
+                                                 bpm_pick=o.get("bpm_pick")))
     _, r = mutate(pid, "Mashup katmanı ayarı", fn)
     return r
 
@@ -3382,7 +3383,8 @@ MASHUP_O = {"part": {"type": "string", "enum": ["full", "vocals", "inst"], "desc
             "semi_fine": {"type": "number", "description": "Yarım ton ince ayarı (eşleşmeye eklenir)"},
             "tempo_fine": {"type": "number", "description": "Tempo ince ayarı (%; -25..25)"},
             "nudge_beats": {"type": "number", "description": "Elle kaydırma (vuruş; ör. 0.5, -1)"},
-            "align": {"type": "boolean", "description": "İlk ölçü başını ızgaraya hizala (varsayılan açık)"}}
+            "align": {"type": "boolean", "description": "İlk ölçü başını ızgaraya hizala (varsayılan açık)"},
+            "bpm_pick": {"type": "number", "description": "Tempo belirsizken (bpm_uncertain) kaynağın gerçek BPM'i (ör. 165); 0 = seçimi kaldır"}}
 
 
 @tool("kb_mashup", "Mashup katmanı: action='add' path'teki şarkı/sample'ı yeni 'sample' kanalı olarak ekler; BPM/ton bulunur "
@@ -3393,23 +3395,26 @@ MASHUP_O = {"part": {"type": "string", "enum": ["full", "vocals", "inst"], "desc
           **MASHUP_O, "wait": WAIT, "pid": PID})
 def kb_mashup(action: str = "add", path: str = "", track: str = "", name: str = "", part: str = "", match: bool | None = None,
               at: float | None = None, semi_fine: float | None = None, tempo_fine: float | None = None,
-              nudge_beats: float | None = None, align: bool | None = None, wait: float = JOB_WAIT, pid: str = "") -> dict:
+              nudge_beats: float | None = None, align: bool | None = None, wait: float = JOB_WAIT, pid: str = "",
+              bpm_pick: float | None = None) -> dict:
     pr = load(pid)
     pid_ = pr["id"]
     if action == "list":
         ls = [{"track": t["id"], "name": t.get("name"), **{k: t["mashup"].get(k) for k in
-               ("orig", "part", "bpm", "bpm_conf", "key", "key_conf", "match", "mult", "semi_auto", "semi_fine",
+               ("orig", "part", "bpm", "bpm_conf", "bpm_uncertain", "bpm_alt", "bpm_pick", "key", "key_conf", "match", "mult", "semi_auto", "semi_fine",
                 "tempo_fine", "nudge_beats", "anchor")}} for t in pr.get("tracks") or [] if isinstance(t.get("mashup"), dict)]
         return {"ok": True, "layers": ls, "summary": f"{len(ls)} mashup katmanı." if ls else "Mashup katmanı yok."}
     holder: dict[str, Any] = {"pct": 0, "text": "Başlıyor…"}
     o = {k: v for k, v in {"part": part or None, "match": match, "at": at, "semi_fine": semi_fine, "tempo_fine": tempo_fine,
-                           "nudge_beats": nudge_beats, "align": align, "name": name}.items() if v is not None}
+                           "nudge_beats": nudge_beats, "align": align, "name": name, "bpm_pick": bpm_pick}.items() if v is not None}
 
     def brief(r):
         p, m = r["plan"], r["meta"]
         half = {0.5: " (yarı tempo)", 2.0: " (çift tempo)"}.get(p["mult"], "")
+        tu = (f" TEMPO BELIRSIZ ({m['bpm']:g} / {m.get('bpm_alt') or '?'} BPM): tempo eşlenmedi; doğrusunu "
+              f"bpm_pick ile seç." if p.get("tempo_uncertain") else "")
         return (f"{m['bpm']:g} BPM {m['key'] or '?'} → oran {p['ratio']:.3f}{half}, ton {p['semi']:+g}; "
-                f"ilk ölçü başı {m['anchor']:.2f} sn'ye hizalı. kb_undo geri alır.")
+                f"ilk ölçü başı {m['anchor']:.2f} sn'ye hizalı.{tu} kb_undo geri alır.")
     if action == "update":
         if not track:
             raise ToolError("track gerekli (kb_mashup action='list').")
