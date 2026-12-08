@@ -197,6 +197,32 @@ class PhoneServer:
     def running(self) -> bool:
         return self._srv is not None
 
+    def deck_rate_ok(self, ip: str) -> bool:
+        """O0: /deck/* ve /dl/* icin ayri sinir (3 sn yoklama + tuslar ~30/dk; 240/dk ustu kotuye kullanim)."""
+        now = time.monotonic()
+        with self._lock:
+            hits = [t for t in getattr(self, "_deck_hits", {}).get(ip, []) if now - t < 60]
+            if len(hits) >= 240:
+                return False
+            hits.append(now)
+            self._deck_hits = {**getattr(self, "_deck_hits", {}), ip: hits}
+            return True
+
+    def key_locked(self, ip: str) -> bool:
+        """O0: 10 hatali anahtar denemesinden sonra o adres 5 dk kilitlenir (kaba kuvvet)."""
+        now = time.monotonic()
+        with self._lock:
+            bad = [t for t in getattr(self, "_bad_keys", {}).get(ip, []) if now - t < 300]
+            self._bad_keys = {**getattr(self, "_bad_keys", {}), ip: bad}
+            return len(bad) >= 10
+
+    def key_failed(self, ip: str) -> None:
+        with self._lock:
+            d = getattr(self, "_bad_keys", {})
+            d.setdefault(ip, []).append(time.monotonic())
+            self._bad_keys = d
+        log.warning("Telefon: hatali anahtar ip=%s", ip)
+
     def _rate_ok(self) -> bool:
         now = time.monotonic()
         with self._lock:
@@ -419,7 +445,12 @@ class PhoneServer:
                     return self._send(403, {"ok": False, "error": "forbidden", "message": "✕ Sadece yerel ağ."})
                 path = self.path.split("?")[0]
                 if path.startswith(("/deck/", "/dl/")) and outer.on_deck:
+                    if outer.key_locked(client):
+                        return self._send(429, {"ok": False, "error": "locked", "message": "✕ Çok fazla hatalı deneme, 5 dk bekle."})
+                    if not outer.deck_rate_ok(client):
+                        return self._send(429, {"ok": False, "error": "rate", "message": "✕ Çok sık istek, biraz bekle."})
                     if not self._key_ok():
+                        outer.key_failed(client)
                         return self._send(401, {"ok": False, "error": "key"})
                     n = int(self.headers.get("Content-Length") or 0)
                     if n < 0 or n > MAX_BODY:

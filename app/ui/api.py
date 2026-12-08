@@ -2652,6 +2652,7 @@ class Api(StudioMixin, EnhanceMixin):
         if pw and len(pw) < 4:
             return {"ok": False, "error": "short"}
         self._manager.settings.set("room_password_hash", room.hash_pw(pw) if pw else "")
+        room.SERVER.clear_sessions()   # O0: eski sifreyle acilmis 7 gunluk oturumlar da duser
         return {"ok": True, "locked": bool(pw)}
 
     def room_key(self) -> str:
@@ -2857,8 +2858,11 @@ class Api(StudioMixin, EnhanceMixin):
         from app.core import room
         if not room.SERVER.room:
             return self.room_open(False)
-        if room.SERVER.public:
+        if room.SERVER.public and room.SERVER.tunnel_alive():
             room.SERVER._publish(room.SERVER.public)
+        elif room.SERVER.public:   # O0: tunel olmus ama adres duruyordu -> olu adresi yayinlamak yerine yeni tunel
+            room.SERVER.public, room.SERVER.published = "", False
+            threading.Thread(target=room.SERVER._open_tunnel, daemon=True).start()
         else:
             room.SERVER.start(self._room_name(), True, self._room_id())
         return self.room_status()
@@ -4278,6 +4282,8 @@ class Api(StudioMixin, EnhanceMixin):
             self._manager.resume(int(download_id))
             return True
         if action.startswith("deck:"):   # eski Pad sayfasi da yeni eylemleri cagirabilsin
+            if self._deck_danger_gate(action[5:], ""):
+                return False
             return bool(self.deck_run(action[5:]).get("ok"))
         if action.startswith("pad:"):
             act = action.split(":", 1)[1]
@@ -4327,6 +4333,32 @@ class Api(StudioMixin, EnhanceMixin):
         from app.core import deck
         return deck.run(str(action), str(arg or ""), self._deck_handlers())
 
+    _DECK_DANGER = ("sys:open", "sys:hotkey", "sys:text")
+
+    def _deck_danger_gate(self, action: str, arg: str) -> dict[str, Any] | None:
+        """O0: telefondan (LAN) gelen program acma / kisayol / metin yazma eylemi, ayni eylem+arguman PC'de bir kez
+        onaylanmadan calismaz. Onaylar ozet olarak ayarlarda tutulur. Bos donus = calistir; dict = reddet (telefona)."""
+        if action not in self._DECK_DANGER:
+            return None
+        import hashlib
+        h = hashlib.sha256(f"{action}\0{arg}".encode("utf-8")).hexdigest()
+        ok = [x for x in (self._manager.settings.get("deck_danger_ok") or []) if isinstance(x, str)]
+        if h in ok:
+            return None
+        what = {"sys:open": "şunu açmak", "sys:hotkey": "şu kısayola basmak", "sys:text": "şu metni yazmak"}[action]
+        win = self._window
+        allowed = False
+        try:
+            if win is not None and hasattr(win, "create_confirmation_dialog"):
+                allowed = bool(win.create_confirmation_dialog(
+                    "Kami Deck", f"Telefondaki Deck {what} istiyor:\n\n{arg[:300] or '(boş)'}\n\nİzin verilsin mi? (Bu tuş bir daha sorulmaz.)"))
+        except Exception:
+            log.exception("Deck onay penceresi")
+        if not allowed:
+            return {"ok": False, "error": "PC'de onay gerekli (Kami penceresinde izin ver)"}
+        self._manager.settings.set("deck_danger_ok", (ok + [h])[-200:])
+        return None
+
     def deck_bus_poll(self, target: str) -> list:
         from app.core import deck
         return deck.bus_poll(str(target))
@@ -4338,7 +4370,11 @@ class Api(StudioMixin, EnhanceMixin):
             return 200, {"ok": True, **self.deck_get(), "downloads": self.phone_status_items(40),
                          "limit": int(self._manager.settings.get("speed_limit_kib") or 0)}
         if path == "/deck/run":
-            return 200, self.deck_run(str(b.get("a", "")), str(b.get("arg", "")))
+            a, arg = str(b.get("a", "")), str(b.get("arg", ""))
+            gate = self._deck_danger_gate(a, arg)
+            if gate:
+                return 200, gate
+            return 200, self.deck_run(a, arg)
         if path == "/deck/save":
             return 200, {"ok": True, **self.deck_save(b)}
         if path == "/dl/action":

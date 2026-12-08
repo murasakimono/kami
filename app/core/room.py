@@ -20,6 +20,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler
 from typing import Any, Callable
@@ -188,8 +189,10 @@ class Room:
             self.events = evs
             self.seq = len(evs)
 
-    def touch(self, pid: str, name: str, kind: str = "user", cid: str = "") -> None:
+    def touch(self, pid: str, name: str, kind: str = "user", cid: str = "") -> bool:
+        """Kisiyi kaydeder/tazeler. Oda doluysa (MAX_USERS kullanici) yeni kullaniciyi almaz: False."""
         evicted: list[str] = []
+        kind = kind if kind in ("user", "stream") else "user"
         with self.cv:
             if cid:   # ayni sekme/pencere yenilenince eski hayalet kimligi aninda dusur
                 for old_id in [k for k, v in self.peers.items() if k != pid and v.get("cid") == cid and v.get("kind") == kind]:
@@ -198,6 +201,8 @@ class Room:
                         evicted.append(old_p["name"])
             p = self.peers.get(pid)
             new = p is None
+            if new and kind == "user" and sum(1 for v in self.peers.values() if v.get("kind") == "user") >= MAX_USERS:
+                return False
             if new:
                 p = self.peers[pid] = {"name": name[:40] or "Misafir", "kind": kind, "seen": time.time(), "muted": False,
                                        "deaf": False, "sharing": "", "bg": False, "q": [], "joined": time.time(), "cid": cid[:48]}
@@ -214,6 +219,7 @@ class Room:
                     self.on_join(p["name"])
                 except Exception:
                     log.exception("oda katilim bildirimi")
+        return True
 
     def leave(self, pid: str) -> None:
         with self.cv:
@@ -250,9 +256,14 @@ class Room:
             p = self.peers.get(to)
             if not p:
                 return False
+            try:
+                if len(json.dumps(data, ensure_ascii=False)) > SIG_MAX_BYTES:
+                    return False
+            except (TypeError, ValueError):
+                return False
             p["sq"] = p.get("sq", 0) + 1   # onayli teslim: istemci aldigi son sirayi (a=) bildirene kadar tutulur
             p["q"].append({"s": p["sq"], "from": frm, "data": data})
-            p["q"] = p["q"][-400:]
+            p["q"] = p["q"][-SIG_QUEUE:]
             self.cv.notify_all()
             return True
 
@@ -373,6 +384,16 @@ def _verify_pw(stored: str, given: str) -> bool:
     return hmac.compare_digest(raw_hash.encode(), stored.lower().encode())   # v2.5.3: ozetin kendisi parola yerine gecmez
 
 
+_PID_RE = re.compile(r"[A-Za-z0-9_-]{4,40}")   # O0: es kimligi bicimi (istemci rid(): base36); bozuk kimlik roster'i cokertiyordu
+MAX_USERS = 6          # O0: mesh 6 kisiyi gecince zaten bogulur; link sizarsa roster sisirmesini de onler
+SIG_MAX_BYTES = 64_000  # O0: tek sinyal mesaji ust siniri (SDP ~10 KB, toplu ICE birkac KB)
+SIG_QUEUE = 200         # O0: kisi basina bekleyen sinyal (eskiden 400 x 200 KB)
+
+
+def pid_ok(pid: str) -> bool:
+    return bool(_PID_RE.fullmatch(pid or ""))
+
+
 _ROOM_ORIGIN_RE = re.compile(
     r"^https?://(?:127\.0\.0\.1|localhost)(?::\d+)?$|^https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:workers\.dev|trycloudflare\.com)$",
     re.I,
@@ -478,6 +499,26 @@ class RoomServer:
     def port(self) -> int:
         return self.httpd.server_address[1] if self.httpd else 0
 
+    def origin_ok(self, origin: str) -> bool:
+        """O0: CORS yalniz Kami Player (file:// 'null'), localhost, KENDI sabit Worker adresi ve AKTIF tunel adresi.
+        (Eskiden her *.workers.dev / *.trycloudflare.com kokenine aciktik.)"""
+        if not origin:
+            return False
+        if origin == "null" or re.fullmatch(r"https?://(?:127\.0\.0\.1|localhost)(?::\d+)?", origin, re.I):
+            return True
+        mine = {self.public.rstrip("/").lower()} if self.public else set()
+        try:
+            base = (self.stable()[0] or "").rstrip("/")
+            if base:
+                mine.add(urllib.parse.urlsplit(base)._replace(path="", query="", fragment="").geturl().rstrip("/").lower())
+        except Exception:
+            pass
+        return origin.rstrip("/").lower() in mine
+
+    def clear_sessions(self) -> None:
+        """O0: oda sifresi degisince eski 7 gunluk oturumlar gecersiz olur."""
+        self._sessions.clear()
+
     def public_base(self) -> str:
         """Disaridan erisilen kok adres: sabit Worker (yayinlandiysa) ya da gecici trycloudflare; yoksa bos."""
         base = self.stable()[0].rstrip("/")
@@ -553,14 +594,28 @@ class RoomServer:
     def _keep_published(self, proc, target: str) -> None:
         """Sabit adres ilk denemede guncellenemezse (ag kesintisi vb.) arayuz gecici trycloudflare linkini gosterir;
         tunel acik oldugu surece 45 sn'de bir yeniden dener, basardiktan sonra da 10 dk'da bir tazeler."""
-        last = time.time()
+        last, tick = time.time(), 0
         while proc.poll() is None and self.public == target:
-            time.sleep(45)
+            time.sleep(5)   # O0: 5 sn'de bir bak -> tunel olunce hemen fark et
+            tick += 5
             if proc.poll() is not None or self.public != target:
-                return
-            if not self.published or time.time() - last > 600:
+                break
+            if tick >= 45 and (not self.published or time.time() - last > 600):
+                tick = 0
                 self._publish(target)
                 last = time.time()
+        # O0 bekci: cloudflared kendiliginden oldu (oda hala acik, adres degismedi) -> yeni tunel ac, sabit adresi tazele
+        if proc.poll() is not None and self.public == target and self.room:
+            log.warning("Kami Oda tuneli kapandi (kod %s); yeniden aciliyor", proc.returncode)
+            self.public, self.published = "", False
+            self.tunnel_state, self.tunnel_error = "starting", "tünel koptu, yeniden açılıyor"
+            time.sleep(3)
+            if self.room and not self.public:
+                self._open_tunnel()
+
+    def tunnel_alive(self) -> bool:
+        t = getattr(self, "tunnel", None)
+        return bool(self.public) and t is not None and t.poll() is None
 
     # ---- cloudflared
     def _ensure_cf(self) -> str:
@@ -623,7 +678,7 @@ def _handler(srv: RoomServer):
         def end_headers(self):   # Yalnizca guvenli kokenlere (Kami Player file:// 'null', localhost, Worker/CF tunel) izin ver
             hdrs = getattr(self, "headers", None)
             origin = (hdrs.get("Origin") or "").strip() if hdrs is not None else ""
-            if origin and (origin == "null" or _ROOM_ORIGIN_RE.match(origin)):
+            if origin and srv.origin_ok(origin):
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Kami-Key")
@@ -641,10 +696,18 @@ def _handler(srv: RoomServer):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", cache)
+            if ctype.startswith("text/html"):   # O0: oda sayfasi baska siteye iframe ile gomulup mikrofon izni tiklatilmasin
+                self.send_header("Content-Security-Policy", "frame-ancestors 'self'")
+                self.send_header("X-Frame-Options", "SAMEORIGIN")
             for hk, hv in (extra_headers or {}).items():
                 self.send_header(hk, hv)
             self.end_headers()
             self.wfile.write(data)
+
+        def _via_https(self) -> bool:
+            """Istek Cloudflare (Worker / tunel) uzerinden HTTPS ile mi geldi? (yerel 127.0.0.1 HTTP'de Secure cerez konmaz)"""
+            h = self.headers
+            return (h.get("X-Forwarded-Proto") or "").lower() == "https" or bool(h.get("Cf-Connecting-Ip"))
 
         def _json(self, obj: Any, code: int = 200, extra_headers: dict[str, str] | None = None) -> None:
             self._send(json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8",
@@ -728,13 +791,17 @@ def _handler(srv: RoomServer):
                     self._json({"iceServers": srv.ice()})
                 elif rest[0] == "poll":
                     pid = (q.get("id") or [""])[0][:40]
-                    if not pid:
+                    if not pid_ok(pid):
                         return self._err(400)
                     ok_ps, peer_key = r.bind_peer(pid, (q.get("ps") or [""])[0][:64])
                     if not ok_ps:
                         return self._json({"ok": False, "error": "peer_key"}, 403)
                     cid = (q.get("cid") or [""])[0][:48]
-                    r.touch(pid, (q.get("name") or ["Misafir"])[0], (q.get("kind") or ["user"])[0][:10], cid)
+                    kind = (q.get("kind") or ["user"])[0][:10]
+                    if kind == "stream" and not hmac.compare_digest((self.headers.get("X-Kami-Key") or "").encode(), srv.host_token.encode()):
+                        kind = "user"   # O0: "yayin" kimligi (sistem satiri olmadan sessiz katilim) yalniz ev sahibinin Kami'sine
+                    if not r.touch(pid, (q.get("name") or ["Misafir"])[0], kind, cid):
+                        return self._json({"ok": False, "error": "full", "max": MAX_USERS}, 429)
                     try:
                         ack = int((q.get("a") or ["-1"])[0])
                     except ValueError:
@@ -941,10 +1008,10 @@ def _handler(srv: RoomServer):
                 if not srv.key_ok(pw, self._ip()):
                     return self._json({"ok": False, "error": "password"}, 401)
                 tok = srv.issue_session()
-                cookie = f"kami_room_{r.id}={tok}; Path=/{r.id}; HttpOnly; SameSite=Lax"
+                cookie = f"kami_room_{r.id}={tok}; Path=/{r.id}; HttpOnly; SameSite=Lax" + ("; Secure" if self._via_https() else "")
                 return self._json({"ok": True}, extra_headers={"Set-Cookie": cookie})
             pid = str(body.get("id", ""))[:40]
-            if not pid:
+            if not pid_ok(pid):
                 return self._err(400)
             if not self._key_ok():
                 return self._json({"ok": False, "error": "password"}, 401)

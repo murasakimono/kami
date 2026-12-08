@@ -100,6 +100,7 @@ def test_room_cors_narrowing_and_poll_invalid_n():
     from app.core import room
 
     srv = room.RoomServer()
+    srv.stable = lambda: ("https://kami-oda.kami-metehan.workers.dev", "k")   # O0: yalniz KENDI Worker adresi izinli
     info = srv.start("TestHost", tunnel=False, room_id="corsroom1")
     try:
         parsed = urlparse(info["local"])
@@ -116,23 +117,25 @@ def test_room_cors_narrowing_and_poll_invalid_n():
             assert r.getheader("Access-Control-Allow-Origin") == origin
             c.close()
 
-        # Yabanci origin engelli (ACAO donmez)
-        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        c.request("GET", f"{base_path}/info", headers={"Origin": "https://evil.example"})
-        r = c.getresponse()
-        r.read()
-        assert r.status == 200
-        assert r.getheader("Access-Control-Allow-Origin") is None
-        c.close()
+        # Yabanci origin engelli (ACAO donmez); O0: baskasinin workers.dev adresi de yabanci
+        for bad in ("https://evil.example", "https://evil.workers.dev"):
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            c.request("GET", f"{base_path}/info", headers={"Origin": bad})
+            r = c.getresponse()
+            r.read()
+            assert r.status == 200
+            assert r.getheader("Access-Control-Allow-Origin") is None
+            c.close()
 
         # poll?n=abc ValueError atmamali (200 donmeli)
         c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        c.request("GET", f"{base_path}/poll?id=u1&n=abc&a=xyz")
+        c.request("GET", f"{base_path}/poll?id=u1aa&n=abc&a=xyz")
         r = c.getresponse()
         body = json.loads(r.read().decode("utf-8"))
         assert r.status == 200 and "events" in body
         c.close()
     finally:
+        srv.stable = lambda: ("", "")   # stop() gercek Worker'a "kapandi" bildirmesin
         srv.stop()
 
 

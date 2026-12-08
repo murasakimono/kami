@@ -12,6 +12,7 @@ import logging
 import os
 import secrets
 import threading
+import time
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,6 +34,7 @@ class BridgeServer:
     def __init__(self, manager: DownloadManager, info_path: Path,
                  on_show: Callable[[], None] | None = None, on_quit: Callable[[], None] | None = None) -> None:
         self.manager = manager
+        self._recent_req: dict[str, tuple[float, dict[str, Any]]] = {}   # O0: request_id -> (zaman, yanit)
         self.info_path = info_path
         self.on_show = on_show or (lambda: None)
         self.on_quit = on_quit or (lambda: None)
@@ -128,6 +130,49 @@ class BridgeServer:
         return out
 
     # ---------- islemler ----------
+    def _add(self, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """/v1/add govdesi (request_id tekillestirmesi handle icinde)."""
+        url = str(body.get("url") or "").strip()
+        if not url.lower().startswith(("http://", "https://", "ftp://")):
+            return 400, {"ok": False, "error": "bad_url"}
+        headers = body.get("headers") or {}
+        if not isinstance(headers, dict):
+            headers = {}
+        extra: dict[str, Any] = {}
+        if body.get("checksum"):
+            extra["checksum"] = str(body.get("checksum") or "")[:80]
+        if body.get("page_title"):
+            extra["page_title"] = str(body.get("page_title") or "")[:200]
+        req = DownloadRequest(
+            url=url,
+            filename=str(body.get("filename") or ""),
+            referer=str(body.get("referer") or ""),
+            headers={str(k): str(v) for k, v in headers.items()},
+            size=_int(body.get("size")),
+            mime=str(body.get("mime") or ""),
+            source=str(body.get("source") or "browser"),
+            page_url=str(body.get("page_url") or ""),
+            extra=extra,
+        )
+        if req.source not in ("browser", "context_menu", "ui"):
+            req.source = "browser"
+        if req.source != "browser" and self.manager.cloud.provider_for(url):
+            # bulut paylasim linki (sag tik): Kami'de klasor/secim penceresi acilsin
+            self._media_choose(url, req.page_url, {})
+            return 200, {"ok": True, "accepted": True, "ids": [], "media": True}
+        try:
+            added = self.manager.add(req)
+        except PageLinkRejected:
+            if req.source == "browser":
+                return 200, {"ok": True, "accepted": False, "reason": "page_link"}
+            # sag tik ile sayfa linki (orn. YouTube): Kami'de medya penceresi acilsin
+            self._media_choose(url, req.page_url, req.headers)
+            return 200, {"ok": True, "accepted": True, "ids": [], "media": True}
+        except CaptureRejected as exc:
+            return 200, {"ok": True, "accepted": False, "reason": str(exc)}
+        return 200, {"ok": True, "accepted": True, "ids": [d.id for d in added],
+                     "confirm": any(d.status == "confirm" for d in added)}
+
     def handle(self, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         if path == "/v1/ping":
             sites = self.manager.registry.url_patterns()   # eklentilerin URL desenleri -> tarayici eklentisi
@@ -207,47 +252,30 @@ class BridgeServer:
                     res["accepted"] = False
                     res["add_error"] = str(exc)[:120]
             return 200, res
+        if path == "/v1/cancel_req":   # O0: eklenti zaman asimina dustu, indirmeyi tarayici aldi -> Kami'dekini geri al
+            rid = str(body.get("request_id") or "")[:64]
+            hit = self._recent_req.get(rid)
+            if hit and time.time() - hit[0] < 120:
+                for did in hit[1].get("ids") or []:
+                    try:
+                        self.manager.remove(int(did), True)
+                    except Exception:
+                        log.exception("cancel_req %s", did)
+                self._recent_req.pop(rid, None)
+                return 200, {"ok": True, "cancelled": len(hit[1].get("ids") or [])}
+            return 200, {"ok": True, "cancelled": 0}
         if path == "/v1/add":
-            url = str(body.get("url") or "").strip()
-            if not url.lower().startswith(("http://", "https://", "ftp://")):
-                return 400, {"ok": False, "error": "bad_url"}
-            headers = body.get("headers") or {}
-            if not isinstance(headers, dict):
-                headers = {}
-            extra: dict[str, Any] = {}
-            if body.get("checksum"):
-                extra["checksum"] = str(body.get("checksum") or "")[:80]
-            if body.get("page_title"):
-                extra["page_title"] = str(body.get("page_title") or "")[:200]
-            req = DownloadRequest(
-                url=url,
-                filename=str(body.get("filename") or ""),
-                referer=str(body.get("referer") or ""),
-                headers={str(k): str(v) for k, v in headers.items()},
-                size=_int(body.get("size")),
-                mime=str(body.get("mime") or ""),
-                source=str(body.get("source") or "browser"),
-                page_url=str(body.get("page_url") or ""),
-                extra=extra,
-            )
-            if req.source not in ("browser", "context_menu", "ui"):
-                req.source = "browser"
-            if req.source != "browser" and self.manager.cloud.provider_for(url):
-                # bulut paylasim linki (sag tik): Kami'de klasor/secim penceresi acilsin
-                self._media_choose(url, req.page_url, {})
-                return 200, {"ok": True, "accepted": True, "ids": [], "media": True}
-            try:
-                added = self.manager.add(req)
-            except PageLinkRejected:
-                if req.source == "browser":
-                    return 200, {"ok": True, "accepted": False, "reason": "page_link"}
-                # sag tik ile sayfa linki (orn. YouTube): Kami'de medya penceresi acilsin
-                self._media_choose(url, req.page_url, req.headers)
-                return 200, {"ok": True, "accepted": True, "ids": [], "media": True}
-            except CaptureRejected as exc:
-                return 200, {"ok": True, "accepted": False, "reason": str(exc)}
-            return 200, {"ok": True, "accepted": True, "ids": [d.id for d in added],
-                         "confirm": any(d.status == "confirm" for d in added)}
+            rid = str(body.get("request_id") or "")[:64]
+            if rid:   # O0: ayni istek (eklentinin yeniden denemesi) ikinci kez eklenmez -> ilk yanit doner
+                hit = self._recent_req.get(rid)
+                if hit and time.time() - hit[0] < 600:
+                    return 200, hit[1]
+            code, resp = self._add(body)
+            if rid and code == 200:
+                now = time.time()
+                self._recent_req = {k: v for k, v in self._recent_req.items() if now - v[0] < 600}
+                self._recent_req[rid] = (now, resp)
+            return code, resp
         if path == "/v1/cookies":  # eklenti: YouTube/Google oturum cerezleri (DPAPI ile saklanir)
             from app.engines import ytdlp_engine as yt
             cookies = body.get("cookies")

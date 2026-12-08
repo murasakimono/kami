@@ -163,7 +163,8 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   .vt-bar input.vol { display: none; }   /* telefonda ses tusla ayarlanir */
   .vt-pl { opacity: 1; gap: 5px; padding: 14px 6px 6px; } .vt-pl .d { display: none; } .vt-pl select { max-width: 90px; }
   .vt-pl button { min-width: 32px; height: 28px; }
-  .rm-stage.hasvid .rm-circle { display: none; }   /* yayin izlerken katilimci seridi kalabalik etmesin */
+  .rm-stage.hasvid .tk b { display: none; }   /* dar ekranda yalniz yuzler; cipe tikla = ses paneli (O0) */
+  .rm-stage.hasvid .tk { padding: 3px; }
 }
 
 /* ekran ustune cizim */
@@ -295,3 +296,12 @@ body.rm-mini .rm-stage:not(.hasvid) .rm-circle { display: flex; gap: 8px; paddin
 .rm-minibar button.lv:hover { background: #3A1020; border-color: #FF4D6A; }
 body.rm-mini .rm-stage:not(.hasvid) .tk.talk .tk-face { box-shadow: 0 0 0 2px #0B0811, 0 0 0 4px var(--em), 0 0 12px var(--em); }
 body.rm-mini .rm-stage:not(.hasvid) .tk b { font-size: 11px; max-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* O0: yayin/ekran paylasimi acikken kisi ses paneli (cipe tikla) */
+.rm-stage.hasvid .tk:not(.me) { cursor: pointer; }
+.rm-volpop { position: absolute; z-index: 6; width: 190px; padding: 10px 12px; display: grid; gap: 8px; background: rgba(11, 8, 17, .94); border: 1px solid rgba(255, 255, 255, .08); clip-path: var(--cut); }
+.rm-volpop b { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rm-volrow { display: flex; align-items: center; gap: 8px; }
+.rm-volrow input { flex: 1; accent-color: var(--violet); }
+.rm-volrow span { font-size: 11px; color: var(--mute); min-width: 38px; text-align: right; }
+.rm-volmute { justify-self: start; font-size: 11px; padding: 4px 10px; }

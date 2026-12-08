@@ -20,18 +20,22 @@ i{display:inline-block;width:8px;height:8px;border-radius:50%;background:#F5B94A
 
 // 06.12.2026: KV ucretsiz gunluk okuma sinirina takilinca ROOM.get istisna atiyor -> "Error 1101".
 // Artik hedef bellekte (60 sn) + Cache API'de (veri merkezi basina, limitsiz) tutulur; KV yalniz yedek.
+// 08.12.2026 (O0): Cache API veri merkezine yereldir ve /_kami/set yalniz o merkezdeki kopyayi gunceller; eskiden 7 gun
+// tutuldugu icin Kami yeniden baslayinca baska merkezdeki arkadas olu tunele gidebiliyordu. Artik 60 sn + ust akis
+// hata verirse KV'den taze oku ve bir kez daha dene.
 const MEM = { target: null, host: null, at: 0, hostAt: 0 };
 const TTL = 60_000;
 
-async function kvGet(env, key) {
-  try { return await env.ROOM.get(key, { cacheTtl: 300 }); } catch { return undefined; }   // undefined = KV hatasi
+async function kvGet(env, key, fresh = false) {
+  // undefined = KV hatasi. fresh: kenar onbellegini atla (tunel olu gorunurken guncel adresi ogrenmek icin)
+  try { return await env.ROOM.get(key, fresh ? {} : { cacheTtl: 300 }); } catch { return undefined; }
 }
 const CKEY = (k) => new Request("https://kami-oda.internal/" + k);
 async function cacheGet(k) {
   try { const r = await caches.default.match(CKEY(k)); return r ? await r.text() : undefined; } catch { return undefined; }
 }
 async function cachePut(k, v) {
-  try { await caches.default.put(CKEY(k), new Response(v, { headers: { "cache-control": "max-age=604800" } })); } catch { /* yok */ }
+  try { await caches.default.put(CKEY(k), new Response(v, { headers: { "cache-control": "max-age=60" } })); } catch { /* yok */ }
 }
 async function getTarget(env) {
   const now = Date.now();
@@ -53,10 +57,18 @@ async function getHost(env) {
   return MEM.host || "";
 }
 
+function keyEq(a, b) {   // sabit zamanli karsilastirma
+  const e = new TextEncoder(), x = e.encode(a), y = e.encode(b);
+  if (x.length !== y.length) return false;
+  try { if (crypto.subtle.timingSafeEqual) return crypto.subtle.timingSafeEqual(x, y); } catch { /* yok */ }
+  let d = 0; for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i]; return d === 0;
+}
+const DEAD = new Set([502, 503, 521, 522, 523, 530]);   // 530 = Cloudflare tunel kapali (1033)
+
 async function handle(req, env) {
   const url = new URL(req.url);
   if (url.pathname === "/_kami/set" && req.method === "POST") {
-    if (!env.SET_KEY || req.headers.get("x-kami-key") !== env.SET_KEY) return new Response("no", { status: 403 });
+    if (!env.SET_KEY || !keyEq(req.headers.get("x-kami-key") || "", env.SET_KEY)) return new Response("no", { status: 403 });
     const b = await req.json().catch(() => ({}));
     if (!/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(b.target || "") && b.target !== "") return new Response("bad", { status: 400 });
     MEM.target = b.target || ""; MEM.at = Date.now();
@@ -69,23 +81,34 @@ async function handle(req, env) {
     return new Response("ok");
   }
   if (url.pathname === "/" || url.pathname === "/favicon.ico") return new Response("", { status: 404 });
-  const offline = async () => new Response(OFFLINE(await getHost(env)), {
-    status: 503, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
-  const target = await getTarget(env);
+  const wantsHtml = req.method === "GET" && (req.headers.get("accept") || "").includes("text/html");
+  const offline = async () => wantsHtml
+    ? new Response(OFFLINE(await getHost(env)), { status: 503, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } })
+    : new Response(JSON.stringify({ ok: false, offline: true }), {   // O0: yoklama/JSON istekleri ham 530 yerine anlasilir yanit
+        status: 503, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "retry-after": "5" } });
+  let target = await getTarget(env);
   if (!target) return offline();
-  const up = new URL(url.pathname + url.search, target);
-  const init = { method: req.method, headers: new Headers(req.headers), redirect: "manual" };
-  init.headers.delete("host");
-  if (!["GET", "HEAD"].includes(req.method)) init.body = await req.arrayBuffer();
-  try {
-    const r = await fetch(up, init);
-    if ([502, 503, 530].includes(r.status) && req.method === "GET" && (req.headers.get("accept") || "").includes("text/html")) return offline();
-    const h = new Headers(r.headers);
-    h.set("cache-control", h.get("cache-control") || "no-store");
-    return new Response(r.body, { status: r.status, headers: h });
-  } catch {
-    return req.method === "GET" ? offline() : new Response("offline", { status: 503 });
+  const body = ["GET", "HEAD"].includes(req.method) ? undefined : await req.arrayBuffer();
+  const go = (t) => {
+    const init = { method: req.method, headers: new Headers(req.headers), redirect: "manual", body };
+    init.headers.delete("host");
+    return fetch(new URL(url.pathname + url.search, t), init);
+  };
+  let r = null;
+  try { r = await go(target); } catch { r = null; }
+  if (!r || DEAD.has(r.status)) {   // tunel olu gorunuyor: belki Kami yeni tunel acti -> KV'den taze adres, bir kez daha
+    const fresh = await kvGet(env, "target", true);
+    if (fresh && fresh !== target) {
+      target = fresh; MEM.target = fresh; MEM.at = Date.now(); await cachePut("target", fresh);
+      try { r = await go(target); } catch { r = null; }
+    }
   }
+  if (!r) return offline();
+  if (r.webSocket) return r;   // ileride WebSocket gecisi icin (101 yanitini bozma)
+  if (DEAD.has(r.status)) return offline();
+  const h = new Headers(r.headers);
+  h.set("cache-control", h.get("cache-control") || "no-store");
+  return new Response(r.body, { status: r.status, headers: h });
 }
 
 export default {

@@ -65,6 +65,7 @@ h3{margin:14px 0 6px;font-size:12px;color:var(--mut);text-transform:uppercase;le
 const $=i=>document.getElementById(i);let D=null,P=0,EDIT=false,tmr=0;
 const EN=(navigator.language||'tr').startsWith('en');
 const L=(tr,en)=>EN?en:tr;
+const Q=v=>String(v??'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 const key=()=>localStorage.kamiKey||'';
 const msg=(t,ms=1600)=>{const m=$('msg');m.textContent=t;m.style.display='block';clearTimeout(m._t);m._t=setTimeout(()=>m.style.display='none',ms)};
 async function post(path,body={}){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Kami-Key':key()},body:JSON.stringify(body)});
@@ -93,8 +94,8 @@ async function fire(b,el){navigator.vibrate?.(15);
  catch(e){el.classList.add('err');msg('✕ '+e.message)}setTimeout(()=>el.classList.remove('ok','err'),500)}
 function pick(i){const prof=D.profiles[P],cur=i>=0?prof.buttons[i]:null,groups={};D.catalog.forEach(c=>(groups[c.group]=groups[c.group]||[]).push(c));
  let h='';for(const[g,list]of Object.entries(groups)){h+=`<h3>${g}</h3><div class="cat">`+list.map(c=>`<button type="button" class="key" data-a="${c.id}"><i>${c.icon}</i><span>${c.label}</span></button>`).join('')+'</div>'}
- $('sheetIn').innerHTML=(cur?`<div class="row"><input id="eL" placeholder="${L('Etiket','Label')}" value="${(cur.label||'').replace(/"/g,'&quot;')}"><input id="eI" placeholder="${L('Simge','Icon')}" style="max-width:74px" value="${cur.icon||''}"></div>
-  <div class="row"><input id="eA" placeholder="${catOf(cur.a).arg||L('argüman yok','no arg')}" value="${(cur.arg||'').replace(/"/g,'&quot;')}"><input id="eC" type="color" value="${cur.color||'#171222'}" style="max-width:60px"><button id="eS">${L('Kaydet','Save')}</button></div>
+ $('sheetIn').innerHTML=(cur?`<div class="row"><input id="eL" placeholder="${L('Etiket','Label')}" value="${Q(cur.label)}"><input id="eI" placeholder="${L('Simge','Icon')}" style="max-width:74px" value="${Q(cur.icon)}"></div>
+  <div class="row"><input id="eA" placeholder="${catOf(cur.a).arg||L('argüman yok','no arg')}" value="${Q(cur.arg)}"><input id="eC" type="color" value="${cur.color||'#171222'}" style="max-width:60px"><button id="eS">${L('Kaydet','Save')}</button></div>
   <div class="row"><button id="eL1">◀ ${L('Sola','Left')}</button><button id="eR1">${L('Sağa','Right')} ▶</button></div>`:'')+h;
  $('sheet').classList.add('on');
  if(cur)$('eS').onclick=()=>{cur.label=$('eL').value;cur.icon=$('eI').value;cur.arg=$('eA').value;cur.color=$('eC').value==='#171222'?'':$('eC').value;save();close();render()};

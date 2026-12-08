@@ -28,7 +28,7 @@ async function init() {
   const kami = await kamiStatus();
   S.isHost = !!kami?.host;
   $("jnPw").hidden = !S.locked || S.isHost;
-  if (S.locked && !S.isHost) $("jnPw").value = PREF.pw || "";
+  if (PREF.pw) { delete PREF.pw; save(); }   // O0: oda sifresi artik tarayicida saklanmiyor (7 gunluk oturum cerezi yeterli)
   if (kami?.host) { $("jnName").value = kami.name || PREF.name || S.host; if (PREF.autojoin !== false) join(); }
 }
 $("jnGo").onclick = () => join();
@@ -60,14 +60,13 @@ async function join() {
       $("jnErr").textContent = chk ? "Şifre yanlış (çok deneme yapılırsa 1 dakika beklemen gerekir)." : "Odaya ulaşılamadı.";
       $("jnGo").disabled = false; $("jnPw").hidden = false; $("jnPw").focus(); return;
     }
-    if (!S.isHost) { PREF.pw = $("jnPw").value.trim(); save(); }
   }
   S.ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: "interactive", sampleRate: 48000 });
   try { await S.ctx.resume(); } catch { /* sonra */ }
   try { await buildMic(); } catch (e) {
     $("jnErr").textContent = "Mikrofona izin verilmedi; yalnızca dinleyici olarak giriyorsun.";
   }
-  S.core = new KamiRoom({ base: BASE, name, key: S.key, kind: "user", quality: PREF.q || "auto", on: {
+  S.core = new KamiRoom({ base: BASE, name, key: S.key, kind: "user", quality: PREF.q || "auto", micHiFi: !!PREF.micHi, on: {
     roster: onRoster, events: onEvents, track: onTrack, trackgone: onTrackGone, peergone: onPeerGone,
     peerstate: () => netDot(), msg: onAppMsg, bin: onBin, error: () => toast("Bağlantı koptu, yeniden deneniyor…"),
   } });
@@ -480,7 +479,7 @@ function onRoster(list) {
   const seen = new Set();
   for (const p of users) {
     seen.add(p.id);
-    let el = box.querySelector(`[data-id="${p.id}"]`);
+    let el = box.querySelector(`[data-id="${CSS.escape(String(p.id))}"]`);
     const me = p.id === S.core.id;
     if (!el) {
       const [c1, c2] = color(p.id);
@@ -489,7 +488,12 @@ function onRoster(list) {
       el.innerHTML = `<div class="tk-face"></div><b></b><small></small>` + (me ? "" : `<input type="range" min="0" max="2" step="0.05" title="Ses seviyesi (%200'e kadar)">`);
       box.appendChild(el);
       const r = el.querySelector("input");
-      if (r) { r.value = PREF.vol?.[p.name] ?? 1; r.oninput = () => { PREF.vol ||= {}; PREF.vol[p.name] = +r.value; save(); for (const [k, a] of S.audios) if (k.startsWith(p.id + ":")) peerVol(k, a, +r.value); r.title = `Ses %${Math.round(+r.value * 100)}`; }; }
+      if (r) {
+        r.value = PREF.vol?.[p.name] ?? 1;
+        r.oninput = () => setPersonVol(p, +r.value);
+        // O0: yayin/ekran paylasimi acikken cipler kuculuyor ve kaydirici gizleniyordu -> cipe tiklayinca ses paneli
+        el.addEventListener("click", (ev) => { if ($("stage").classList.contains("hasvid")) { ev.stopPropagation(); volPop(el, p); } });
+      }
     }
     el.querySelector(".tk-face").textContent = (p.name || "?").trim().charAt(0).toUpperCase();
     el.querySelector("b").textContent = p.name + (me ? " (sen)" : "");
@@ -499,6 +503,32 @@ function onRoster(list) {
   }
   box.querySelectorAll(".tk").forEach((el) => { if (!seen.has(el.dataset.id)) el.remove(); });
   layout();
+}
+function setPersonVol(p, v) {
+  PREF.vol ||= {}; PREF.vol[p.name] = v; save();
+  for (const [k, a] of S.audios) if (k.startsWith(p.id + ":")) peerVol(k, a, v);
+  const r = document.querySelector(`.tk[data-id="${CSS.escape(String(p.id))}"] input`);
+  if (r) { r.value = v; r.title = `Ses %${Math.round(v * 100)}`; }
+}
+function volPop(chip, p) {
+  let pop = $("volPop");
+  if (pop && pop.dataset.id === String(p.id)) { pop.remove(); return; }
+  pop?.remove();
+  pop = document.createElement("div"); pop.id = "volPop"; pop.className = "rm-volpop"; pop.dataset.id = String(p.id);
+  const v = PREF.vol?.[p.name] ?? 1;
+  pop.innerHTML = `<b></b><div class="rm-volrow"><input type="range" min="0" max="2" step="0.05"><span></span></div><button type="button" class="rm-volmute"></button>`;
+  pop.querySelector("b").textContent = p.name;
+  const r = pop.querySelector("input"), pct = pop.querySelector("span"), mb = pop.querySelector("button");
+  const paint = () => { pct.textContent = `%${Math.round(+r.value * 100)}`; mb.textContent = +r.value === 0 ? "Sesi aç" : "Sustur"; };
+  r.value = v; paint();
+  r.oninput = () => { setPersonVol(p, +r.value); paint(); };
+  mb.onclick = () => { const cur = +r.value; if (cur > 0) { pop.dataset.prev = String(cur); r.value = 0; } else r.value = pop.dataset.prev || 1; setPersonVol(p, +r.value); paint(); };
+  pop.addEventListener("click", (e) => e.stopPropagation());
+  const st = $("stage"); st.appendChild(pop);
+  const a = chip.getBoundingClientRect(), b = st.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(a.left - b.left, b.width - 200)) + "px";
+  pop.style.top = (a.bottom - b.top + 6) + "px";
+  setTimeout(() => document.addEventListener("click", function off() { pop.remove(); document.removeEventListener("click", off); }), 0);
 }
 function layout() {
   const st = $("stage"), vids = S.tiles.size + ($("ytTile") ? 1 : 0);
@@ -666,6 +696,8 @@ function setupSettings() {
   $("bSet").onclick = (e) => { e.stopPropagation(); $("set").hidden = !$("set").hidden; if (!$("set").hidden) listMics($("sMic")); };
   document.addEventListener("click", (e) => { if (!e.target.closest("#set") && !e.target.closest("#bSet")) $("set").hidden = true; });
   $("sNs").value = PREF.ns || "rnnoise";
+  $("sMicHi").checked = !!PREF.micHi;
+  $("sMicHi").onchange = (e) => { PREF.micHi = e.target.checked; save(); S.core?.setMicHiFi(PREF.micHi); };
   if ($("sGate")) {
     $("sGate").value = PREF.gate || "med";
     $("sGate").onchange = async (e) => { PREF.gate = e.target.value; save(); try { await buildMic(); } catch { toast("Mikrofon açılamadı"); } };
@@ -1361,6 +1393,8 @@ function ytSet(t, playing) {
 }
 function ytIn(from, m) {
   if (m.act === "close") return ytClose();
+  // O0: uzak esin gonderdigi id dogrulanmadan ev sahibinin yt-dlp'sine gidiyordu -> yalniz gecerli 11 karakterlik video kimligi
+  if (m.id != null && !/^[\w-]{11}$/.test(String(m.id))) return;
   if (m.act === "req") { if ((YT.p || YT.native) && YT.id) S.core.send(from, { k: "yt", act: "state", id: YT.id, t: ytCurTime(), playing: ytIsPlaying(), at: Date.now() }); return; }
   const lag = Math.max(0, (Date.now() - (m.at || Date.now())) / 1000);
   const t = (m.t || 0) + (m.playing ? lag : 0);

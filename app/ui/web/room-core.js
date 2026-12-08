@@ -11,23 +11,25 @@
   };
   const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 
-  function mungeOpus(sdp) {   // stereo, yuksek bit hizi + uyarlanabilir video baslangic bit hizi
-    const m = sdp.match(/a=rtpmap:(\d+) opus\/48000\/2/i);
-    if (m) {
-      const pt = m[1], extra = "stereo=1;sprop-stereo=1;maxaveragebitrate=256000;maxplaybackrate=48000;useinbandfec=1;usedtx=0;cbr=0";
-      const re = new RegExp(`a=fmtp:${pt} ([^\\r\\n]*)`);
-      if (re.test(sdp)) sdp = sdp.replace(re, (all, p) => `a=fmtp:${pt} ${p.split(";").filter((x) => !/^(stereo|sprop-stereo|maxaveragebitrate|maxplaybackrate|useinbandfec|usedtx|cbr)=/.test(x)).concat(extra.split(";")).join(";")}`);
-      else sdp = sdp.replace(m[0], `${m[0]}\r\na=fmtp:${pt} ${extra}`);
-    }
-    const vm = [...sdp.matchAll(/a=rtpmap:(\d+) (?:H264|VP8|VP9|AV1)\/90000/gi)];
-    for (const v of vm) {
-      const vpt = v[1], vextra = "x-google-min-bitrate=300;x-google-start-bitrate=1800;x-google-max-bitrate=8000";
-      const vre = new RegExp(`a=fmtp:${vpt} ([^\\r\\n]*)`);
-      if (vre.test(sdp)) sdp = sdp.replace(vre, (all, p) => `a=fmtp:${vpt} ${p.split(";").filter((x) => !/^x-google-(min|start|max)-bitrate=/.test(x)).concat(vextra.split(";")).join(";")}`);
-      else sdp = sdp.replace(v[0], `${v[0]}\r\na=fmtp:${vpt} ${vextra}`);
-    }
-    return sdp;
+  // O0 (08.12): eskiden regex'ler g bayraksizdi -> yalniz ILK ses/video m-bolumu ayarlaniyordu (mic 256k stereo,
+  // ekran/Player sesi varsayilan mono). Artik her m-bolumu ayarlanir; gercek bit hizini gonderici setParameters belirler
+  // (_applyQ: mic 64k / yuksek kalite 128k, ekran-Player sesi 192k). fmtp burada yalniz "stereo ve yuksek hiz KABUL ederim" der.
+  const _OPUS_DROP = /^(stereo|sprop-stereo|maxaveragebitrate|maxplaybackrate|useinbandfec|usedtx|cbr)=/;
+  const _OPUS_EXTRA = "stereo=1;sprop-stereo=1;maxaveragebitrate=256000;maxplaybackrate=48000;useinbandfec=1;usedtx=0;cbr=0";
+  const _VID_EXTRA = "x-google-min-bitrate=300;x-google-start-bitrate=1800;x-google-max-bitrate=8000";
+  function _setFmtp(sec, pt, drop, extra) {   // tek m-bolumu icinde: fmtp varsa guncelle, yoksa rtpmap'in altina ekle
+    const re = new RegExp(`a=fmtp:${pt} ([^\\r\\n]*)`);
+    if (re.test(sec)) return sec.replace(re, (all, p) => `a=fmtp:${pt} ${p.split(";").filter((x) => x && !drop.test(x)).concat(extra.split(";")).join(";")}`);
+    return sec.replace(new RegExp(`(a=rtpmap:${pt} [^\\r\\n]*)`), `$1\r\na=fmtp:${pt} ${extra}`);
   }
+  function mungeOpus(sdp) {
+    return sdp.split(/(?=\r\nm=)/).map((sec) => {
+      for (const m of sec.matchAll(/a=rtpmap:(\d+) opus\/48000\/2/gi)) sec = _setFmtp(sec, m[1], _OPUS_DROP, _OPUS_EXTRA);
+      for (const m of [...sec.matchAll(/a=rtpmap:(\d+) (?:H264|VP8|VP9|AV1)\/90000/gi)]) sec = _setFmtp(sec, m[1], /^x-google-(min|start|max)-bitrate=/, _VID_EXTRA);
+      return sec;
+    }).join("");
+  }
+  const AUDIO_BR = { mic: 64000, micHi: 128000, media: 192000 };   // konusma / yuksek kalite mic / ekran-Player sesi
 
   class KamiRoom {
     constructor(o) {
@@ -43,11 +45,23 @@
       this.sack = 0;                              // aldigim son sinyal sirasi (sunucu kalanlari yeniden yollar)
       this.myQ = o.quality || "src";              // aldigim yayinlar icin istedigim kalite
       this.key = o.key || "";                     // host token veya istege bagli anahtar (baslikta tasinir)
+      this.micHiFi = !!o.micHiFi;                 // "yuksek kalite mikrofon" (128k); varsayilan 64k konusma
     }
+    setMicHiFi(on) { this.micHiFi = !!on; for (const P of this.peers.values()) this._applyQ(P); }
     url(p) { return this.base + p; }
     _headers(extra = {}) { return this.key ? { "X-Kami-Key": this.key, ...extra } : extra; }
-    async post(p, body) {
-      try { const r = await fetch(this.url(p), { method: "POST", credentials: "same-origin", headers: this._headers({ "Content-Type": "application/json" }), body: JSON.stringify({ id: this.id, ps: this.ps || "", ...body }) }); return r.ok ? r.json() : null; } catch { return null; }
+    async post(p, body, tries = p === "sig" ? 4 : 1) {
+      // O0: sinyal POST'lari kaybolursa 9-15 sn "baglaniyor" takiliyordu -> sig icin 250/750/2000 ms geri cekilmeli tekrar
+      const waits = [250, 750, 2000];
+      for (let i = 0; i < tries; i++) {
+        try {
+          const r = await fetch(this.url(p), { method: "POST", credentials: "same-origin", headers: this._headers({ "Content-Type": "application/json" }), body: JSON.stringify({ id: this.id, ps: this.ps || "", ...body }) });
+          if (r.ok) return r.json();
+          if (r.status < 500 && r.status !== 429) return null;   // istemci hatasi: tekrar denemenin anlami yok
+        } catch { /* ag hatasi: tekrar dene */ }
+        if (i < tries - 1) await new Promise((res) => setTimeout(res, waits[Math.min(i, waits.length - 1)]));
+      }
+      return null;
     }
     async join() {
       try { this.ice = (await (await fetch(this.url("ice"), { cache: "no-store", credentials: "same-origin", headers: this._headers() })).json()).iceServers || []; } catch { this.ice = []; }
@@ -118,7 +132,13 @@
         dc.onopen = () => this.on.dcopen?.(id);
         P.dc = dc;
       } catch { /* veri kanali yok: uygulama mesajlari sinyal uzerinden gider */ }
-      pc.onicecandidate = (e) => e.candidate && this.post("sig", { to: id, data: { t: "ice", c: e.candidate } });
+      // O0: adaylar 80 ms biriktirilip toplu gider (Worker + tunel uzerinden onlarca POST yerine birkac)
+      P.iceBuf = []; P.iceT = 0;
+      pc.onicecandidate = (e) => {
+        if (!e.candidate) return;
+        P.iceBuf.push(e.candidate);
+        if (!P.iceT) P.iceT = setTimeout(() => { const cs = P.iceBuf.splice(0); P.iceT = 0; if (cs.length) this.post("sig", { to: id, data: cs.length === 1 ? { t: "ice", c: cs[0] } : { t: "ices", cs } }); }, 80);
+      };
       pc.onnegotiationneeded = async () => {
         try {
           P.making = true;
@@ -190,8 +210,10 @@
             this.post("sig", { to: from, data: { t: "sdp", d: pc.localDescription, meta: this._meta() } });
           }
           if (P.wantQ) { this.post("sig", { to: from, data: { t: "q", q: P.wantQ } }); }
-        } else if (d.t === "ice") {
-          try { await pc.addIceCandidate(d.c); } catch (e) { if (!P.ignore) console.warn("ice", e); }
+        } else if (d.t === "ice" || d.t === "ices") {
+          for (const c of d.t === "ices" ? (Array.isArray(d.cs) ? d.cs : []) : [d.c]) {
+            try { await pc.addIceCandidate(c); } catch (e) { if (!P.ignore) console.warn("ice", e); }
+          }
         } else if (d.t === "q") {
           P.q = d.q; this._applyQ(P); this.on.quality?.(from, d.q);
         } else if (d.t === "meta") {
@@ -243,7 +265,12 @@
         try {
           const p = snd.getParameters();
           if (!p.encodings || !p.encodings.length) p.encodings = [{}];
-          if (tr.kind === "audio") { p.encodings[0].maxBitrate = 256000; p.encodings[0].priority = "high"; p.encodings[0].networkPriority = "high"; }
+          if (tr.kind === "audio") {
+            let akind = "mic";
+            for (const L of this.local.values()) if (L.stream.getTracks().includes(tr)) akind = L.kind || "mic";
+            p.encodings[0].maxBitrate = akind === "screen" || akind === "player" ? AUDIO_BR.media : (this.micHiFi ? AUDIO_BR.micHi : AUDIO_BR.mic);
+            p.encodings[0].priority = "high"; p.encodings[0].networkPriority = "high";
+          }
           else {
             // kalabalik koruma: yayinci her izleyiciye ayri kodlar (mesh); 5+ kiside yukleme bant genisligi ve islemci tasar
             const n = this.peers.size, cap = n >= 7 ? "480" : n >= 5 ? "720" : n >= 4 ? "1080_30" : "";
@@ -305,4 +332,5 @@
   }
   window.KamiRoom = KamiRoom;
   window.KamiRoomQuality = QUALITY;
+  window.KamiRoomMunge = mungeOpus;   // test icin
 })();

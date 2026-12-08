@@ -104,7 +104,12 @@ def save(data: dict[str, Any]) -> dict[str, Any]:
             a = str(b.get("a") or "")
             if a not in _IDS:
                 continue
-            btns.append({"a": a, **{k: str(b[k])[:200] for k in ("arg", "label", "icon", "color") if b.get(k)}})
+            row = {k: str(b[k])[:200] for k in ("arg", "label", "icon", "color") if b.get(k)}
+            if "icon" in row:   # O0: simge kisa bir emoji/karakter; HTML ozel karakterleri atilir (saklanan XSS)
+                row["icon"] = re.sub(r'[<>"\'&`]', "", row["icon"])[:8]
+            if "color" in row and not re.fullmatch(r"#[0-9a-fA-F]{3,8}", row["color"]):
+                row.pop("color")
+            btns.append({"a": a, **row})
         profs.append({"name": str(p.get("name") or "Profil")[:30], "buttons": btns})
     if not profs:
         profs = json.loads(json.dumps(DEFAULT_PROFILES))

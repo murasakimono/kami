@@ -306,6 +306,34 @@ class LatencyListener:
 LATENCY = LatencyListener()
 
 
+BOOTH_PORT = 47391   # O0: sabit port (eskiden her baslatmada rastgele -> guvenlik duvari istemi + Kisayol kalici olamiyordu)
+
+
+def _booth_token() -> str:
+    """O0: kalici Booth anahtari (DPAPI, data/booth_key.bin); QR ile yenilenebilir (renew_token)."""
+    try:
+        from app.core.debrid import TokenStore
+        st = TokenStore(paths.DATA_DIR / "booth_key.bin")
+        tok = st.load()
+        if not tok:
+            tok = secrets.token_urlsafe(24)
+            st.save(tok)
+        return tok
+    except Exception:
+        log.exception("Booth anahtari okunamadi; oturumluk anahtar")
+        return secrets.token_urlsafe(24)
+
+
+def _lan_client(ip: str) -> bool:
+    """O0: yalniz yerel ag / loopback istemci (phone.py ile ayni kural)."""
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return a.is_private or a.is_loopback or a.is_link_local
+
+
 class BoothServer:
     """iPhone 15 Pro Max kablosuz 48 kHz WAV kayit + canli Teleprompter HTTP koprusu."""
 
@@ -349,7 +377,7 @@ class BoothServer:
                 self._target = target
             if self._srv is not None:
                 return self.status()
-            self._token = secrets.token_urlsafe(24)
+            self._token = _booth_token()
             owner = self
 
             class _Handler(BaseHTTPRequestHandler):
@@ -387,6 +415,8 @@ class BoothServer:
                     return False, False
 
                 def do_GET(self):
+                    if not _lan_client(self.client_address[0]):
+                        return self._send_json(403, {"ok": False, "error": "lan_only"})
                     parsed = urllib.parse.urlsplit(self.path)
                     ok, via_query = self._check_auth()
                     if ok and via_query and parsed.path.startswith("/api/"):
@@ -427,6 +457,8 @@ class BoothServer:
                     self.wfile.write(raw)
 
                 def do_POST(self):
+                    if not _lan_client(self.client_address[0]):
+                        return self._send_json(403, {"ok": False, "error": "lan_only"})
                     parsed = urllib.parse.urlsplit(self.path)
                     ok, via_query = self._check_auth()
                     if not ok or via_query:
@@ -480,11 +512,26 @@ class BoothServer:
                     except Exception as exc:
                         return self._send_json(500, {"ok": False, "error": str(exc)[:120]})
 
-            self._srv = ThreadingHTTPServer(("0.0.0.0", 0), _Handler)
+            try:
+                self._srv = ThreadingHTTPServer(("0.0.0.0", BOOTH_PORT), _Handler)
+            except OSError:   # port mesgul (eski bir Kami acik kalmis vb.): rastgele porta dus
+                log.warning("Booth %s portu mesgul; rastgele port", BOOTH_PORT)
+                self._srv = ThreadingHTTPServer(("0.0.0.0", 0), _Handler)
             self._port = int(self._srv.server_address[1])
             self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True, name="kami-booth-http")
             self._thread.start()
             return self.status()
+
+    def renew_token(self) -> dict[str, Any]:
+        """Anahtari yeniler (eski QR/Kisayol gecersiz olur)."""
+        try:
+            from app.core.debrid import TokenStore
+            TokenStore(paths.DATA_DIR / "booth_key.bin").save(secrets.token_urlsafe(24))
+        except Exception:
+            log.exception("Booth anahtari yenilenemedi")
+        if self._srv is not None:
+            self._token = _booth_token()
+        return self.status()
 
     def stop(self) -> dict[str, Any]:
         with self._lock:

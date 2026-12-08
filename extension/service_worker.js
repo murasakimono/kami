@@ -91,13 +91,28 @@ chrome.cookies.onChanged.addListener(({ cookie }) => {
 });
 chrome.runtime.onStartup.addListener(() => { syncCookies(true); native({ type: "ping" }); });
 
-async function sendToKami({ url, filename = "", referrer = "", pageUrl = "", size = 0, mime = "", source, pageTitle = "" }) {
+async function sendToKami({ url, filename = "", referrer = "", pageUrl = "", size = 0, mime = "", source, pageTitle = "", requestId = "" }) {
   { const g = cookieGroupOf(url) || cookieGroupOf(pageUrl); if (g) await syncCookies(true, g); }
   const headers = await requestHeaders(url);
+  // O0: request_id -> Kami ayni istegi (yeniden denemede) iki kez eklemez; zaman asiminda iptal edilebilir
   return native({
     type: "add", url, filename, referer: referrer, page_url: pageUrl || referrer,
     size: size > 0 ? size : 0, mime, headers, source, page_title: pageTitle,
+    request_id: requestId || crypto.randomUUID(),
   });
+}
+
+// ---------- O0: POST formuyla gelen indirmeler ----------
+// Kami ayni URL'yi GET ile tekrar ister -> bozuk/HTML dosya iner. Bunlar tarayicida kalir.
+const postUrls = new Map();   // url -> zaman
+chrome.webRequest.onBeforeRequest.addListener((d) => {
+  if (d.method === "POST") {
+    postUrls.set(d.url.split("#")[0], Date.now());
+    if (postUrls.size > 200) for (const [k, t] of postUrls) if (Date.now() - t > 120000) postUrls.delete(k);
+  }
+}, { urls: ["<all_urls>"], types: ["main_frame", "sub_frame"] });
+function viaPost(...urls) {
+  return urls.some((u) => { const t = u && postUrls.get(u.split("#")[0]); return t && Date.now() - t < 120000; });
 }
 
 function flashBadge(text, color, ms = 2500, title = "") {
@@ -120,6 +135,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg && msg.type === "alt-bypass") {
     chrome.storage.session.set({ altUntil: Date.now() + ALT_BYPASS_MS });
   } else if (msg && msg.type === "popup") {
+    // O0: yalniz eklentinin kendi sayfalari (popup, grab) Kami'ye her turlu mesaj iletebilir; icerik betikleri tum
+    // sitelerde calistigi icin onlardan gelen "popup" mesaji reddedilir
+    if (!(sender.url || "").startsWith(chrome.runtime.getURL(""))) { sendResponse({ ok: false, error: "forbidden" }); return false; }
     native(msg.payload).then(sendResponse);
     return true; // asenkron yanit
   } else if (msg && msg.type === "get-media") {
@@ -384,6 +402,7 @@ async function handleDownload(item) {
   const url = item.finalUrl || item.url;
   if (!url || SKIP_SCHEMES.test(url) || !/^(https?|ftp):/i.test(url)) return false;
   if (item.state && item.state !== "in_progress") return false;
+  if (viaPost(url, item.url)) return false;   // O0: POST form indirmesi -> tarayici indirsin
   if (await altBypassActive()) {
     await chrome.storage.session.set({ altUntil: 0 });
     return false;
@@ -400,7 +419,9 @@ async function handleDownload(item) {
       if (match && match.title) pageTitle = match.title;
     }
   } catch (_) {}
+  const requestId = crypto.randomUUID();
   const res = await sendToKami({
+    requestId,
     url,
     filename: (item.filename || "").split(/[\\/]/).pop(),
     referrer: item.referrer || "",
@@ -409,7 +430,11 @@ async function handleDownload(item) {
     source: "browser",
     pageTitle,
   });
-  if (!res.ok || !res.accepted) return false;                        // Kami kapali ya da kurala takildi
+  if (!res.ok || !res.accepted) {                                     // Kami kapali ya da kurala takildi
+    // O0: yanit zaman asimina dustuyse Kami yine de eklemis olabilir -> tarayici indirirken Kami'dekini iptal et (cift indirme yok)
+    if (!res.ok) native1({ type: "cancel_req", request_id: requestId }).catch(() => {});
+    return false;
+  }
 
   try { await chrome.downloads.cancel(item.id); } catch (_) {}
   try { await chrome.downloads.erase({ id: item.id }); } catch (_) {}
