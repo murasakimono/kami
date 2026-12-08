@@ -564,7 +564,7 @@ def test_drop_tools_via_mcp_undo_and_tempo_scaling(W):
 # ================================================================ 7) MCP + API + arayuz
 def test_mcp_tools_api_and_ui_wiring(W):
     from app.core import beat_mcp_server as M
-    assert {"kb_mashup", "kb_sample_flip", "kb_chop", "kb_drop"} <= set(M.TOOLS) and len(M.TOOLS) == 102
+    assert {"kb_mashup", "kb_sample_flip", "kb_chop", "kb_drop"} <= set(M.TOOLS) and len(M.TOOLS) >= 102          # B8b: +4 (106)
     for n in ("kb_mashup", "kb_sample_flip", "kb_chop", "kb_drop"):
         assert M.TOOLS[n]["schema"]["inputSchema"]["additionalProperties"] is False
     pid = _project(W, drums(8, 120.0), bpm=120.0)

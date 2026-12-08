@@ -139,6 +139,8 @@ class Api(StudioMixin, EnhanceMixin):
         "beat_coach_report",  # Kami Beat B7
         "beat_mashup_add", "beat_mashup_update", "beat_sample_analyze", "beat_chop_setup", "beat_chop_write",  # B8a
         "beat_drop_apply",
+        "beat_fx_motion_apply", "beat_comedy_apply", "beat_style_convert", "beat_meme_add_file",  # Kami Beat B8b
+        "beat_meme_add_synth", "beat_meme_remote_search", "beat_meme_remote_add", "beat_meme_place",
         "beat_version_listen", "beat_version_restore", "beat_version_copy", "beat_cloud_backup", "beat_cloud_list",
         "beat_cloud_restore", "beat_cloud_tick", "beat_cloud_status",
         "enhance_preview_split", "enhance_batch_start", "pic_tarif_run",
@@ -7059,6 +7061,99 @@ class Api(StudioMixin, EnhanceMixin):
         from app.core import beat_mcp_server as M
         return self._b8_run("drop", lambda prog, ev: dict(info=M.b8_drop(str(pid or ""), str(tool or ""), dict(args or {})),
                                                          ok=True, project=M.load(str(pid or ""))))
+
+    # ---- B8b: eglence studyosu (hareketli efektler, meme paleti, komik paket, tarz donusturucu) ----
+    def beat_fx_motion_apply(self, pid: str, effect: str, args: dict | None = None) -> dict[str, Any]:
+        """(arka plan isi) Hareketli efekt: effect = stutter | word_repeat | adlib_tag | reverse_adlib | tape_stop |
+        tape_start; args: track, start, end, word, rate, pitch_drop, decay_db, count, grid, meme, source_track,
+        source_start, source_end, every, offset, times, mode, swell_beats, at, bars, tracks, curve. Tek geri al adimi."""
+        from app.core import beat_mcp_server as M
+        return self._b8_run("motion", lambda prog, ev: dict(info=M.b8b_motion(str(pid or ""), str(effect or ""), dict(args or {})),
+                                                           ok=True, project=M.load(str(pid or ""))))
+
+    def beat_fx_motion_list(self, pid: str) -> dict[str, Any]:
+        from app.core import beat_mcp_server as M, beat_motion
+        try:
+            return {"ok": True, "groups": beat_motion.list_groups(M.load(str(pid or "")))}
+        except M.ToolError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def beat_comedy_presets(self) -> dict[str, Any]:
+        from app.core import beat_comedy
+        return {"ok": True, "presets": [{"id": k, **v} for k, v in beat_comedy.PRESETS.items()]}
+
+    def beat_comedy_apply(self, pid: str, preset: str, args: dict | None = None) -> dict[str, Any]:
+        """(arka plan isi) Komik onayar: preset = drunk | chipmunk | robot | hard_tune | fry | outro | remove;
+        args: track, clip_ids, start, end, amount, slow_to, hit, tracks."""
+        from app.core import beat_mcp_server as M
+        return self._b8_run("comedy", lambda prog, ev: dict(info=M.b8b_comedy(str(pid or ""), str(preset or ""), dict(args or {})),
+                                                           ok=True, project=M.load(str(pid or ""))))
+
+    def beat_style_convert_targets(self) -> dict[str, Any]:
+        from app.core import beat_convert
+        return {"ok": True, "targets": [{"id": k, **v} for k, v in beat_convert.TARGETS.items()]}
+
+    def beat_style_convert(self, pid: str, target: str, action: str = "plan", opts: dict | None = None) -> dict[str, Any]:
+        """(arka plan isi) Tarz donusturucu: action 'plan' (degistirmez) | 'apply' (once surum, tek geri al adimi)."""
+        from app.core import beat_mcp_server as M
+        if str(action) == "plan":
+            return self._b8_run("convert", lambda prog, ev: dict(plan=M.b8b_convert(str(pid or ""), str(target or ""), "plan",
+                                                                                   dict(opts or {})), ok=True))
+        return self._b8_run("convert", lambda prog, ev: dict(info=M.b8b_convert(str(pid or ""), str(target or ""), "apply",
+                                                                               dict(opts or {}), prog, ev),
+                                                            ok=True, project=M.load(str(pid or ""))))
+
+    def _meme(self, action: str, a: dict[str, Any], pid: str = "") -> dict[str, Any]:
+        from app.core import beat_mcp_server as M
+        try:
+            return {"ok": True, **M.b8b_meme(action, a, pid)}
+        except M.ToolError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def beat_meme_list(self, query: str = "", tag: str = "", source: str = "") -> dict[str, Any]:
+        return self._meme("list", {"query": query, "tag": tag, "source": source})
+
+    def beat_meme_add_file(self, path: str, name: str = "", tags: list | str | None = None) -> dict[str, Any]:
+        return self._meme("add_file", {"path": path, "name": name, "tags": tags})
+
+    def beat_meme_add_synth(self, kind: str, name: str = "", tags: list | str | None = None) -> dict[str, Any]:
+        return self._meme("add_synth", {"kind": kind, "name": name, "tags": tags})
+
+    def beat_meme_remote_search(self, provider: str, query: str, page: int = 1) -> dict[str, Any]:
+        return self._meme("remote_search", {"provider": provider, "query": query, "page": page})
+
+    def beat_meme_remote_add(self, result: dict | None = None, name: str = "", tags: list | str | None = None) -> dict[str, Any]:
+        return self._meme("remote_add", {"result": dict(result or {}), "name": name, "tags": tags})
+
+    def beat_meme_update(self, item_id: str, name: str | None = None, tags: list | str | None = None) -> dict[str, Any]:
+        return self._meme("update", {"item_id": item_id, "name": name, "tags": tags})
+
+    def beat_meme_remove(self, item_id: str) -> dict[str, Any]:
+        return self._meme("remove", {"item_id": item_id})
+
+    def beat_meme_place(self, pid: str, item_id: str, at: float = 0.0, track_id: str = "", snap: str = "") -> dict[str, Any]:
+        """(arka plan isi) Palet ogesi zaman cizelgesine (surukle-birak); tek geri al adimi."""
+        from app.core import beat_mcp_server as M
+        r = self._meme("place", {"item_id": item_id, "at": at, "track": track_id, "snap": snap}, str(pid or ""))
+        if r.get("ok"):
+            r["project"] = M.load(str(pid or ""))
+        return r
+
+    def beat_meme_key_status(self) -> dict[str, Any]:
+        from app.core import beat_meme
+        return {"ok": True, "freesound_key": beat_meme.freesound_has_key()}
+
+    def beat_meme_key_set(self, key: str) -> dict[str, Any]:
+        """Freesound API anahtari: DPAPI ile saklanir (duz metin yazilmaz, gunluge girmez)."""
+        from app.core import beat_meme
+        try:
+            return beat_meme.freesound_key_set(str(key or ""))
+        except beat_meme.MemeError as exc:
+            return {"ok": False, "error": exc.msg}
+
+    def beat_meme_key_clear(self) -> dict[str, Any]:
+        from app.core import beat_meme
+        return beat_meme.freesound_key_clear()
 
     # ---- Asama 2b: otomatik temizlik, bus'lar ----
     def beat_clean_analyze(self, path: str) -> dict[str, Any]:

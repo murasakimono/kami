@@ -271,6 +271,12 @@ def test_every_tool_callable(M, audio, tmp_path, monkeypatch):
         ("kb_chop", {"action": "write", "hits": [{"slice": 0, "t": 2.0}, {"slice": 3, "t": 2.26}]}),
         ("kb_drop", {"tool": "break", "start": 4, "end": 5}), ("kb_drop", {"tool": "riser_impact", "at": 8, "bars": 1}),
         ("kb_drop", {"tool": "pump", "track": "vocal1", "depth_db": 4}),
+        # B8b: hareketli efekt, komik paket, meme paleti (sentez; ag yok), tarz donusturucu (plan: Rubber Band gerekmez)
+        ("kb_motion_fx", {"effect": "stutter", "track": "beat", "start": 9.0, "end": 10.0, "rate": "1/16"}),
+        ("kb_motion_fx", {"effect": "list"}),
+        ("kb_comedy", {"preset": "chipmunk", "track": "vocal1"}),
+        ("kb_meme", {"action": "add_synth", "kind": "air_horn"}), ("kb_meme", {"action": "list"}),
+        ("kb_style_convert", {"target": "drill", "action": "plan"}),
         ("kb_platforms", {}),
         ("kb_master", {"preset": "apple", "mode": "style", "tone": "sicak", "glue": 30}),
         ("kb_master_report", {}),

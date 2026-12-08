@@ -3552,6 +3552,295 @@ def kb_drop(tool: str, track: str = "", tracks: list[str] | None = None, start: 
             "summary": f"{r['label']}{det} eklendi" + (f" ({r['track']})" if r.get("track") else "") + "; kb_undo geri alır."}
 
 
+# ================================================================ B8b: eglence studyosu
+def _b8b_call(fn: Callable[[], Any]) -> Any:
+    from app.core import beat_comedy, beat_convert, beat_meme, beat_motion
+    try:
+        return _b8_call(fn)
+    except (beat_motion.MotionError, beat_comedy.ComedyError, beat_meme.MemeError, beat_convert.ConvertError) as exc:
+        raise ToolError(exc.msg)
+
+
+def _word_span(pr: dict[str, Any], tr: dict[str, Any], text: str, occurrence: int | None) -> tuple[float, float]:
+    from app.core import beat_words
+    tw = beat_words.timeline_words(pr, tr)
+    hits = beat_words.find_words(tw["words"], text, occurrence)
+    if not hits:
+        raise ToolError(f"Kelime bulunamadı: '{text}' (kelime zamanları yoksa önce kb_words / transkript).")
+    return beat_words.span_of(hits[0])
+
+
+MOTION_EFFECTS = ("stutter", "word_repeat", "adlib_tag", "reverse_adlib", "tape_stop", "tape_start")
+
+
+def b8b_motion(pid: str, effect: str, a: dict[str, Any]) -> dict[str, Any]:
+    """Hareketli efektler ortak cekirdegi (arayuz beat_fx_motion_apply + kb_motion_fx). Tek mutate = tek geri al."""
+    from app.core import beat_motion as MO
+    pid = cur_pid(pid)
+    t0, t1 = a.get("start"), a.get("end")
+
+    def region(pr, tr):
+        if a.get("word"):
+            return _word_span(pr, tr, str(a["word"]), a.get("occurrence"))
+        if t0 is None or t1 is None:
+            raise ToolError("Bölge gerekli: start ve end (sn) ya da word (kelime metni).")
+        return float(t0), float(t1)
+
+    def fn(pr):
+        if effect == "stutter":
+            tr = _track(pr, a.get("track") or "", "vocal1")
+            x0, x1 = region(pr, tr)
+            return MO.stutter(pr, tr["id"], x0, x1, str(a.get("rate") or "1/16"), float(a.get("pitch_drop") or 0.0),
+                              float(a.get("decay_db") or 0.0))
+        if effect == "word_repeat":
+            tr = _track(pr, a.get("track") or "", "vocal1")
+            x0, x1 = region(pr, tr)
+            return MO.word_repeat(pr, tr["id"], x0, x1, int(a.get("count") or 3), str(a.get("grid") or "1/8"),
+                                  float(a.get("decay_db") if a.get("decay_db") is not None else 3.0))
+        if effect == "adlib_tag":
+            src: dict[str, Any] = {}
+            if a.get("meme"):
+                src = {"meme": a["meme"]}
+            elif a.get("path"):
+                src = {"path": _audio_path(str(a["path"])), "src_in": a.get("src_in") or 0.0, "src_out": a.get("src_out") or 0.0}
+            elif a.get("source_track") or a.get("source_word"):
+                str_ = _track(pr, a.get("source_track") or "", "vocal1")
+                if a.get("source_word"):
+                    s0, s1 = _word_span(pr, str_, str(a["source_word"]), a.get("source_occurrence"))
+                else:
+                    s0, s1 = float(a.get("source_start") or 0.0), float(a.get("source_end") or 0.0)
+                src = {"track": str_["id"], "start": s0, "end": s1}
+            tt = a.get("times")
+            return MO.adlib_tag(pr, src, None if t0 is None else float(t0), None if t1 is None else float(t1),
+                                float(a.get("every") or 4.0), float(a.get("offset") or 0.0),
+                                [float(x) for x in tt] if isinstance(tt, list) else None,
+                                _track(pr, a["track"])["id"] if a.get("track") else "", float(a.get("gain_db") or 0.0))
+        if effect == "reverse_adlib":
+            tr = _track(pr, a.get("track") or "", "vocal1")
+            x0, x1 = region(pr, tr)
+            return MO.reverse_adlib(pr, tr["id"], x0, x1, str(a.get("mode") or "before"),
+                                    float(a.get("swell_beats") if a.get("swell_beats") is not None else 1.0))
+        if effect in ("tape_stop", "tape_start"):
+            trs = [_track(pr, x)["id"] for x in a.get("tracks") or []]
+            return MO.tape(pr, effect.split("_")[1], None if t0 is None else float(t0), None if t1 is None else float(t1),
+                           a.get("at"), float(a.get("bars") or 0.5), trs or None, float(a.get("curve") or 1.0))
+        raise ToolError("effect: " + " | ".join(MOTION_EFFECTS))
+    label = {"stutter": "Stutter", "word_repeat": "Kelime tekrarı", "adlib_tag": "Adlib etiketi",
+             "reverse_adlib": "Ters adlib", "tape_stop": "Tape-stop", "tape_start": "Tape-start"}.get(effect, effect)
+    _, r = mutate(pid, f"Hareketli efekt: {label}", lambda pr: _b8b_call(lambda: fn(pr)))
+    return dict(r, label=label, effect=effect)
+
+
+@tool("kb_motion_fx", "Tek tıkla hareketli efektler (BPM senkron, klip olarak, tek render yolu, kb_undo geri alır; söz "
+      "metni ve kaynak ses değişmez). effect: 'stutter' (start/end bölgesinin ilk adımı rate=1/8|1/16|1/32 tekrar; "
+      "pitch_drop yarım ton düşüş, decay_db), 'word_repeat' (word='kelime' ya da start/end; count kez, grid ızgarasına), "
+      "'adlib_tag' (kaynak: meme=palet id | source_word / source_track+source_start+source_end | path; start/end "
+      "bölgesinde her 'every' vuruşta (+offset) ya da times=[sn]; 'Adlib etiketleri' kanalına), 'reverse_adlib' (kelime/"
+      "bölge ters + ters reverb kabarması; mode before|in_place, swell_beats), 'tape_stop' / 'tape_start' (start/end ya "
+      "da at + bars 0.25-1; tracks varsayılan tümü). 'list' projedeki hareketli efektleri gösterir.", {
+          "effect": {"type": "string", "enum": list(MOTION_EFFECTS) + ["list"]}, "track": TRACK, "start": N_, "end": N_,
+          "word": {"type": "string", "description": "Kelime metni (kelime zamanlarından bulunur)"},
+          "occurrence": {"type": "integer"}, "rate": {"type": "string", "enum": ["1/8", "1/16", "1/32", "1/8t", "1/16t"]},
+          "pitch_drop": N_, "decay_db": N_, "count": {"type": "integer", "description": "word_repeat: tekrar sayısı (1-16)"},
+          "times": {"type": "array", "items": {"type": "number"}, "description": "adlib_tag: yerleştirme anları (sn)"},
+          "grid": {"type": "string", "enum": ["1/4", "1/8", "1/16", "1/8t"]}, "meme": S_, "source_track": S_,
+          "source_word": S_, "source_occurrence": {"type": "integer"}, "source_start": N_, "source_end": N_, "path": S_,
+          "every": N_, "offset": N_, "gain_db": N_, "mode": {"type": "string", "enum": ["before", "in_place"]},
+          "swell_beats": N_, "at": N_, "bars": N_, "tracks": {"type": "array", "items": {"type": "string"}}, "curve": N_,
+          "pid": PID}, ["effect"])
+def kb_motion_fx(effect: str, track: str = "", start: float | None = None, end: float | None = None, word: str = "",
+                 occurrence: int | None = None, rate: str = "", pitch_drop: float | None = None, decay_db: float | None = None,
+                 count: int | None = None, times: list[float] | None = None, grid: str = "", meme: str = "", source_track: str = "", source_word: str = "",
+                 source_occurrence: int | None = None, source_start: float | None = None, source_end: float | None = None,
+                 path: str = "", every: float | None = None, offset: float | None = None, gain_db: float | None = None,
+                 mode: str = "", swell_beats: float | None = None, at: float | None = None, bars: float | None = None,
+                 tracks: list[str] | None = None, curve: float | None = None, pid: str = "") -> dict:
+    from app.core import beat_motion as MO
+    if effect == "list":
+        g = MO.list_groups(load(pid))
+        return {"ok": True, "groups": g, "summary": (f"{len(g)} hareketli efekt: " + ", ".join(
+            f"{x['kind']} @ {x['t0']:.2f} sn" for x in g[:12])) if g else "Hareketli efekt yok."}
+    a = {k: v for k, v in {"track": track, "start": start, "end": end, "word": word, "occurrence": occurrence,
+                           "rate": rate, "pitch_drop": pitch_drop, "decay_db": decay_db, "count": count, "times": times,
+                           "grid": grid, "meme": meme,
+                           "source_track": source_track, "source_word": source_word,
+                           "source_occurrence": source_occurrence, "source_start": source_start,
+                           "source_end": source_end, "path": path, "every": every, "offset": offset, "gain_db": gain_db,
+                           "mode": mode, "swell_beats": swell_beats, "at": at, "bars": bars, "tracks": tracks,
+                           "curve": curve}.items() if v not in (None, "", [])}
+    r = b8b_motion(pid, str(effect), a)
+    det = ""
+    if "t0" in r:
+        det = f" {r['t0']:.2f}–{r['t1']:.2f} sn"
+    elif r.get("at"):
+        det = " @ " + ", ".join(f"{x:.2f}" for x in r["at"][:8]) + " sn"
+    extra = f", {r['repeats']} tekrar ({r['rate']})" if "repeats" in r else ""
+    return {"ok": True, **r, "summary": f"{r['label']}{det}{extra} → {r.get('track') or ', '.join(r.get('tracks') or [])}; kb_undo geri alır."}
+
+
+def b8b_comedy(pid: str, preset: str, a: dict[str, Any]) -> dict[str, Any]:
+    from app.core import beat_comedy as CO
+    pid = cur_pid(pid)
+    t0, t1 = a.get("start"), a.get("end")
+
+    def fn(pr):
+        if preset == "outro":
+            if t0 is None or t1 is None:
+                raise ToolError("Outro bölgesi gerekli: start ve end (sn).")
+            trs = [_track(pr, x)["id"] for x in a.get("tracks") or []]
+            return CO.dramatic_outro(pr, float(t0), float(t1), float(a.get("slow_to") or 0.55),
+                                     hit=str(a.get("hit") or "impact"), tracks=trs or None)
+        tr = _track(pr, a.get("track") or "", "vocal1")
+        if preset == "remove":
+            return CO.remove_preset(pr, tr["id"])
+        return CO.apply_preset(pr, preset, tr["id"], [str(x) for x in a.get("clip_ids") or []] or None,
+                               None if t0 is None else float(t0), None if t1 is None else float(t1),
+                               float(a.get("amount") if a.get("amount") is not None else 100.0))
+    label = CO.PRESETS.get(preset, {}).get("label") or ("Komik efektleri kaldır" if preset == "remove" else preset)
+    _, r = mutate(pid, f"Komik efekt: {label}", lambda pr: _b8b_call(lambda: fn(pr)))
+    return dict(r, label=label, preset=preset)
+
+
+@tool("kb_comedy", "Komik efekt paketi (tek tık önayar, yerleşik numpy/Rubber Band; Graillon gerekmez; kb_undo geri alır). "
+      "preset: 'drunk' (dalgalı perde), 'chipmunk' (cırtlak: perde+formant +8), 'robot' (perde sabit + halka mod.), "
+      "'hard_tune' (abartı autotune: notalar yarım tona kilit), 'fry' (vocal fry / dev: -5 + gıcırtı), 'outro' (dramatik "
+      "outro: start/end bölgesinde yavaşlama + büyük reverb + impact + fade; tracks varsayılan tümü), 'remove' (kanaldaki "
+      "komik modülleri kaldır). Hedef: start/end bölgesi (ayrı klip olur) | clip_ids | yoksa kanal zinciri. amount 0-200.", {
+          "preset": {"type": "string", "enum": ["drunk", "chipmunk", "robot", "hard_tune", "fry", "outro", "remove"]},
+          "track": TRACK, "clip_ids": {"type": "array", "items": {"type": "string"}}, "start": N_, "end": N_,
+          "amount": N_, "slow_to": N_, "hit": {"type": "string", "enum": ["impact", "riser", "both", "none"]},
+          "tracks": {"type": "array", "items": {"type": "string"}}, "pid": PID}, ["preset"])
+def kb_comedy(preset: str, track: str = "", clip_ids: list[str] | None = None, start: float | None = None,
+              end: float | None = None, amount: float | None = None, slow_to: float | None = None, hit: str = "",
+              tracks: list[str] | None = None, pid: str = "") -> dict:
+    a = {k: v for k, v in {"track": track, "clip_ids": clip_ids, "start": start, "end": end, "amount": amount,
+                           "slow_to": slow_to, "hit": hit, "tracks": tracks}.items() if v not in (None, "", [])}
+    r = b8b_comedy(pid, str(preset), a)
+    if preset == "outro":
+        s = f"Dramatik outro {r['t0']:.2f}–{r['t1']:.2f} sn ({', '.join(r['tracks'])}; hız → {r['slow_to']:g})"
+    elif preset == "remove":
+        s = f"{r['removed']} komik modül kaldırıldı ({r['track']})"
+    else:
+        s = f"{r['label']} → {r['track']} ({'kanal zinciri' if r['level'] == 'track' else str(len(r['clips'])) + ' klip'})"
+    return {"ok": True, **{k: v for k, v in r.items() if k != "fx"}, "fx": r.get("fx"), "summary": s + "; kb_undo geri alır."}
+
+
+def b8b_meme(action: str, a: dict[str, Any], pid: str = "") -> dict[str, Any]:
+    """Meme paleti ortak cekirdegi (kitaplik islemleri proje degistirmez; place gunluklu mutate)."""
+    from app.core import beat_meme as ME
+    if action in ("list", "search"):
+        items = ME.list_items(str(a.get("query") or ""), str(a.get("tag") or ""), str(a.get("source") or ""))
+        return {"items": items, "tags": ME.all_tags()}
+    if action == "tags":
+        return {"tags": ME.all_tags()}
+    if action == "add_file":
+        return {"item": _b8b_call(lambda: ME.add_file(_audio_path(str(a.get("path") or "")), str(a.get("name") or ""),
+                                                      a.get("tags"), float(a.get("t0") or 0.0), float(a.get("t1") or 0.0)))}
+    if action == "add_synth":
+        return {"item": _b8b_call(lambda: ME.add_synth(str(a.get("kind") or ""), str(a.get("name") or ""), a.get("tags"),
+                                                       int(a.get("seed") or 0)))}
+    if action == "remote_search":
+        return _b8b_call(lambda: ME.remote_search(str(a.get("provider") or "openverse"), str(a.get("query") or ""),
+                                                  int(a.get("page") or 1)))
+    if action == "remote_add":
+        res = a.get("result")
+        if not isinstance(res, dict):
+            raise ToolError("result gerekli (remote_search sonucundaki öğe).")
+        return {"item": _b8b_call(lambda: ME.remote_add(res, str(a.get("name") or ""), a.get("tags")))}
+    if action == "remove":
+        return {"removed": ME.remove(str(a.get("item_id") or ""))}
+    if action == "update":
+        return {"item": _b8b_call(lambda: ME.update(str(a.get("item_id") or ""), a.get("name"), a.get("tags")))}
+    if action == "place":
+        pid = cur_pid(pid)
+        _, r = mutate(pid, "Meme sesi yerleştirildi", lambda pr: _b8b_call(lambda: ME.place(
+            pr, str(a.get("item_id") or ""), float(a.get("at") or 0.0),
+            _track(pr, a["track"])["id"] if a.get("track") else "", str(a.get("snap") or ""))))
+        return r
+    if action == "key_status":
+        return {"freesound_key": ME.freesound_has_key()}
+    raise ToolError("action: list | search | tags | add_file | add_synth | remote_search | remote_add | place | remove | update | key_status")
+
+
+@tool("kb_meme", "Meme ses paleti (yerel kitaplık; her öğenin lisansı görünür). action: 'list'/'search' (query, tag, source), "
+      "'tags', 'add_file' (kendi dosyan; lisans 'Kendi dosyam'), 'add_synth' (kind: air_horn | vinyl_scratch | boom | "
+      "whoosh | laser | riser | impact — Kami sentezi, CC0), 'remote_search' (provider openverse | freesound; YALNIZ CC0 / "
+      "kamu malı sonuçlar), 'remote_add' (result = remote_search öğesi; lisans yeniden doğrulanır, CC0 dışı reddedilir), "
+      "'place' (item_id → zaman çizelgesi at sn; 'Meme sesleri' kanalı; kb_undo geri alır), 'remove', 'update', "
+      "'key_status'. Freesound API anahtarı yalnız Kami arayüzünden girilir (DPAPI).", {
+          "action": {"type": "string", "enum": ["list", "search", "tags", "add_file", "add_synth", "remote_search",
+                                                "remote_add", "place", "remove", "update", "key_status"]},
+          "query": S_, "tag": S_, "source": {"type": "string", "enum": ["own", "synth", "freesound", "openverse"]},
+          "path": S_, "name": S_, "tags": {"type": "array", "items": {"type": "string"}},
+          "kind": {"type": "string", "enum": ["air_horn", "vinyl_scratch", "boom", "whoosh", "laser", "riser", "impact"]},
+          "provider": {"type": "string", "enum": ["openverse", "freesound"]}, "page": {"type": "integer"},
+          "result": {"type": "object"}, "item_id": S_, "at": N_, "track": TRACK, "snap": S_, "t0": N_, "t1": N_,
+          "pid": PID}, ["action"])
+def kb_meme(action: str, query: str = "", tag: str = "", source: str = "", path: str = "", name: str = "",
+            tags: list[str] | None = None, kind: str = "", provider: str = "", page: int = 1,
+            result: dict[str, Any] | None = None, item_id: str = "", at: float = 0.0, track: str = "", snap: str = "",
+            t0: float = 0.0, t1: float = 0.0, pid: str = "") -> dict:
+    a = {"query": query, "tag": tag, "source": source, "path": path, "name": name, "tags": tags, "kind": kind,
+         "provider": provider, "page": page, "result": result, "item_id": item_id, "at": at, "track": track,
+         "snap": snap, "t0": t0, "t1": t1}
+    r = b8b_meme(str(action), a, pid)
+    if action in ("list", "search"):
+        it = r["items"]
+        s = (f"{len(it)} ses: " + ", ".join(f"{x['name']} [{x['license_label']}]" for x in it[:10])) if it else "Palet boş."
+    elif action == "remote_search":
+        s = f"{len(r['results'])} CC0/kamu malı sonuç ({r['rejected']} lisans/uzunluk nedeniyle elendi)."
+    elif "item" in r:
+        s = f"'{r['item']['name']}' paletde ({r['item'].get('license_label') or r['item'].get('license')})."
+    elif action == "place":
+        s = f"'{r['item']['name']}' → {r['track']} @ {r['start']:.2f} sn; kb_undo geri alır."
+    else:
+        s = "Tamam."
+    return {"ok": True, **r, "summary": s}
+
+
+def b8b_convert(pid: str, target: str, action: str = "plan", opts: dict[str, Any] | None = None, prog=None,
+                cancel=None) -> dict[str, Any]:
+    from app.core import beat_convert as CV
+    pid = cur_pid(pid)
+    o = dict(opts or {})
+    inten = max(0.0, min(100.0, float(o.get("intensity") if o.get("intensity") is not None else 50.0)))
+    if action == "plan":
+        return _b8b_call(lambda: CV.plan(load(pid), target, inten))
+    if action != "apply":
+        raise ToolError("action: plan | apply")
+    pl = _b8b_call(lambda: CV.plan(load(pid), target, inten))
+    _b8_version(pid, f"Tarz dönüştürme öncesi ({pl['label']})")
+    plugs = _plugins()
+    _, r = mutate(pid, f"Tarz dönüştür: {pl['label']}", lambda pr: _b8b_call(lambda: CV.apply(pr, pl, plugs, prog, cancel)))
+    return dict(r, plan=pl)
+
+
+@tool("kb_style_convert", "Tarz dönüştürücü: 'bunu drill yap'. target: drill | hyperpop | lofi | slowed_reverb | nightcore | "
+      "phonk. action='plan' adımları gösterir (beat ton/tempo B6b, vokal zinciri tarzı, kanal efektleri, master tonu; "
+      "değiştirmez), 'apply' önce sürüm kaydeder sonra planı tek adımda uygular (kb_undo tek adımda geri alır), "
+      "'targets' hedefleri listeler. intensity 0-100 (vokal zinciri).", {
+          "target": {"type": "string", "enum": ["drill", "hyperpop", "lofi", "slowed_reverb", "nightcore", "phonk"]},
+          "action": {"type": "string", "enum": ["plan", "apply", "targets"]}, "intensity": N_, "wait": WAIT,
+          "pid": PID})
+def kb_style_convert(target: str = "", action: str = "plan", intensity: float | None = None, wait: float = JOB_WAIT,
+                     pid: str = "") -> dict:
+    from app.core import beat_convert as CV
+    if action == "targets" or not target:
+        return {"ok": True, "targets": [{"id": k, **v} for k, v in CV.TARGETS.items()],
+                "summary": "Hedefler: " + ", ".join(f"{k} ({v['label']})" for k, v in CV.TARGETS.items())}
+    if action == "plan":
+        pl = b8b_convert(pid, target, "plan", {"intensity": intensity})
+        return {"ok": True, "plan": pl, "summary": f"{pl['label']} planı: " + "; ".join(s["label"] for s in pl["steps"]) +
+                ((" — not: " + " ".join(pl["notes"])) if pl["notes"] else "")}
+    pid_ = cur_pid(pid)
+    holder: dict[str, Any] = {"pct": 0, "text": "Başlıyor…"}
+    return start_job("convert", lambda: dict(r := b8b_convert(pid_, target, "apply", {"intensity": intensity},
+                                                              _job_prog(holder)),
+                                             ok=True, summary=f"{r['label']} uygulandı: {r['bpm']} BPM {r['key'] or ''}; "
+                                                              f"{len(r['done'])} adım. kb_undo tek adımda geri alır."),
+                     wait, progress=lambda: dict(holder))
+
+
 # ================================================================ GERI AL
 @tool("kb_history", "Claude'un bu projede yaptığı son değişiklikler (geri alınabilir olanlar).", {"limit": {"type": "integer"}, "pid": PID})
 def kb_history(limit: int = 15, pid: str = "") -> dict:
@@ -4003,7 +4292,9 @@ INSTRUCTIONS = (
     "(yapımcı etiketi tara/sil), kb_finish_song (yayına hazırlık listesi + bounce + çıktılar). B7: kb_coach (kayıt sonrası koç "
     "raporu: ritim/seviye/nefes/oda + 1-3 öneri, gelişim). B8a: kb_mashup (çok parçalı mashup katmanı, ton/tempo otomatik), "
     "kb_sample_flip (BPM/ton + döngü adayları → klip/chop), kb_chop (chop pedi), kb_drop (süpürme, break, riser/impact, "
-    "pompa, saturasyon). Uzun işlerde job_id gelirse kb_job_status ile sor. Süreler saniye, seviyeler dB, pan -1..1.")
+    "pompa, saturasyon). B8b: kb_motion_fx (stutter, kelime tekrarı, adlib etiketi, ters adlib, tape-stop), kb_comedy "
+    "(drunk, cırtlak, robot, hard tune, fry, dramatik outro), kb_meme (CC0 meme ses paleti), kb_style_convert ('drill yap': "
+    "plan → uygula → kb_undo). Uzun işlerde job_id gelirse kb_job_status ile sor. Süreler saniye, seviyeler dB, pan -1..1.")
 
 
 def _io():
