@@ -14,7 +14,7 @@
   function bind() {
     if (!$("#roomOpenBtn")) return;
     $("#roomRelink").onclick = async () => { $("#roomLinkState").textContent = "· bağlanıyor…"; await slow("room_relink"); setTimeout(linkState, 2500); };
-    $("#roomLinkCopy").onclick = async () => { await linkState(); const u = $("#roomLinkCopy").dataset.url; if (u) { navigator.clipboard?.writeText(u).catch(() => api.copy_text(u)); toast("Oda linki kopyalandı"); } else toast("Önce odayı aç", true); };
+    $("#roomLinkCopy").onclick = async () => { await linkState(); const u = $("#roomLinkCopy").dataset.url; if (u) { const t = `${u}\nAçılmazsa: tarayıcıda Ayarlar > Gizlilik > Güvenli DNS > Cloudflare (1.1.1.1) seç, sonra tekrar dene.`; navigator.clipboard?.writeText(t).catch(() => api.copy_text(t)); toast("Davet kopyalandı (link + açılmazsa ne yapılacağı)"); } else toast("Önce odayı aç", true); };
     $("#settingsBtn")?.addEventListener("click", () => setTimeout(linkState, 80));
     $("#roomOpenBtn").onclick = () => slow("room_open", true);
     const pwState = async () => { const st = await api.get_settings(); $("#roomPwState").textContent = st.room_password_hash ? "· açık" : "· yok"; };

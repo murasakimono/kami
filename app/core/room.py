@@ -563,6 +563,11 @@ class RoomServer:
             return self._ice[1]
         except Exception as exc:
             log.warning("TURN kimligi alinamadi: %s", exc)
+            # O1: kimlik 24 sa gecerli; tazeleme basarisizsa eldeki (23 sa'ten yeni) kimlik kullanilmaya devam eder,
+            # 2 dk sonra yeniden denenir (eskiden sessizce yalniz STUN'a dusuluyordu -> ayni evdekiler baglanamiyordu)
+            if cached and time.time() - t < 23 * 3600:
+                self._ice = (time.time() - 12 * 3600 + 120, cached)
+                return cached
             return STUN
 
     def test_turn(self) -> dict[str, Any]:
@@ -580,7 +585,8 @@ class RoomServer:
         for _ in range(5):
             try:
                 req = urllib.request.Request(base.rstrip("/") + "/_kami/set", method="POST",
-                                             data=json.dumps({"target": target, "host": self.room.host_name if self.room else ""}).encode(),
+                                             data=json.dumps({"target": target, "host": self.room.host_name if self.room else "",
+                                                              "room": self.room.id if self.room else ""}).encode(),
                                              headers={"Content-Type": "application/json", "x-kami-key": key, "User-Agent": "Kami"})
                 with urllib.request.urlopen(req, timeout=10):
                     pass
@@ -643,6 +649,16 @@ class RoomServer:
                                  text=True, encoding="utf-8", errors="replace"))
             self.tunnel = p
             deadline = time.time() + 60
+
+            def _stall_guard():   # O1: cloudflared hic satir yazmadan takilirsa 'starting'de sonsuza kalmasin
+                time.sleep(62)
+                if self.tunnel is p and not self.public and p.poll() is None:
+                    log.warning("Kami Oda tuneli 60 sn'de adres vermedi; durduruluyor")
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
+            threading.Thread(target=_stall_guard, daemon=True).start()
             for line in p.stdout:
                 m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
                 if m:

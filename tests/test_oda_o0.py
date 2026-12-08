@@ -214,3 +214,86 @@ def test_worker_parses_and_has_fresh_retry():
 def test_kami_tani_bat():
     bat = (ROOT / "tools" / "Kami-Tani.bat").read_bytes()
     assert b"\r\n" in bat and b"#PSSTART" in bat and b"195.175.254.2" in bat and b"Set-Clipboard" in bat
+
+
+# ================================================================ O1 (Baglanti)
+def test_o1_ice_keeps_last_good_turn_on_failure(monkeypatch):
+    import time as _t
+    srv = room.RoomServer()
+    srv.turn_key = lambda: ("kid", "tok")
+    good = [{"urls": ["turn:turn.cloudflare.com:3478?transport=udp"], "username": "u", "credential": "c"}]
+    srv._ice = (_t.time() - 13 * 3600, good)                     # 12 sa'ten eski -> tazeleme denenecek
+    def boom(*a, **k):
+        raise OSError("ag yok")
+    monkeypatch.setattr(room.urllib.request, "urlopen", boom)
+    assert srv.ice() == good                                     # eskiden STUN'a dusuyordu
+    srv._ice = (_t.time() - 24 * 3600, good)                     # 23 sa'ten eski kimlik artik verilmez
+    assert srv.ice() == room.STUN
+
+
+def test_o1_publish_sends_room_id(monkeypatch):
+    srv = room.RoomServer()
+    srv.stable = lambda: ("https://kami-oda.x.workers.dev", "k")
+    srv.room = room.Room("Metehan", "roomabc123")
+    sent = {}
+    class R:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+    def fake(req, timeout=0):
+        sent.update(json.loads(req.data))
+        return R()
+    monkeypatch.setattr(room.urllib.request, "urlopen", fake)
+    srv._publish("https://a-b.trycloudflare.com")
+    assert sent["room"] == "roomabc123" and sent["target"].endswith("trycloudflare.com")
+
+
+def test_o1_client_diag_nettest_relay_present():
+    core = (WEB / "room-core.js").read_text(encoding="utf-8")
+    js = (WEB / "room.js").read_text(encoding="utf-8")
+    html = (WEB / "room.html").read_text(encoding="utf-8")
+    assert "KamiRoom.prototype.diag" in core and "KamiRoom.netTest" in core and "KamiRoom.grade" in core
+    assert "selectedCandidatePairId" in core and "concealedSamples" in core
+    assert 'iceTransportPolicy: this.relayOnly' in core and "_restartIce(P)" in core and "setConfiguration" in core
+    assert "function netPop" in js and "function runNetTest" in js and "relayOnly: !!PREF.relayOnly" in js
+    assert 'id="jnTest"' in html and 'id="sRelay"' in html and '<button type="button" class="rm-net" id="rmNet"' in html
+
+
+@pytest.mark.skipif(not NODE, reason="node yok")
+def test_o1_grade_thresholds():
+    js = r"""
+global.window = {}; require(process.argv[1]); const g = window.KamiRoom.grade;
+console.log(JSON.stringify([g({state:"connected",rtt:40,lossPct:0,jitter:5,concealPct:0}),
+  g({state:"connected",rtt:150,lossPct:0,jitter:5,concealPct:0}), g({state:"connected",rtt:40,lossPct:9,jitter:5,concealPct:0}),
+  g({state:"failed",rtt:0,lossPct:0,jitter:0,concealPct:0}), g(null)]));
+"""
+    out = subprocess.run([NODE, "-e", js, str(WEB / "room-core.js")], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == ["ok", "mid", "bad", "bad", "ok"]
+
+
+@pytest.mark.skipif(not NODE, reason="node yok")
+def test_o1_worker_ice_fallback():
+    """Worker: Kami yalniz STUN verirse ya da ulasilamazsa, gizliler varsa ve oda Kami'nin bildirdigi odaysa TURN uretir."""
+    w = (ROOT / "cloud" / "kami-oda-worker.js").as_uri()
+    js = """
+const calls = [];
+globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
+globalThis.fetch = async (u, init) => {
+  u = String(u); calls.push(u);
+  if (u.includes("rtc.live.cloudflare.com")) return new Response(JSON.stringify({ iceServers: [{ urls: ["turn:t:3478?transport=udp", "turn:t:53?transport=udp"], username: "u", credential: "c" }] }));
+  if (u.includes("/roomabc123/ice")) return new Response(JSON.stringify({ iceServers: [{ urls: "stun:x" }] }));
+  if (u.includes("/otherroom1/ice")) return new Response(JSON.stringify({ iceServers: [{ urls: "stun:x" }] }));
+  return new Response("x", { status: 404 });
+};
+const kv = { target: "https://a-b.trycloudflare.com", room: "roomabc123" };
+const env = { ROOM: { get: async (k) => kv[k] ?? null, put: async (k, v) => { kv[k] = v; } }, SET_KEY: "s", CF_TURN_KEY_ID: "kid", CF_TURN_API_TOKEN: "tok" };
+const mod = await import(%s);
+const r1 = await (await mod.default.fetch(new Request("https://w.workers.dev/roomabc123/ice"), env)).json();
+const r2 = await (await mod.default.fetch(new Request("https://w.workers.dev/otherroom1/ice"), env)).json();
+const env2 = { ...env, CF_TURN_KEY_ID: "" };
+console.log(JSON.stringify({ turn: JSON.stringify(r1).includes("turn:t:3478"), no53: !JSON.stringify(r1).includes(":53"),
+  other: JSON.stringify(r2).includes("turn:") }));
+""" % json.dumps(w)
+    out = subprocess.run([NODE, "--input-type=module", "-e", js], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == {"turn": True, "no53": True, "other": False}

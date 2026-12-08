@@ -34,7 +34,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .rm-logo { font-family: "Damnation", sans-serif; font-size: 22px; color: #C4B5FD; white-space: nowrap; }
 .rm-logo b { font-family: "Chakra Petch"; font-size: 11px; letter-spacing: 4px; color: var(--em); vertical-align: middle; }
 .rm-count { color: var(--mute); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.rm-net { width: 9px; height: 9px; border-radius: 50%; background: #555; flex: none; }
+.rm-net { width: 9px; height: 9px; border-radius: 50%; background: #555; flex: none; border: 0; padding: 0; cursor: pointer; outline-offset: 3px; }
 .rm-net.ok { background: var(--em); box-shadow: 0 0 8px var(--em); } .rm-net.mid { background: #F5B94A; } .rm-net.bad { background: var(--err); }
 .sp { flex: 1; }
 .rm-invite { display: flex; gap: 6px; min-width: 0; }
@@ -305,3 +305,18 @@ body.rm-mini .rm-stage:not(.hasvid) .tk b { font-size: 11px; max-width: 70px; ov
 .rm-volrow input { flex: 1; accent-color: var(--violet); }
 .rm-volrow span { font-size: 11px; color: var(--mute); min-width: 38px; text-align: right; }
 .rm-volmute { justify-self: start; font-size: 11px; padding: 4px 10px; }
+
+/* O1: baglanti paneli + ag testi (yalniz noktaya tiklayinca; arayuzu kalabaliklastirmaz) */
+.rm-netpop { position: fixed; z-index: 40; width: 320px; max-height: 70vh; overflow: auto; padding: 12px 14px; display: grid; gap: 10px; background: rgba(11, 8, 17, .96); border: 1px solid rgba(255, 255, 255, .08); clip-path: var(--cut); }
+.np-head { display: grid; gap: 2px; } .np-head small { color: var(--mute); font-size: 11px; }
+.np-list { display: grid; gap: 8px; }
+.np-row { display: grid; grid-template-columns: 10px 1fr; column-gap: 8px; row-gap: 2px; align-items: center; }
+.np-row i { width: 8px; height: 8px; border-radius: 50%; background: var(--em); grid-row: span 2; }
+.np-row.mid i { background: #F5B94A; } .np-row.bad i { background: var(--err); }
+.np-row b { font-size: 12.5px; } .np-row span, .np-row small { grid-column: 2; font-size: 11px; color: var(--mute); }
+.np-row em { grid-column: 2; font-size: 11px; font-style: normal; color: #F5B94A; }
+.np-empty { color: var(--mute); font-size: 12px; margin: 0; }
+.np-act { display: flex; gap: 8px; } .np-act button { font-size: 11.5px; padding: 5px 10px; }
+.rm-nettest { font-size: 12px; } .rm-nettest ul { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 4px; }
+.rm-nettest b.ok { color: var(--em); } .rm-nettest b.bad { color: var(--err); } .rm-nettest p { margin: 0; color: var(--mute); }
+.jn-test { background: none; border: 0; color: var(--mute); font-size: 12px; text-decoration: underline; cursor: pointer; padding: 4px 0 0; }

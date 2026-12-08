@@ -32,6 +32,8 @@ async function init() {
   if (kami?.host) { $("jnName").value = kami.name || PREF.name || S.host; if (PREF.autojoin !== false) join(); }
 }
 $("jnGo").onclick = () => join();
+$("jnTest").onclick = () => runNetTest($("jnTestOut"));
+$("rmNet").onclick = (e) => { e.stopPropagation(); netPop(); };
 $("jnName").addEventListener("keydown", (e) => e.key === "Enter" && join());
 
 async function roomKey() {   // ev sahibi (Kami penceresi) sifreyi bilmeden girer; misafir oturum cerezi veya baslik kullanir
@@ -66,7 +68,7 @@ async function join() {
   try { await buildMic(); } catch (e) {
     $("jnErr").textContent = "Mikrofona izin verilmedi; yalnızca dinleyici olarak giriyorsun.";
   }
-  S.core = new KamiRoom({ base: BASE, name, key: S.key, kind: "user", quality: PREF.q || "auto", micHiFi: !!PREF.micHi, on: {
+  S.core = new KamiRoom({ base: BASE, name, key: S.key, kind: "user", quality: PREF.q || "auto", micHiFi: !!PREF.micHi, relayOnly: !!PREF.relayOnly, on: {
     roster: onRoster, events: onEvents, track: onTrack, trackgone: onTrackGone, peergone: onPeerGone,
     peerstate: () => netDot(), msg: onAppMsg, bin: onBin, error: () => toast("Bağlantı koptu, yeniden deneniyor…"),
   } });
@@ -602,7 +604,71 @@ async function statsLoop() {
     }
     if (s.rtt > 250) worst = "bad"; else if (s.rtt > 120 && worst === "ok") worst = "mid";
   }
+  // O1: sesli odada da (video yokken) her es icin ses kaybi / jitter / kesinti / yol tipi
+  S.diag ||= new Map();
+  for (const id of [...(S.core?.peers.keys() || [])]) {
+    const d = await S.core.diag(id); if (!d) continue;
+    S.diag.set(id, d);
+    const g = KamiRoom.grade(d);
+    if (g === "bad") worst = "bad"; else if (g === "mid" && worst === "ok") worst = "mid";
+  }
+  for (const k of [...S.diag.keys()]) if (!S.core?.peers.has(k)) S.diag.delete(k);
   netDot(worst);
+  if ($("netPop")) netPopRender();
+}
+const PATH_TR = { lan: "Doğrudan (aynı ağ)", direct: "Doğrudan (internet)", relay: "Aktarma sunucusu (röle)", "": "kuruluyor…" };
+function netHint(d) {
+  if (["failed", "disconnected"].includes(d.state)) return S.core?.hasTurn() ? "Bağlantı koptu, yeniden kuruluyor…" : "Bağlantı kurulamadı: TURN aktarma sunucusu yok (Kami ayarlarından ekle).";
+  if (d.concealPct > 5 || d.lossPct > 8) return "Ses kesiliyor: paket kaybı yüksek (Wi-Fi zayıf olabilir).";
+  if (d.rtt > 250) return "Gecikme yüksek.";
+  if (d.limit === "bandwidth") return "Yükleme hızın yayına yetmiyor; kalite düşürülüyor.";
+  if (d.limit === "cpu") return "İşlemci yetmiyor; kalite düşürülüyor.";
+  return "";
+}
+function netPopRender() {
+  const pop = $("netPop"); if (!pop) return;
+  const rows = [...(S.diag || new Map())].map(([id, d]) => {
+    const name = S.roster.find((p) => p.id === id)?.name || "?", g = KamiRoom.grade(d), h = netHint(d);
+    const proto = d.path === "relay" ? ` · ${(d.relayProto || d.proto || "").toUpperCase()}` : "";
+    return `<div class="np-row ${g}"><i></i><b>${esc(name)}</b><span>${esc(PATH_TR[d.path] || d.path)}${esc(proto)}</span>` +
+      `<small>${d.rtt} ms · kayıp %${d.lossPct} · jitter ${d.jitter} ms${d.outKbps ? ` · yükleme ${Math.round(d.outKbps / 100) / 10} Mbps` : ""}</small>${h ? `<em>${esc(h)}</em>` : ""}</div>`;
+  });
+  pop.querySelector(".np-list").innerHTML = rows.join("") || `<p class="np-empty">Odada başka kimse yok.</p>`;
+  pop.querySelector(".np-turn").textContent = S.core?.hasTurn() ? "TURN aktarma sunucusu: hazır" : "TURN aktarma sunucusu: yok (doğrudan bağlanamayanlar giremez)";
+}
+function netReport() {
+  const o = { t: new Date().toISOString(), ua: navigator.userAgent, turn: !!S.core?.hasTurn(), relayOnly: !!PREF.relayOnly,
+    peers: [...(S.diag || new Map())].map(([id, d]) => ({ name: S.roster.find((p) => p.id === id)?.name || "?", ...d })), test: S.lastNetTest || null };
+  return JSON.stringify(o, null, 1);
+}
+async function runNetTest(box) {
+  box.hidden = false; box.innerHTML = `<p>Test ediliyor… (10-20 sn)</p>`;
+  let ice = S.core?.ice?.length ? S.core.ice : [];
+  if (!ice.length) { try { ice = (await (await fetch(BASE + "ice", { cache: "no-store", credentials: "same-origin" })).json()).iceServers || []; } catch { ice = []; } }
+  const r = await KamiRoom.netTest(ice);
+  S.lastNetTest = r;
+  const ok = (b) => (b ? `<b class="ok">✓</b>` : `<b class="bad">✕</b>`);
+  const natTr = { symmetric: "Simetrik NAT (doğrudan bağlantı zor, TURN gerekir)", cone: "Normal NAT (doğrudan bağlanabilir)", "cone?": "Muhtemelen normal NAT", "?": "Belirlenemedi" };
+  const turnRows = r.turn.length ? r.turn.map((t) => `<li>${ok(t.ok)} TURN ${t.kind}</li>`).join("") : `<li>${ok(false)} TURN adresi yok</li>`;
+  const anyTurn = r.turn.some((t) => t.ok);
+  const verdict = !r.udp && !anyTurn ? "UDP kapalı ve TURN'e ulaşılamıyor: bu ağdan sesli bağlantı kurulamaz (mobil veriyle dene)."
+    : !r.udp ? "UDP kapalı: ses TURN üzerinden (TCP/TLS) gidecek." : r.nat === "symmetric" && !anyTurn ? "Simetrik NAT ve TURN yok: bazı kişilere bağlanamayabilirsin." : "Bağlantın odaya uygun görünüyor.";
+  box.innerHTML = `<ul><li>${ok(r.udp)} UDP (doğrudan ses)</li><li>${ok(r.nat !== "symmetric")} ${esc(natTr[r.nat] || r.nat)}</li>${turnRows}</ul><p>${esc(verdict)}</p>`;
+}
+function netPop() {
+  let pop = $("netPop");
+  if (pop) { pop.remove(); return; }
+  pop = document.createElement("div"); pop.id = "netPop"; pop.className = "rm-netpop";
+  pop.innerHTML = `<div class="np-head"><b>Bağlantı</b><small class="np-turn"></small></div><div class="np-list"></div>` +
+    `<div class="np-act"><button type="button" class="np-test">Bağlantıyı test et</button><button type="button" class="np-copy">Rapor kopyala</button></div><div class="rm-nettest" hidden></div>`;
+  pop.addEventListener("click", (e) => e.stopPropagation());
+  pop.querySelector(".np-test").onclick = () => runNetTest(pop.querySelector(".rm-nettest"));
+  pop.querySelector(".np-copy").onclick = () => { const t = netReport(); navigator.clipboard?.writeText(t).catch(() => window.pywebview?.api?.copy_text?.(t)); toast("Bağlantı raporu kopyalandı"); };
+  document.body.appendChild(pop);
+  const a = $("rmNet").getBoundingClientRect();
+  pop.style.top = (a.bottom + 8) + "px"; pop.style.left = Math.max(8, Math.min(a.left - 140, innerWidth - 336)) + "px";
+  netPopRender();
+  setTimeout(() => document.addEventListener("click", function off() { pop.remove(); document.removeEventListener("click", off); }), 0);
 }
 function netDot(w) {
   const el = $("rmNet");
@@ -696,6 +762,8 @@ function setupSettings() {
   $("bSet").onclick = (e) => { e.stopPropagation(); $("set").hidden = !$("set").hidden; if (!$("set").hidden) listMics($("sMic")); };
   document.addEventListener("click", (e) => { if (!e.target.closest("#set") && !e.target.closest("#bSet")) $("set").hidden = true; });
   $("sNs").value = PREF.ns || "rnnoise";
+  $("sRelay").checked = !!PREF.relayOnly;
+  $("sRelay").onchange = (e) => { PREF.relayOnly = e.target.checked; save(); toast("Odaya yeniden girince geçerli olur"); };
   $("sMicHi").checked = !!PREF.micHi;
   $("sMicHi").onchange = (e) => { PREF.micHi = e.target.checked; save(); S.core?.setMicHiFi(PREF.micHi); };
   if ($("sGate")) {

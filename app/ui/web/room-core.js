@@ -46,6 +46,8 @@
       this.myQ = o.quality || "src";              // aldigim yayinlar icin istedigim kalite
       this.key = o.key || "";                     // host token veya istege bagli anahtar (baslikta tasinir)
       this.micHiFi = !!o.micHiFi;                 // "yuksek kalite mikrofon" (128k); varsayilan 64k konusma
+      this.relayOnly = !!o.relayOnly;             // O1: yalniz TURN (IP gizleme / role testi)
+      this.iceAt = 0;                             // ICE listesini son alma zamani (TURN kimligi tazeleme)
     }
     setMicHiFi(on) { this.micHiFi = !!on; for (const P of this.peers.values()) this._applyQ(P); }
     url(p) { return this.base + p; }
@@ -63,8 +65,22 @@
       }
       return null;
     }
+    async fetchIce() {
+      try {
+        const j = await (await fetch(this.url("ice"), { cache: "no-store", credentials: "same-origin", headers: this._headers() })).json();
+        if (Array.isArray(j.iceServers) && j.iceServers.length) { this.ice = j.iceServers; this.iceAt = Date.now(); }
+      } catch { /* eldeki liste kalir */ }
+      return this.ice;
+    }
+    hasTurn() { return this.ice.some((s) => [].concat(s.urls || s.url || []).some((u) => /^turns?:/i.test(u))); }
+    // O1: ICE yeniden baslatmadan once TURN kimligini tazele (uzun oturumda kimlik suresi dolmus olabilir)
+    async _restartIce(P) {
+      if (Date.now() - this.iceAt > 3600_000) await this.fetchIce();
+      try { P.pc.setConfiguration({ ...P.pc.getConfiguration(), iceServers: this.ice }); } catch { /* eski tarayici */ }
+      P.pc.restartIce?.();
+    }
     async join() {
-      try { this.ice = (await (await fetch(this.url("ice"), { cache: "no-store", credentials: "same-origin", headers: this._headers() })).json()).iceServers || []; } catch { this.ice = []; }
+      await this.fetchIce();
       this.alive = true;
       this._loop();
       this._beat = setInterval(() => this.post("me", {}), 15000);
@@ -117,7 +133,7 @@
       if (this.peers.size !== before) for (const P of this.peers.values()) this._applyQ(P);   // kisi sayisi degisti: kaliteyi yeniden ayarla
     }
     _peer(id) {
-      const pc = new RTCPeerConnection({ iceServers: this.ice, bundlePolicy: "max-bundle" });
+      const pc = new RTCPeerConnection({ iceServers: this.ice, bundlePolicy: "max-bundle", iceTransportPolicy: this.relayOnly && this.hasTurn() ? "relay" : "all" });
       const P = { pc, polite: this.id > id, making: false, ignore: false, meta: {}, q: "src", senders: new Map() };
       this.peers.set(id, P);
       // dogrudan veri kanali (sunucusuz): cizim, dosya. Iki taraf da ayni id ile acar, muzakere yarisi olmaz.
@@ -160,8 +176,8 @@
         this.on.peerstate?.(id, pc.connectionState);
         const st = pc.connectionState;
         clearTimeout(P.heal);
-        if (st === "failed") { pc.restartIce?.(); P.heal = setTimeout(() => this._reset(id, true), 9000); }
-        else if (st === "disconnected") P.heal = setTimeout(() => { if (pc.connectionState === "disconnected") pc.restartIce?.(); }, 4000);
+        if (st === "failed") { this._restartIce(P); P.heal = setTimeout(() => this._reset(id, true), 9000); }
+        else if (st === "disconnected") P.heal = setTimeout(() => { if (pc.connectionState === "disconnected") this._restartIce(P); }, 4000);
       };
       for (const [sid, L] of this.local) this._addTo(P, sid, L);
       return P;
@@ -330,6 +346,71 @@
       return out;
     }
   }
+  // O1: ayrintili baglanti olcumu (sesli odada da): yol tipi, RTT, ses kaybi/jitter/kesinti, yukleme, sinir nedeni
+  KamiRoom.prototype.diag = async function (id) {
+    const P = this.peers.get(id); if (!P) return null;
+    const d = { state: P.pc.connectionState, path: "", proto: "", relayProto: "", rtt: 0, lossPct: 0, jitter: 0, concealPct: 0, outKbps: 0, limit: "", enc: "" };
+    let st; try { st = await P.pc.getStats(); } catch { return d; }
+    let pair = null, aIn = null, rIn = null, vOut = null;
+    st.forEach((s) => {
+      if (s.type === "transport" && s.selectedCandidatePairId) pair = st.get(s.selectedCandidatePairId) || pair;
+      else if (s.type === "inbound-rtp" && s.kind === "audio") aIn = s;
+      else if (s.type === "remote-inbound-rtp" && s.kind === "audio") rIn = s;
+      else if (s.type === "outbound-rtp" && s.kind === "video") vOut = s;
+    });
+    if (!pair) st.forEach((s) => { if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") pair = s; });
+    if (pair) {
+      d.rtt = Math.round((pair.currentRoundTripTime || 0) * 1000);
+      d.outKbps = Math.round((pair.availableOutgoingBitrate || 0) / 1000);
+      const lc = st.get(pair.localCandidateId), rc = st.get(pair.remoteCandidateId), t = [lc?.candidateType, rc?.candidateType];
+      d.path = t.includes("relay") ? "relay" : (t.every((x) => x === "host") ? "lan" : "direct");
+      d.proto = lc?.protocol || ""; d.relayProto = lc?.relayProtocol || "";
+    }
+    if (aIn) {
+      const pv = P._aPrev || {}, lost = (aIn.packetsLost || 0) - (pv.lost || 0), recv = (aIn.packetsReceived || 0) - (pv.recv || 0);
+      const cs = (aIn.concealedSamples || 0) - (pv.cs || 0), ts = (aIn.totalSamplesReceived || 0) - (pv.ts || 0);
+      d.lossPct = recv + lost > 0 ? Math.max(0, Math.round((lost * 1000) / (recv + lost)) / 10) : 0;
+      d.concealPct = ts > 0 ? Math.max(0, Math.round((cs * 1000) / ts) / 10) : 0;
+      d.jitter = Math.round((aIn.jitter || 0) * 1000);
+      P._aPrev = { lost: aIn.packetsLost || 0, recv: aIn.packetsReceived || 0, cs: aIn.concealedSamples || 0, ts: aIn.totalSamplesReceived || 0 };
+    }
+    if (!d.rtt && rIn?.roundTripTime) d.rtt = Math.round(rIn.roundTripTime * 1000);
+    if (vOut) { d.limit = vOut.qualityLimitationReason && vOut.qualityLimitationReason !== "none" ? vOut.qualityLimitationReason : ""; d.enc = vOut.encoderImplementation || ""; }
+    return d;
+  };
+  KamiRoom.grade = function (d) {   // ok | mid | bad
+    if (!d) return "ok";
+    if (["failed", "disconnected"].includes(d.state) || d.rtt > 250 || d.lossPct > 8 || d.concealPct > 5) return "bad";
+    if (d.rtt > 120 || d.lossPct > 3 || d.jitter > 30 || d.concealPct > 2) return "mid";
+    return "ok";
+  };
+  // O1: katilmadan once ag testi. NAT tipi (iki STUN) + her TURN adresi icin yalniz-role aday toplama.
+  KamiRoom.netTest = async function (iceServers, ms = 5000) {
+    const gather = (cfg) => new Promise((res) => {
+      let pc; const cands = [];
+      try { pc = new RTCPeerConnection(cfg); } catch { res(cands); return; }
+      pc.createDataChannel("t");
+      const done = () => { try { pc.close(); } catch { /* yok */ } res(cands); };
+      const tm = setTimeout(done, ms);
+      pc.onicecandidate = (e) => { if (e.candidate) cands.push(e.candidate); else { clearTimeout(tm); done(); } };
+      pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => { clearTimeout(tm); done(); });
+    });
+    const out = { udp: false, nat: "?", turn: [] };
+    const stuns = [{ urls: "stun:stun.cloudflare.com:3478" }, { urls: "stun:stun.l.google.com:19302" }];
+    const c1 = await gather({ iceServers: stuns });
+    const srflx = c1.filter((c) => c.type === "srflx");
+    out.udp = srflx.length > 0;
+    if (srflx.length >= 2) out.nat = new Set(srflx.map((c) => c.port)).size > 1 ? "symmetric" : "cone";
+    else if (srflx.length === 1) out.nat = "cone?";
+    const turns = [];
+    for (const s of iceServers || []) for (const u of [].concat(s.urls || s.url || [])) if (/^turns?:/i.test(u)) turns.push({ ...s, urls: u });
+    for (const t of turns.slice(0, 6)) {
+      const c = await gather({ iceServers: [t], iceTransportPolicy: "relay" });
+      const kind = /^turns:/i.test(t.urls) ? "TLS" : /transport=tcp/i.test(t.urls) ? "TCP" : "UDP";
+      out.turn.push({ url: t.urls, kind, ok: c.some((x) => x.type === "relay") });
+    }
+    return out;
+  };
   window.KamiRoom = KamiRoom;
   window.KamiRoomQuality = QUALITY;
   window.KamiRoomMunge = mungeOpus;   // test icin
