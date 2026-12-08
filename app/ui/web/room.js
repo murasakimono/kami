@@ -513,6 +513,7 @@ function setPersonVol(p, v) {
   if (r) { r.value = v; r.title = `Ses %${Math.round(v * 100)}`; }
 }
 function volPop(chip, p) {
+  $("netPop")?.remove();
   let pop = $("volPop");
   if (pop && pop.dataset.id === String(p.id)) { pop.remove(); return; }
   pop?.remove();
@@ -649,13 +650,14 @@ async function runNetTest(box) {
   S.lastNetTest = r;
   const ok = (b) => (b ? `<b class="ok">✓</b>` : `<b class="bad">✕</b>`);
   const natTr = { symmetric: "Simetrik NAT (doğrudan bağlantı zor, TURN gerekir)", cone: "Normal NAT (doğrudan bağlanabilir)", "cone?": "Muhtemelen normal NAT", "?": "Belirlenemedi" };
-  const turnRows = r.turn.length ? r.turn.map((t) => `<li>${ok(t.ok)} TURN ${t.kind}</li>`).join("") : `<li>${ok(false)} TURN adresi yok</li>`;
+  const turnRows = r.turn.length ? r.turn.map((t) => `<li>${ok(t.ok)} TURN ${t.kind} · port ${esc((t.url.match(/:(\d+)(?:\?|$)/) || [])[1] || "?")}</li>`).join("") : `<li>${ok(false)} TURN adresi yok</li>`;
   const anyTurn = r.turn.some((t) => t.ok);
   const verdict = !r.udp && !anyTurn ? "UDP kapalı ve TURN'e ulaşılamıyor: bu ağdan sesli bağlantı kurulamaz (mobil veriyle dene)."
     : !r.udp ? "UDP kapalı: ses TURN üzerinden (TCP/TLS) gidecek." : r.nat === "symmetric" && !anyTurn ? "Simetrik NAT ve TURN yok: bazı kişilere bağlanamayabilirsin." : "Bağlantın odaya uygun görünüyor.";
   box.innerHTML = `<ul><li>${ok(r.udp)} UDP (doğrudan ses)</li><li>${ok(r.nat !== "symmetric")} ${esc(natTr[r.nat] || r.nat)}</li>${turnRows}</ul><p>${esc(verdict)}</p>`;
 }
 function netPop() {
+  $("volPop")?.remove();   // iki panel ust uste binmesin
   let pop = $("netPop");
   if (pop) { pop.remove(); return; }
   pop = document.createElement("div"); pop.id = "netPop"; pop.className = "rm-netpop";
