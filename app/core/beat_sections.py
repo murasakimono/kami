@@ -348,7 +348,9 @@ def analyze_project(pid: str, path: str = "") -> dict[str, Any]:
         if not res.get("ok"):
             return res
         res.update({"bpm": round(bpm, 1) if bpm > 0 else 0.0, "key": key.get("key", ""),
-                    "camelot": key.get("camelot", ""), "path": path})
+                    "camelot": key.get("camelot", ""), "key_conf": float(key.get("conf") or 0.0),
+                    "key_uncertain": bool(key.get("uncertain", False)), "key_candidates": key.get("candidates", []),
+                    "path": path})
         return res
     except Exception as exc:
         log.exception("Beat analizi hatasi")

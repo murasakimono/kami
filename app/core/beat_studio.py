@@ -889,6 +889,9 @@ def add_take_to_track(pid: str, track_id: str, audio_path: str, label: str = "",
                 if kinfo.get("key"):
                     proj["key"] = kinfo["key"]
                     proj["key_known"] = True      # B2: Graillon/MAutoPitch gami icin ton biliniyor
+                    proj["key_conf"] = float(kinfo.get("conf") or 0.0)            # B8b: arayuzde "ton belirsiz"
+                    proj["key_uncertain"] = bool(kinfo.get("uncertain", False))
+                    proj["key_candidates"] = list(kinfo.get("candidates") or [])[:3]
                     beat_tune.sync_scales(proj)   # B4: VST/yerlesik ton adimlarinin gami yeni tona
             save_project(proj)
             return {"ok": True, "project": proj, "take": take, "clip": clip}

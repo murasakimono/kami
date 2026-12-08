@@ -650,6 +650,7 @@ def apply_op(proj: dict[str, Any], op: str, a: dict[str, Any]) -> dict[str, Any]
             key = beat_pitch.key_name(k[0], k[1]) if k else key
             proj["key"] = key
             proj["key_known"] = True
+            proj["key_uncertain"] = False      # B8b: kullanici secti -> belirsiz degil
         else:
             proj["key_known"] = False
         return {"key": key, "sync": sync_scales(proj, force=bool(a.get("force")))}

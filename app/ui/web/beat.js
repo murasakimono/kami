@@ -744,7 +744,8 @@
   function renderProject() {
     if (!PROJ) return;
     syncLoopUi();
-    $("#metaPill").textContent = `${Math.round(PROJ.bpm || 120)} BPM · ${PROJ.key || "—"}`;
+    $("#metaPill").textContent = `${Math.round(PROJ.bpm || 120)} BPM · ${PROJ.key || "—"}${PROJ.key_uncertain ? " (ton belirsiz)" : ""}`;
+    $("#metaPill").title = PROJ.key_uncertain ? `Ton belirsiz (güven ${(+PROJ.key_conf || 0).toFixed(2)}); adaylar: ${(PROJ.key_candidates || []).map((c) => c.key).join(" / ")}. Ton/Zamanlama > gamı seç.` : "";
     if (document.activeElement !== $("#lyrInput")) $("#lyrInput").value = PROJ.lyrics || "";
     $("#abToggle").disabled = !refOf();
     syncLatUi();

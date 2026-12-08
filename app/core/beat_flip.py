@@ -36,7 +36,7 @@ from typing import Any, Callable
 
 log = logging.getLogger(__name__)
 
-AN_VER = 1
+AN_VER = 2                      # B8b: 3'lu tempo sinifi + harmonik bastirilmis ton (eski onbellek gecersiz)
 SR = 48000
 LOOP_BARS = (1, 2, 4)
 LOOP_TOP = 12
@@ -239,15 +239,28 @@ def _separate(orig: str, part: str, progress=None, cancel=None) -> str:
 def layer_plan(meta: dict[str, Any], proj_bpm: float, proj_key: str) -> dict[str, Any]:
     """meta -> {ratio, semi, mult, ratio_auto, semi_auto} (ince ayar dahil)."""
     from app.core import beat_beatproc as BP
+    key_unc = key_uncertain(meta)
     if meta.get("match", True):
         ra, mult = match_ratio(meta.get("bpm"), proj_bpm)
-        sa = match_semi(str(meta.get("key") or ""), proj_key)
+        # B8b: ton guveni dusukse (< KEY_UNCERTAIN) ton eslemesi otomatik yapilmaz; kullanici semi_fine ile secer
+        sa = 0 if key_unc else match_semi(str(meta.get("key") or ""), proj_key)
     else:
         ra, mult, sa = 1.0, 1.0, 0
     ratio = ra * (1.0 + _num(meta.get("tempo_fine"), 0.0) / 100.0)
     semi = sa + _num(meta.get("semi_fine"), 0.0)
     return {"ratio": _r(max(BP.RATIO_MIN, min(BP.RATIO_MAX, ratio))), "semi": round(max(-BP.SEMI_MAX, min(BP.SEMI_MAX, semi)), 2),
-            "mult": mult, "ratio_auto": ra, "semi_auto": sa}
+            "mult": mult, "ratio_auto": ra, "semi_auto": sa, "key_uncertain": key_unc}
+
+
+def key_uncertain(meta: dict[str, Any]) -> bool:
+    """Ton belirsiz mi (B8b): key_uncertain bayragi ya da key_conf < KEY_UNCERTAIN; eski meta (conf yok) -> belirsiz degil."""
+    from app.core import kami_beat
+    if not str(meta.get("key") or ""):
+        return True
+    if "key_uncertain" in meta:
+        return bool(meta.get("key_uncertain"))
+    c = meta.get("key_conf")
+    return c is not None and _num(c, 1.0) < kami_beat.KEY_UNCERTAIN
 
 
 def _render_layer(meta: dict[str, Any], plan: dict[str, Any], progress=None, cancel=None) -> tuple[str, dict[str, Any] | None]:
@@ -314,6 +327,7 @@ def mashup_add(proj: dict[str, Any], path: str, part: str = "full", match: bool 
     anchor = org + math.ceil((at - org) / bar - 1e-6) * bar if at > org else org
     meta: dict[str, Any] = {"orig": orig, "sha": an["sha"], "part": part, "src": src, "bpm": an["bpm"],
                             "bpm_conf": an["bpm_conf"], "key": an["key"], "key_conf": an["key_conf"],
+                            "key_uncertain": bool(an.get("key_uncertain", _num(an.get("key_conf"), 1.0) < 0.4)),
                             "downbeat": an["downbeat"], "match": bool(match), "semi_fine": _num(semi_fine, 0.0),
                             "tempo_fine": max(-25.0, min(25.0, _num(tempo_fine, 0.0))), "nudge_beats": _num(nudge_beats, 0.0),
                             "align": bool(align), "anchor": _r(anchor), "repeats": max(1, int(_num(repeats, 1)))}
@@ -348,7 +362,8 @@ def mashup_add(proj: dict[str, Any], path: str, part: str = "full", match: bool 
     tr.setdefault("clips", []).extend(clips)
     prog(1.0, "Hazır")
     return {"track": tr["id"], "clips": [c["id"] for c in clips], "plan": plan, "meta": meta,
-            "analysis": {k: an.get(k) for k in ("bpm", "bpm_conf", "key", "key_conf", "downbeat", "first_beat", "db_conf")}}
+            "analysis": {k: an.get(k) for k in ("bpm", "bpm_conf", "key", "key_conf", "key_uncertain", "key_candidates",
+                                                "downbeat", "first_beat", "db_conf")}}
 
 
 def mashup_update(proj: dict[str, Any], track: str, match: bool | None = None, semi_fine: float | None = None,

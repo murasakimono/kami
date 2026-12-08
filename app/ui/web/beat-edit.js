@@ -117,7 +117,8 @@
         b.hidden = true;
         const i = r.info, pl = i.plan, m = i.meta;
         const half = pl.mult === 0.5 ? " (yarı tempo)" : pl.mult === 2 ? " (çift tempo)" : "";
-        host.setStatus(`✓ Katman: ${m.bpm} BPM (güven ${(+m.bpm_conf).toFixed(2)}), ${m.key || "?"} (güven ${(+m.key_conf).toFixed(2)}) → oran ${(+pl.ratio).toFixed(3)}${half}, ton ${pl.semi > 0 ? "+" : ""}${pl.semi}`);
+        const kun = pl.key_uncertain ? " — ton belirsiz: ton eşlemesi yapılmadı, katman ayarından yarım tonu seç" : "";
+        host.setStatus(`✓ Katman: ${m.bpm} BPM (güven ${(+m.bpm_conf).toFixed(2)}), ${m.key || "?"} (güven ${(+m.key_conf).toFixed(2)}) → oran ${(+pl.ratio).toFixed(3)}${half}, ton ${pl.semi > 0 ? "+" : ""}${pl.semi}${kun}`);
       };
       place(b);
     }
@@ -130,6 +131,7 @@
       const body = b.querySelector(".kb-b6b-body");
       body.innerHTML = `
         <div class="kb-b6b-now"><span class="kb-mut">Kaynak</span><b>${esc(String(m.bpm))} BPM · ${esc(m.key || "?")}</b><span class="kb-mut">güven ${(+m.bpm_conf).toFixed(2)} / ${(+m.key_conf).toFixed(2)}</span></div>
+        ${m.key_uncertain ? `<div class="kb-b6b-warn">Ton belirsiz (güven &lt; 0.40): otomatik ton eşlemesi yapılmadı — yarım tonu kulağınla seç.</div>` : ""}
         <label class="kb-chk"><input type="checkbox" data-l="match" ${m.match !== false ? "checked" : ""}><span>Projeye eşle (oto: ${m.semi_auto > 0 ? "+" : ""}${m.semi_auto ?? 0} yt, ${m.mult === 0.5 ? "yarı tempo" : m.mult === 2 ? "çift tempo" : "aynı tempo"})</span></label>
         <label class="kb-ref-row"><span>Yarım ton</span><input type="range" min="-6" max="6" step="1" value="${+m.semi_fine || 0}" data-l="semi"><b data-l="semiL">${(+m.semi_fine || 0) > 0 ? "+" : ""}${+m.semi_fine || 0}</b></label>
         <label class="kb-ref-row"><span>Tempo</span><input type="range" min="-10" max="10" step="0.1" value="${+m.tempo_fine || 0}" data-l="tempo"><b data-l="tempoL">${(+m.tempo_fine || 0).toFixed(1)}%</b></label>
@@ -171,7 +173,8 @@
       const loops = r.loops || [];
       body.querySelector('[data-f="res"]').innerHTML = `
         <div class="kb-b6b-now"><b>${esc(String(r.bpm))} BPM</b><span class="kb-mut">güven ${(+r.bpm_conf).toFixed(2)}</span>
-          <b>${esc(r.key || "?")}</b><span class="kb-mut">${esc(r.camelot || "")} · güven ${(+r.key_conf).toFixed(2)}</span></div>
+          <b>${esc(r.key || "?")}</b><span class="kb-mut">${esc(r.camelot || "")} · güven ${(+r.key_conf).toFixed(2)}${r.key_uncertain ? " · ton belirsiz" : ""}</span></div>
+        ${r.key_uncertain ? `<div class="kb-b6b-warn">Ton belirsiz — adaylar: ${esc((r.key_candidates || []).map((c) => c.key).join(" / ") || "?")}. Mashup'ta ton eşlemesi otomatik yapılmaz.</div>` : ""}
         <div class="kb-mut">İlk ölçü başı ${(+r.downbeat).toFixed(2)} sn · süre ${(+r.duration).toFixed(1)} sn</div>
         <div class="kb-edit-loops">${loops.length ? loops.map((c) => `
           <div class="kb-edit-loop" data-id="${esc(c.id)}">

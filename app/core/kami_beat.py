@@ -206,11 +206,33 @@ def _ac_at(ac, lag):
     return np.interp(lag, np.arange(len(ac)), ac, right=0.0)
 
 
-def tempo_from_env(env, fps: float) -> dict[str, Any]:
-    """{bpm, conf, half, double, period (kare)}; zarf kisaysa bpm=0."""
+# B8b: 3'lu (triplet / noktali) karisiklik. Gercek veri: 165 BPM trap beat'i (3'lu vurgulu hi-hat) 110 BPM
+# (= 165 x 2/3, guven 0.97) olarak kilitlendi. Tarak puani tek basina 3/2 akrabalari ayiramaz; dogru tempoda
+# kick/trampet deseni olcu (4 vurus) ve 2 olcu araliginda tekrarlar, 2/3 ya da 3/4 tempoda 4 "vurus" 1.5 ya da
+# 1.33 olcuye denk gelir. Bu yuzden {T, 3T/2, 2T/3, 4T/3, 3T/4} sinifi alt bant (<150 Hz kick) zarfinin 4L ve
+# 8L gecikmesindeki otokorelasyonuyla secilir. Sinif puani = (0.8 x alt bant + 0.2 x < 3 kHz govde) tarak puani x
+# on bilgi x (0.25 + olcu tutarliligi); hi-hat bandi sinif kararina girmez. Sinif ancak %10 ustunse degisir.
+# Yari/cift (oktav) secimi eskisi gibi tam bant tarak x on bilgiyle kalir. Sentetik taramada (62-195 BPM duz davul,
+# 165 BPM trap: 3'lu vurgulu hi-hat, noktali kick) hatali sinif 0 (eski yol: 127/133.5/146.5 BPM'de 2/3 hatasi).
+BODY_HZ = 3000.0
+TRIPLET_RATIOS = (1.0, 1.5, 2.0 / 3.0, 4.0 / 3.0, 0.75)
+TRIPLET_SWITCH = 1.10          # sinif degisimi icin gereken ustunluk (karar sinirinda eski davranis korunur)
+
+
+def _bar_consistency(acs, L: float, weights=None) -> float:
+    """Aday periyot L (kare) icin olcu tutarliligi: 4L ve 8L gecikmelerindeki otokorelasyonlarin agirlikli ortalamasi."""
+    ws = list(weights) if weights else [1.0] * len(acs)
+    tot = sum(w * 0.5 * (float(_ac_at(a, 4 * L)) + float(_ac_at(a, 8 * L))) for a, w in zip(acs, ws))
+    return tot / max(1e-12, sum(ws))
+
+
+def tempo_from_env(env, fps: float, low_env=None, body_env=None) -> dict[str, Any]:
+    """{bpm, conf, half, double, period (kare), tri (3'lu sinif duzeltmesi uygulandiysa oran)}; zarf kisaysa bpm=0.
+    low_env (alt bant akisi) verilirse 3/2 - 2/3 - 4/3 - 3/4 akraba tempolar olcu tutarliligiyla ayrilir; body_env
+    (< 3 kHz kick/trampet govdesi akisi) sinif puaninda tam bant yerine kullanilir (hi-hat vurgusu tempoyu kaydirmasin)."""
     import numpy as np
     if len(env) < fps * 4 or float(np.max(env)) <= 0:
-        return {"bpm": 0.0, "conf": 0.0, "half": 0.0, "double": 0.0, "period": 0.0}
+        return {"bpm": 0.0, "conf": 0.0, "half": 0.0, "double": 0.0, "period": 0.0, "tri": 1.0}
     ac = np.maximum(0.0, _autocorr(env))
     bpms = np.arange(BPM_MIN, BPM_MAX + 1e-9, 0.1)
     lags = 60.0 * fps / bpms
@@ -219,6 +241,45 @@ def tempo_from_env(env, fps: float) -> dict[str, Any]:
     score = comb * prior
     i = int(np.argmax(score))
     b0 = float(bpms[i])
+    tri = 1.0
+    if low_env is not None and len(low_env) >= fps * 4 and float(np.max(low_env)) > 0:
+        acl = np.maximum(0.0, _autocorr(np.asarray(low_env, dtype=np.float64)))
+        use_body = body_env is not None and len(body_env) >= fps * 4 and float(np.max(body_env)) > 0
+        acb = np.maximum(0.0, _autocorr(np.asarray(body_env, dtype=np.float64))) if use_body else ac
+        bar_acs = (acl, acb)
+
+        def _cls_score(b: float) -> float:
+            L = 60.0 * fps / b
+            cl = sum(float(_ac_at(acl, k * L)) / k for k in (1, 2, 3, 4))
+            cb = sum(float(_ac_at(acb, k * L)) / k for k in (1, 2, 3, 4))
+            pr = math.exp(-0.5 * (math.log2(b / 120.0)) ** 2)
+            return (0.8 * cl + 0.2 * cb) * pr * (0.25 + _bar_consistency(bar_acs, L, (0.75, 0.25)))
+
+        def _cls(r: float) -> tuple[float, float]:
+            best = (-1.0, 0.0)
+            for o in (1.0, 0.5, 2.0):                                # sinifin en iyi oktavi
+                b = b0 * r * o
+                if BPM_MIN <= b <= BPM_MAX:
+                    v = _cls_score(b)
+                    if v > best[0]:
+                        best = (v, b)
+            return best
+
+        cls = {r: _cls(r) for r in TRIPLET_RATIOS}
+        base = cls[1.0][0]
+        rbest = max(cls, key=lambda r: cls[r][0])
+        if rbest != 1.0 and cls[rbest][0] > TRIPLET_SWITCH * max(base, 1e-12):
+            tri = rbest
+            cands = [b0 * rbest * o for o in (1.0, 0.5, 2.0) if BPM_MIN <= b0 * rbest * o <= BPM_MAX]
+
+            def _sc_at(b: float) -> float:                           # +-1 BPM icindeki en iyi tarak x on bilgi
+                j = int(round((b - BPM_MIN) / 0.1))
+                lo, hi = max(0, j - 10), min(len(score), j + 11)
+                return float(np.max(score[lo:hi])) if hi > lo else 0.0
+
+            b0 = max(cands, key=_sc_at)                              # oktav: tarak x on bilgi (eski mantik)
+            i = int(np.argmax(np.where(np.abs(bpms - b0) <= 1.0, score, -1.0)))
+            b0 = float(bpms[i])
     # ince ayar: tarak dislerindeki (k * L) otokorelasyon tepeleri parabolle alt kareye, L = sum(w k t_k) / sum(w k^2)
     L0 = 60.0 * fps / b0
     ks, ts, ws = [], [], []
@@ -248,7 +309,7 @@ def tempo_from_env(env, fps: float) -> dict[str, Any]:
     med = float(np.median(score))
     conf = float(np.clip((score[i] - med) / (score[i] + 1e-12), 0.0, 1.0))
     return {"bpm": round(bpm, 2), "conf": round(conf, 3), "half": round(bpm / 2, 2), "double": round(bpm * 2, 2),
-            "period": 60.0 * fps / bpm}
+            "period": 60.0 * fps / bpm, "tri": round(tri, 4)}
 
 
 def beat_phase(env, fps: float, period: float, low_env=None, accent_env=None) -> dict[str, float]:
@@ -281,54 +342,133 @@ def beat_phase(env, fps: float, period: float, low_env=None, accent_env=None) ->
             "db_conf": round(dconf, 3)}
 
 
-def key_from_audio(x, sr: int = AN_SR) -> dict[str, Any]:
-    """{key, camelot, scale, conf, chroma}: Pearson KS (24 ton)."""
+# B8b ton duzeltmesi. Gercek veri: Cm beat (yapimci sayfasi) yeni yolda Gm (guven 0.26). Neden: STFT kutularinin
+# perde sinifina dogrudan toplanmasi harmonikleri de sayar (C'nin 3. harmonigi G, 5. harmonigi E) ve 5'li akraba
+# tona kayar. Yeni chroma: yari ton spektrumu (MIDI 28-96, her yari tonda en buyuk kutu) -> harmonik bastirma
+# (2..6. harmonik payi alttaki yari tonlardan cikarilir) -> log sikistirma -> perde sinifi. Guven = 1. ile 2. tonun
+# korelasyon farki x 5. Guven < KEY_UNCERTAIN ise "ton belirsiz": acilis (ilk ~4 sn, eski yolun baktigi yer)
+# chroma'si ilk 3 aday arasinda karar verir ve mashup ton eslemesi otomatik yapilmaz (kullanici secer).
+KEY_UNCERTAIN = 0.4
+_HARM = ((2, 12, 0.35), (3, 19, 0.233), (4, 24, 0.175), (5, 28, 0.14), (6, 31, 0.117))   # (h, yari ton, 0.7/h)
+
+
+def _semitone_spec(x, sr: int, n_fft: int = 8192):
+    """(midi dizisi, kare x yari ton genlik) - her yari tonda +-0.5 yari ton icindeki en buyuk kutu."""
     import numpy as np
-    n_fft = 8192
     S = _stft_mag(x, n_fft, n_fft // 2)
+    midi = np.arange(28, 97)
     if not len(S):
-        return {"key": "", "camelot": "", "scale": "", "conf": 0.0, "chroma": [0.0] * 12}
+        return midi, np.zeros((0, len(midi)))
     f = np.fft.rfftfreq(n_fft, 1.0 / sr)
-    sel = (f >= 60.0) & (f <= 2000.0)
-    pcs = (np.round(12.0 * np.log2(f[sel] / 440.0) + 69.0).astype(int)) % 12
-    mag = np.sqrt(S[:, sel]).sum(axis=0)
-    chroma = np.bincount(pcs, weights=mag, minlength=12)
-    if float(chroma.sum()) <= 0:
-        return {"key": "", "camelot": "", "scale": "", "conf": 0.0, "chroma": [0.0] * 12}
+    fm = 12.0 * np.log2(np.maximum(f, 1e-6) / 440.0) + 69.0
+    out = np.zeros((S.shape[0], len(midi)))
+    for j, m in enumerate(midi):
+        sel = (fm >= m - 0.5) & (fm < m + 0.5)
+        if sel.any():
+            out[:, j] = S[:, sel].max(axis=1)
+    return midi, out
+
+
+def _harm_suppress(sp):
+    import numpy as np
+    r = sp.copy()
+    for j in range(sp.shape[1]):
+        sub = 0.0
+        for _h, d, a in _HARM:
+            if j - d >= 0:
+                sub = sub + r[:, j - d] * a
+        r[:, j] = np.maximum(0.0, sp[:, j] - sub)
+    return r
+
+
+def _key_corrs(chroma):
+    """24 (korelasyon, kok, kip) azalan."""
+    import numpy as np
     res = []
     for root in range(12):
         rot = np.roll(chroma, -root)
         for prof, sc in ((_MAJ_PROF, "major"), (_MIN_PROF, "minor")):
-            res.append((float(np.corrcoef(rot, prof)[0, 1]), root, sc))
+            c = float(np.corrcoef(rot, prof)[0, 1]) if float(np.std(rot)) > 0 else 0.0
+            res.append((c, root, sc))
     res.sort(reverse=True)
+    return res
+
+
+def _chroma_of(sp, midi):
+    import numpy as np
+    sel = midi >= 48
+    return np.bincount((midi[sel] % 12), weights=sp[:, sel].sum(axis=0), minlength=12)
+
+
+def _kname(root: int, sc: str) -> str:
+    n = _NOTES[root]
+    return f"{n}m" if sc == "minor" else n
+
+
+def key_from_audio(x, sr: int = AN_SR) -> dict[str, Any]:
+    """{key, camelot, scale, conf, corr, uncertain, candidates, chroma}: harmonik bastirilmis chroma + Pearson KS."""
+    import numpy as np
+    empty = {"key": "", "camelot": "", "scale": "", "conf": 0.0, "corr": 0.0, "uncertain": True, "candidates": [],
+             "chroma": [0.0] * 12}
+    midi, sp = _semitone_spec(x, sr)
+    if not len(sp) or float(sp.max()) <= 0:
+        return empty
+    sp = _harm_suppress(sp)
+    sp = np.log1p(1000.0 * sp / (float(sp.max()) + 1e-12))
+    chroma = _chroma_of(sp, midi)
+    if float(chroma.sum()) <= 0:
+        return empty
+    res = _key_corrs(chroma)
     r1, root, sc = res[0]
-    r2 = res[1][0]
+    conf = float(np.clip((r1 - res[1][0]) * 5.0, 0.0, 1.0))
+    pick = (root, sc)
+    opening = ""
+    if conf < KEY_UNCERTAIN:
+        # acilis ipucu: ilk sesli ~4 sn (kare = n_fft/2 / sr ~ 0.19 sn); yalniz ilk 3 aday arasinda karar
+        e = sp.sum(axis=1)
+        live = np.nonzero(e > 0.2 * float(e.max()))[0]
+        if len(live):
+            i0 = int(live[0])
+            n_open = max(4, int(round(4.0 * sr / 4096)))
+            co = _chroma_of(sp[i0:i0 + n_open], midi)
+            if float(co.sum()) > 0:
+                ro = {(rt, s_): c for c, rt, s_ in _key_corrs(co)}
+                top = res[:3]
+                best = max(top, key=lambda t: t[0] + 0.5 * ro.get((t[1], t[2]), 0.0))
+                opening = _kname(*max(ro, key=ro.get))
+                pick = (best[1], best[2])
+    root, sc = pick
     note = _NOTES[root]
-    name = f"{note}m" if sc == "minor" else note
     cam = (_CAMELOT_MIN if sc == "minor" else _CAMELOT_MAJ)[note]
-    conf = float(np.clip((r1 - r2) * 4.0 + max(0.0, r1 - 0.5), 0.0, 1.0))
-    return {"key": name, "camelot": cam, "scale": sc, "conf": round(conf, 3), "corr": round(r1, 3),
-            "chroma": [round(float(v / chroma.max()), 3) for v in chroma]}
+    cands = [{"key": _kname(rt, s_), "corr": round(c, 3)} for c, rt, s_ in res[:3]]
+    out = {"key": _kname(root, sc), "camelot": cam, "scale": sc, "conf": round(conf, 3), "corr": round(r1, 3),
+           "uncertain": conf < KEY_UNCERTAIN, "candidates": cands,
+           "chroma": [round(float(v / chroma.max()), 3) for v in chroma]}
+    if opening:
+        out["opening"] = opening
+    return out
 
 
 def analyze_audio_np(x, sr: int = AN_SR) -> dict[str, Any]:
     """Mono numpy ses -> {bpm, bpm_conf, half, double, first_beat, downbeat, db_conf, key, camelot, scale, key_conf}."""
     env, fps = onset_envelope(x, sr)
-    t = tempo_from_env(env, fps)
     low, _ = onset_envelope(x, sr, low_hz=150.0)
+    body, _ = onset_envelope(x, sr, low_hz=BODY_HZ)
+    t = tempo_from_env(env, fps, low, body)
     acc, _ = onset_envelope(x, sr, low_hz=150.0, linear=True)
     ph = beat_phase(env, fps, t["period"], low, acc)
     k = key_from_audio(x, sr)
     return {"bpm": t["bpm"], "bpm_conf": t["conf"], "half": t["half"], "double": t["double"], **ph,
             "key": k["key"], "camelot": k["camelot"], "scale": k["scale"], "key_conf": k["conf"],
-            "duration": round(len(x) / float(sr), 3)}
+            "key_uncertain": bool(k.get("uncertain", True)), "key_candidates": k.get("candidates", []),
+            "tempo_tri": t.get("tri", 1.0), "duration": round(len(x) / float(sr), 3)}
 
 
 def analyze_audio(audio_path: str, max_s: float = 90.0, ffmpeg: str = "") -> dict[str, Any]:
     """Dosya -> analyze_audio_np (ilk max_s sn). Okunamazsa {bpm: 0, key: ''}."""
     x = decode_mono(audio_path, AN_SR, max_s, 0.0, ffmpeg)
     if x is None or len(x) < AN_SR:
-        return {"bpm": 0.0, "bpm_conf": 0.0, "key": "", "camelot": "", "scale": "", "key_conf": 0.0,
+        return {"bpm": 0.0, "bpm_conf": 0.0, "key": "", "camelot": "", "scale": "", "key_conf": 0.0, "key_uncertain": True,
                 "first_beat": 0.0, "downbeat": 0.0, "db_conf": 0.0, "half": 0.0, "double": 0.0, "duration": 0.0}
     return analyze_audio_np(x, AN_SR)
 
@@ -339,7 +479,9 @@ def analyze_bpm(audio_path: str, ffmpeg: str = "") -> float:
     if x is None or len(x) < AN_SR * 4:
         return 0.0
     env, fps = onset_envelope(x, AN_SR)
-    return round(float(tempo_from_env(env, fps)["bpm"]), 1)
+    low, _ = onset_envelope(x, AN_SR, low_hz=150.0)
+    body, _ = onset_envelope(x, AN_SR, low_hz=BODY_HZ)
+    return round(float(tempo_from_env(env, fps, low, body)["bpm"]), 1)
 
 
 def detect_key(audio_path: str, ffmpeg: str = "") -> dict[str, str]:
@@ -350,7 +492,8 @@ def detect_key(audio_path: str, ffmpeg: str = "") -> dict[str, str]:
     k = key_from_audio(x, AN_SR)
     if not k["key"]:
         return {"key": "", "camelot": ""}
-    return {"key": k["key"], "camelot": k["camelot"], "scale": k["scale"], "conf": k["conf"]}
+    return {"key": k["key"], "camelot": k["camelot"], "scale": k["scale"], "conf": k["conf"],
+            "uncertain": bool(k.get("uncertain", True)), "candidates": k.get("candidates", [])}
 
 
 

@@ -495,6 +495,7 @@ def kb_new(name: str, bpm: float = 0.0, key: str = "") -> dict:
         if key:
             p["key"] = str(key)
             p["key_known"] = True
+            p["key_uncertain"] = False
         _bs().save_project(p)
     set_current(p["id"], "mcp")
     return {"ok": True, "pid": p["id"], "summary": f"'{p['name']}' oluşturuldu ve açıldı.",
@@ -2111,6 +2112,8 @@ def kb_sections_analyze(apply: bool = True, wait: float = JOB_WAIT, pid: str = "
                 if r.get("key"):
                     pr["key"] = r["key"]
                     pr["key_known"] = True            # B2: Graillon gami icin ton biliniyor
+                    pr["key_conf"] = float(r.get("key_conf") or 0.0)
+                    pr["key_uncertain"] = bool(r.get("key_uncertain", False))   # B8b
                     from app.core import beat_tune
                     beat_tune.sync_scales(pr)         # B4: ton adimlarinin gami yeni tona
                 pr["sections"] = secs
