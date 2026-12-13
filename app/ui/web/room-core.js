@@ -46,13 +46,59 @@
       this.myQ = o.quality || "src";              // aldigim yayinlar icin istedigim kalite
       this.key = o.key || "";                     // host token veya istege bagli anahtar (baslikta tasinir)
       this.micHiFi = !!o.micHiFi;                 // "yuksek kalite mikrofon" (128k); varsayilan 64k konusma
+      this.ws = null; this.wsPeers = new Set(); this._wsPend = new Map(); this._mid = 0;   // O2: Durable Object sinyal kanali
       this.relayOnly = !!o.relayOnly;             // O1: yalniz TURN (IP gizleme / role testi)
       this.iceAt = 0;                             // ICE listesini son alma zamani (TURN kimligi tazeleme)
     }
     setMicHiFi(on) { this.micHiFi = !!on; for (const P of this.peers.values()) this._applyQ(P); }
     url(p) { return this.base + p; }
     _headers(extra = {}) { return this.key ? { "X-Kami-Key": this.key, ...extra } : extra; }
-    async post(p, body, tries = p === "sig" ? 4 : 1) {
+    // O2: karsi taraf da anlik kanaldaysa sinyal WebSocket'ten gider (ev sahibi tuneli/yoklama beklenmez)
+    _wsSend(body) {
+      const ws = this.ws;
+      if (!ws || ws.readyState !== 1 || !this.wsPeers.has(body.to)) return false;
+      const now = Date.now();
+      for (const [k, v] of this._wsPend) if (now - v.at > 10000) this._wsPend.delete(k);
+      const mid = ++this._mid;
+      this._wsPend.set(mid, { to: body.to, data: body.data, at: now });
+      try { ws.send(JSON.stringify({ t: "sig", to: body.to, data: body.data, mid })); return true; }
+      catch { this._wsPend.delete(mid); return false; }
+    }
+    sigPath() { return this.ws && this.ws.readyState === 1 ? "ws" : "poll"; }
+    _wsUp(u, t) {
+      this.wsu = u; this.wst = t;
+      if (this.ws || !this.alive || typeof WebSocket === "undefined" || Date.now() < (this._wsNext || 0)) return;
+      let ws;
+      try { ws = new WebSocket(u); } catch { this._wsNext = Date.now() + 60000; return; }
+      this.ws = ws;
+      ws.onopen = () => {
+        try { ws.send(JSON.stringify({ t: "auth", pid: this.id, wst: this.wst })); } catch { /* kapandi */ }
+        this._wsFails = 0;
+        clearInterval(this._wsPing);
+        this._wsPing = setInterval(() => { try { ws.send("ping"); } catch { /* */ } }, 25000);
+      };
+      ws.onmessage = (e) => {
+        if (e.data === "pong") return;
+        let m; try { m = JSON.parse(e.data); } catch { return; }
+        if (m.t === "here" && Array.isArray(m.ids)) this.wsPeers = new Set(m.ids.filter((x) => x !== this.id));
+        else if (m.t === "sig" && typeof m.from === "string" && m.data) {
+          this._wsQ = (this._wsQ || Promise.resolve()).then(() => this._signal(m.from, m.data)).catch(() => {});   // sira korunur
+        } else if (m.t === "nack") {   // karsi taraf kanalda degil: ayni mesaj yoklama yolundan
+          const pd = this._wsPend.get(m.mid); this._wsPend.delete(m.mid);
+          if (pd) { this.wsPeers.delete(pd.to); this.post("sig", { to: pd.to, data: pd.data }, 4, true); }
+        }
+      };
+      ws.onclose = (e) => {
+        clearInterval(this._wsPing);
+        if (this.ws === ws) this.ws = null;
+        this.wsPeers = new Set(); this._wsPend.clear();
+        if (e.code === 4003) { this._wsNext = Date.now() + 600000; return; }   // gecersiz bilet: 10 dk deneme yok
+        this._wsFails = (this._wsFails || 0) + 1;
+        this._wsNext = Date.now() + Math.min(60000, 2000 * 2 ** Math.min(this._wsFails, 5));
+      };
+    }
+    async post(p, body, tries = p === "sig" ? 4 : 1, noWs = false) {
+      if (p === "sig" && !noWs && this._wsSend(body)) return { ok: true, ws: true };
       // O0: sinyal POST'lari kaybolursa 9-15 sn "baglaniyor" takiliyordu -> sig icin 250/750/2000 ms geri cekilmeli tekrar
       const waits = [250, 750, 2000];
       for (let i = 0; i < tries; i++) {
@@ -94,6 +140,7 @@
     async leave() {
       if (!this.alive) return;
       this.alive = false; clearInterval(this._beat);
+      clearInterval(this._wsPing); try { this.ws?.close(1000); } catch { /* */ } this.ws = null;
       for (const id of [...this.peers.keys()]) this._drop(id);
       if (this.key) {
         await fetch(this.url("leave"), { method: "POST", keepalive: true, credentials: "same-origin", headers: this._headers({ "Content-Type": "application/json" }), body: JSON.stringify({ id: this.id, ps: this.ps || "" }) }).catch(() => {});
@@ -110,8 +157,8 @@
       let fails = 0;
       while (this.alive) {
         try {
-          const q = `poll?id=${this.id}&cid=${encodeURIComponent(this.cid)}&name=${encodeURIComponent(this.name)}&kind=${this.kind}&n=${this.n}&rv=${this.rv}&a=${this.sack}&ps=${encodeURIComponent(this.ps || "")}`;
-          const res = await fetch(this.url(q), { cache: "no-store", credentials: "same-origin", headers: this._headers() });
+          const q = `poll?id=${this.id}&cid=${encodeURIComponent(this.cid)}&name=${encodeURIComponent(this.name)}&kind=${this.kind}&n=${this.n}&rv=${this.rv}&a=${this.sack}`;
+          const res = await fetch(this.url(q), { cache: "no-store", credentials: "same-origin", headers: this._headers(this.ps ? { "X-Kami-Peer": this.ps } : {}) });
           let r = {};
           try { r = await res.json(); } catch { /* json degil (ara katman hata sayfasi) */ }
           if (!res.ok || r.ok === false || !Array.isArray(r.roster)) {
@@ -123,6 +170,7 @@
           }
           fails = 0;
           if (r.ps) this.ps = r.ps;   // v2.5.3: sunucunun bu kimlige verdigi anahtar
+          if (r.wsu && r.wst) this._wsUp(r.wsu, r.wst);
           if (r.rv !== this.rv) { this.rv = r.rv; this.roster = r.roster; this._sync(); this.on.roster?.(r.roster, r.host); }
           if (r.events?.length) { this.n = Math.max(this.n, ...r.events.map((e) => e.n)); this.on.events?.(r.events); }
           for (const s of r.signals || []) {

@@ -21,7 +21,7 @@ async function listMics(sel) {
   } catch { /* izin yok */ }
 }
 async function init() {
-  try { const i = await (await fetch(BASE + "info", { cache: "no-store" })).json(); S.host = i.host; S.locked = !!i.locked; $("jnTxt").textContent = `${i.host} seni sesli odaya çağırıyor.`; }
+  try { const i = await (await fetch(BASE + "info", { cache: "no-store" })).json(); S.host = i.host; S.locked = !!i.locked; S.addrs = Array.isArray(i.addrs) ? i.addrs : []; $("jnTxt").textContent = `${i.host} seni sesli odaya çağırıyor.`; }
   catch { $("jnTxt").textContent = "Oda kapanmış ya da bağlantı geçersiz."; $("jnGo").disabled = true; return; }
   $("jnName").value = PREF.name || "";
   listMics($("jnMic"));
@@ -39,6 +39,27 @@ $("jnName").addEventListener("keydown", (e) => e.key === "Enter" && join());
 async function roomKey() {   // ev sahibi (Kami penceresi) sifreyi bilmeden girer; misafir oturum cerezi veya baslik kullanir
   if (S.isHost) { try { return await window.pywebview.api.room_key(); } catch { return ""; } }
   return "";
+}
+// O2 (coklu adres): ana adres cevap vermiyorsa calisan yedek adresi (Worker <-> dogrudan tunel) oner
+let _altTried = 0;
+async function offerAlt() {
+  if (Date.now() - _altTried < 60000 || $("altBar")) return;
+  _altTried = Date.now();
+  const here = BASE.replace(/\/+$/, "/");
+  for (const a of S.addrs || []) {
+    if (!a || a.replace(/\/+$/, "/") === here) continue;
+    try {
+      const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 4000);
+      const r = await fetch(a.replace(/\/+$/, "") + "/info", { cache: "no-store", signal: ctl.signal });
+      clearTimeout(tm);
+      if (!r.ok) continue;
+      const bar = document.createElement("div");
+      bar.id = "altBar"; bar.className = "rm-altbar";
+      bar.innerHTML = `Bu adres şu an cevap vermiyor, yedek adres çalışıyor. <a href="${esc(a)}">Yedek adrese geç</a>`;
+      document.body.appendChild(bar);
+      return;
+    } catch { /* bu da yok */ }
+  }
 }
 async function join() {
   if (S.core?.alive) return;
@@ -75,7 +96,7 @@ async function join() {
       peer_key: "Oturum geçersiz oldu. Sayfayı yenile.",
       full: "Oda dolu (en çok 6 kişi). Yer açılınca otomatik girersin.",
       relay_noturn: "Yalnız röle açık ama aktarma sunucusu alınamadı: bağlantı kurulamayabilir.",
-    })[e] || "Bağlantı koptu, yeniden deneniyor…"),
+    })[e] || (offerAlt(), "Bağlantı koptu, yeniden deneniyor…")),
   } });
   if (S.mic) S.micSid = S.core.addLocal("mic", new MediaStream([S.mic]));
   await S.core.join();
@@ -642,7 +663,8 @@ function netPopRender() {
       `<small>${d.rtt} ms · kayıp %${d.lossPct} · jitter ${d.jitter} ms${d.outKbps ? ` · yükleme ${Math.round(d.outKbps / 100) / 10} Mbps` : ""}</small>${h ? `<em>${esc(h)}</em>` : ""}</div>`;
   });
   pop.querySelector(".np-list").innerHTML = rows.join("") || `<p class="np-empty">Odada başka kimse yok.</p>`;
-  pop.querySelector(".np-turn").textContent = S.core?.hasTurn() ? "TURN aktarma sunucusu: hazır" : "TURN aktarma sunucusu: yok (doğrudan bağlanamayanlar giremez)";
+  pop.querySelector(".np-turn").textContent = S.core?.hasTurn() ? "TURN aktarma sunucusu: hazır" : "TURN aktarma sunucusu: yok (doğrudan bağlanamayanlar giremez)"
+  pop.querySelector(".np-turn").textContent += S.core?.sigPath?.() === "ws" ? " · Sinyal: anlık kanal" : " · Sinyal: yoklama (yedek yol)";   // O2
 }
 function netReport() {
   const o = { t: new Date().toISOString(), ua: navigator.userAgent, turn: !!S.core?.hasTurn(), relayOnly: !!PREF.relayOnly,

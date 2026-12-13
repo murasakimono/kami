@@ -552,7 +552,8 @@ class RoomServer:
         url = ""
         if r and self.public:
             url = f"{base}/{r.id}/" if base and self.published else self.public + f"/{r.id}/"
-        return {"on": bool(r), "local": local, "url": url, "stable": bool(base and self.published),
+        alt = self.public + f"/{r.id}/" if r and self.public and base and self.published else ""   # O2: coklu adres (yedek)
+        return {"on": bool(r), "local": local, "url": url, "alt": alt, "stable": bool(base and self.published),
                 "tunnel": self.tunnel_state, "error": self.tunnel_error,
                 "people": [p["name"] for p in (list(r.peers.values()) if r else []) if p["kind"] == "user"],
                 "turn": bool(self.turn_key()[0])}
@@ -604,11 +605,15 @@ class RoomServer:
         base, key = self.stable()
         if not base or not key:
             return
+        r = self.room   # O2 (O8): oda bilgisi bir kez alinir; kontrol ile erisim arasinda stop() None yapamaz
+        payload = {"target": target, "host": r.host_name if r and target else "",
+                   "room": r.id if r and target and not self.locked() else ""}   # O1b O1: sifreli/kapali oda -> TURN yedegi yok
         for _ in range(5):
+            if target and self.room is not r:   # bu arada oda kapandi/degisti: eski adresi yayinlama
+                return
             try:
                 req = urllib.request.Request(base.rstrip("/") + "/_kami/set", method="POST",
-                                             data=json.dumps({"target": target, "host": self.room.host_name if self.room else "",
-                                                              "room": self.room.id if self.room and not self.locked() else ""}).encode(),   # O1b O1
+                                             data=json.dumps(payload).encode(),
                                              headers={"Content-Type": "application/json", "x-kami-key": key, "User-Agent": "Kami"})
                 with urllib.request.urlopen(req, timeout=10):
                     pass
@@ -641,6 +646,20 @@ class RoomServer:
             if self.room and not self.public:
                 self._open_tunnel()
 
+    def ws_ticket(self, room_id: str, pid: str) -> dict[str, str]:
+        """O2: Worker'daki Durable Object sinyal kanali icin imzali bilet. Yalniz odaya kabul edilmis (sifre + yer)
+        kimlige verilir; DO, Worker'in SET_KEY'i ile dogrular. Adres her zaman SABIT Worker'dir (sayfa yerelden acilsa da)."""
+        try:
+            base, key = self.stable()
+        except Exception:
+            return {}
+        if not base or not key:
+            return {}
+        exp = int(time.time()) + 12 * 3600
+        sig = hmac.new(key.encode(), f"{room_id}|{pid}|{exp}".encode(), "sha256").hexdigest()
+        ws = re.sub(r"^http", "ws", base.rstrip("/"), flags=re.I)
+        return {"wst": f"{exp}.{sig}", "wsu": f"{ws}/{room_id}/ws"}
+
     def tunnel_alive(self) -> bool:
         t = getattr(self, "tunnel", None)
         return bool(self.public) and t is not None and t.poll() is None
@@ -663,6 +682,31 @@ class RoomServer:
         return str(CF_EXE)
 
     def _open_tunnel(self) -> None:
+        """O2 (O8): ayni anda tek cloudflared (bekci + 'yeniden bagla' yarisi iki surec aciyordu)."""
+        lock = self.__dict__.setdefault("_tun_lock", threading.Lock())
+        if not lock.acquire(blocking=False):
+            return
+        try:
+            self._open_tunnel_once()
+        finally:
+            lock.release()
+        if self.tunnel_state == "error" and self.room:   # ag kesintisi: oda acik oldugu surece 10 -> 300 sn arayla tekrar
+            n = self.__dict__.get("_tun_fails", 0) + 1
+            self._tun_fails = n
+            delay = min(300, 10 * 2 ** min(n - 1, 5))
+            room_ref = self.room
+
+            def _retry():
+                time.sleep(delay)
+                if self.room is room_ref and not self.tunnel_alive():
+                    log.info("Kami Oda tuneli yeniden deneniyor (%d. deneme)", n + 1)
+                    self._open_tunnel()
+            threading.Thread(target=_retry, name="kami-tunnel-retry", daemon=True).start()
+        elif self.tunnel_state == "on":
+            self._tun_fails = 0
+
+    def _open_tunnel_once(self) -> None:
+        room_ref = self.room
         try:
             exe = self._ensure_cf()
             self.tunnel_state, self.tunnel_error = "starting", ""
@@ -684,6 +728,11 @@ class RoomServer:
             for line in p.stdout:
                 m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
                 if m:
+                    if self.room is not room_ref or self.room is None:   # O2 (O8): acilirken oda kapandi -> sahipsiz surec birakma
+                        p.kill()
+                        if self.tunnel is p:
+                            self.tunnel = None
+                        return
                     self.public, self.tunnel_state = m.group(0), "on"
                     log.info("Kami Oda tuneli: %s", self.public)
                     self._publish(self.public)
@@ -719,7 +768,7 @@ def _handler(srv: RoomServer):
             if origin and srv.origin_ok(origin, self._via_https()):
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Kami-Key")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Kami-Key, X-Kami-Peer")
             super().end_headers()
 
         def do_OPTIONS(self):
@@ -812,7 +861,9 @@ def _handler(srv: RoomServer):
                                    {"src": "s/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]}
                     self._send(json.dumps(m).encode(), "application/manifest+json")
                 elif rest[0] == "info":
-                    self._json({"host": r.host_name, "id": r.id, "locked": srv.locked()})
+                    st_ = srv.status()   # O2: istemci ana adres olurse calisan yedege gecebilsin
+                    self._json({"host": r.host_name, "id": r.id, "locked": srv.locked(),
+                                "addrs": [a for a in (st_.get("url"), st_.get("alt")) if a]})
                 elif rest[0] in ("ice", "poll", "sb", "queue") and not self._key_ok(q):
                     return self._json({"ok": False, "error": "password"}, 401)
                 elif rest[0] == "sb" and len(rest) == 1:
@@ -831,7 +882,8 @@ def _handler(srv: RoomServer):
                     pid = (q.get("id") or [""])[0][:40]
                     if not pid_ok(pid):
                         return self._err(400)
-                    ok_ps, peer_key = r.bind_peer(pid, (q.get("ps") or [""])[0][:64])
+                    # O2 (U10): es anahtari baslikta (adres satirinda/ara vekil gunluklerinde gorunmesin); eski istemci icin sorgu yedegi
+                    ok_ps, peer_key = r.bind_peer(pid, str(self.headers.get("X-Kami-Peer") or (q.get("ps") or [""])[0])[:64])
                     if not ok_ps:
                         return self._json({"ok": False, "error": "peer_key"}, 403)
                     cid = (q.get("cid") or [""])[0][:48]
@@ -853,6 +905,7 @@ def _handler(srv: RoomServer):
                         since = 0
                     res_ = r.poll(pid, since, (q.get("rv") or [""])[0], 20.0, ack)
                     res_["ps"] = peer_key
+                    res_.update(srv.ws_ticket(r.id, pid))
                     self._json(res_)
                 elif rest[0] == "bridge":
                     from app.core.phone import _BRIDGE_HTML

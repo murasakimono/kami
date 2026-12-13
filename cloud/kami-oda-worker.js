@@ -118,6 +118,12 @@ async function handle(req, env) {
     ? new Response(OFFLINE(await getHost(env)), { status: 503, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } })
     : new Response(JSON.stringify({ ok: false, offline: true }), {   // O0: yoklama/JSON istekleri ham 530 yerine anlasilir yanit
         status: 503, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "retry-after": "5" } });
+  // O2: sinyal kanali Durable Object'te (WebSocket, hibernation). Bilet olmadan hicbir mesaj iletilmez.
+  const wsM = url.pathname.match(/^\/([A-Za-z0-9_-]{6,40})\/ws$/);
+  if (wsM) {
+    if (!env.SIG || (req.headers.get("upgrade") || "").toLowerCase() !== "websocket") return new Response("ws yok", { status: 426 });
+    return env.SIG.get(env.SIG.idFromName(wsM[1])).fetch(req);
+  }
   const iceM = req.method === "GET" && url.pathname.match(/^\/([A-Za-z0-9_-]{6,40})\/ice$/);
   const iceFallback = async () => {   // O1: yalniz Kami'nin bildirdigi oda icin
     if (!iceM || iceM[1] !== (await roomId(env))) return null;
@@ -147,7 +153,9 @@ async function handle(req, env) {
     const txt = await r.text();
     let j = null; try { j = JSON.parse(txt); } catch { /* duz gecir */ }
     if (j && !hasTurn(j.iceServers)) { const w = await iceFallback(); if (w) return w; }
-    return new Response(txt, { status: r.status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+    const h2 = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
+    for (const k of ["access-control-allow-origin", "access-control-allow-credentials", "vary"]) { const v = r.headers.get(k); if (v) h2[k] = v; }   // O2 (U8)
+    return new Response(txt, { status: r.status, headers: h2 });
   }
   const h = new Headers(r.headers);
   h.set("cache-control", h.get("cache-control") || "no-store");
@@ -160,3 +168,71 @@ export default {
     catch { return new Response("Kami Oda gecici bir hata verdi, birkac saniye sonra yenile.", { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "retry-after": "3" } }); }
   },
 };
+
+// ---------------------------------------------------------------- O2: Durable Object sinyal odasi
+const enc = new TextEncoder();
+export async function wsTicketOk(key, room, pid, wst, now = Date.now()) {
+  if (!key || typeof wst !== "string" || !/^[A-Za-z0-9_-]{6,40}$/.test(pid || "") || !/^[A-Za-z0-9_-]{6,40}$/.test(room || "")) return false;
+  const [exp, sig] = wst.split(".");
+  if (!/^\d{9,11}$/.test(exp || "") || +exp * 1000 < now || !/^[0-9a-f]{64}$/.test(sig || "")) return false;
+  const k = await crypto.subtle.importKey("raw", enc.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode(`${room}|${pid}|${exp}`)));
+  return keyEq([...mac].map((b) => b.toString(16).padStart(2, "0")).join(""), sig);
+}
+
+// Eski tarz sinif (cloudflare:workers ithali yok -> node testlerinde de yuklenebilir). Durum yalniz baglantilarda;
+// oda verisi (kisi listesi, sohbet, sira) ev sahibinin Kami'sinde kalir. DO yalniz es-es sinyalini anlik tasir.
+export class KamiSignal {
+  constructor(state, env) {
+    this.state = state; this.env = env; this.rate = new Map();
+    try { state.setWebSocketAutoResponse?.(new WebSocketRequestResponsePair("ping", "pong")); } catch { /* yerel test */ }
+  }
+  async fetch(req) {
+    const room = new URL(req.url).pathname.split("/")[1] || "";
+    const now = Date.now();
+    for (const w of this.state.getWebSockets()) {   // 10 sn'de kimlik dogrulamayan baglantilar kapanir
+      const a = this._att(w);
+      if (!a.pid && now - (a.at || 0) > 10000) try { w.close(4001, "auth"); } catch { /* kapali */ }
+    }
+    if (this.state.getWebSockets().length > 40) return new Response("dolu", { status: 429 });
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.state.acceptWebSocket(server);
+    server.serializeAttachment({ room, pid: "", at: now });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+  _att(w) { try { return w.deserializeAttachment() || {}; } catch { return {}; } }
+  _live() { return this.state.getWebSockets().filter((w) => w.readyState === 1 && this._att(w).pid); }
+  _find(pid) { return this._live().find((w) => this._att(w).pid === pid); }
+  _here() {
+    const live = this._live();
+    const msg = JSON.stringify({ t: "here", ids: [...new Set(live.map((w) => this._att(w).pid))] });
+    for (const w of live) try { w.send(msg); } catch { /* kopuk */ }
+  }
+  async webSocketMessage(ws, raw) {
+    if (typeof raw !== "string" || raw.length > 70000) { try { ws.close(1009, "buyuk"); } catch { /* */ } return; }
+    let m; try { m = JSON.parse(raw); } catch { return; }
+    const a = this._att(ws);
+    if (!a.pid) {
+      if (m.t !== "auth" || !(await wsTicketOk(this.env.SET_KEY, a.room, m.pid, m.wst))) { try { ws.close(4003, "bilet"); } catch { /* */ } return; }
+      for (const o of this._live()) if (o !== ws && this._att(o).pid === m.pid) try { o.close(4000, "yenilendi"); } catch { /* */ }
+      ws.serializeAttachment({ ...a, pid: m.pid });
+      this._here();
+      return;
+    }
+    const now = Date.now();   // es basina dakikada 900 mesaj (ICE paketleri dahil rahat yeter)
+    const r = this.rate.get(a.pid) || { t: now, n: 0 };
+    if (now - r.t > 60000) { r.t = now; r.n = 0; }
+    if (++r.n > 900) return;
+    this.rate.set(a.pid, r);
+    if (m.t === "sig") {
+      const to = typeof m.to === "string" ? this._find(m.to) : null;
+      if (!to) { try { ws.send(JSON.stringify({ t: "nack", mid: m.mid })); } catch { /* */ } return; }
+      try { to.send(JSON.stringify({ t: "sig", from: a.pid, data: m.data })); }
+      catch { try { ws.send(JSON.stringify({ t: "nack", mid: m.mid })); } catch { /* */ } }
+    }
+  }
+  async webSocketClose(ws) { try { ws.close(); } catch { /* */ } this._here(); }
+  async webSocketError() { this._here(); }
+}
+

@@ -324,3 +324,7 @@ body.rm-mini .rm-stage:not(.hasvid) .tk b { font-size: 11px; max-width: 70px; ov
 .jn .jn-test { background: none; border: 0; clip-path: none; color: var(--mute); font-size: 12.5px; font-weight: 500; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; padding: 2px 0 0; }
 .jn .jn-test:hover { color: #C4B5FD; }
 .jn .rm-nettest { text-align: left; }
+
+/* O2: yedek adres cubugu */
+.rm-altbar { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); z-index: 60; background: #1A1426; border: 1px solid var(--line); color: #E9E4F5; font-size: 12.5px; padding: 8px 14px; clip-path: var(--cut); }
+.rm-altbar a { color: #C4B5FD; margin-left: 6px; }

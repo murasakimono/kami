@@ -1,0 +1,19 @@
+# Kami Oda Worker yapilandirmasi (yayin klasoru: Projeler\kami-oda-worker\wrangler.toml ile ayni tutulur).
+# Gizliler (SET_KEY, CF_TURN_KEY_ID, CF_TURN_API_TOKEN) burada DEGIL: wrangler secret ile yuklenir.
+name = "kami-oda"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[[kv_namespaces]]
+binding = "ROOM"
+id = "52f0c1ef67504e7b8db7c7f0187ec71f"
+
+# O2: anlik sinyal odasi (Durable Object, WebSocket hibernation). Ucretsiz planda yalniz SQLite sinifi.
+[[durable_objects.bindings]]
+name = "SIG"
+class_name = "KamiSignal"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["KamiSignal"]
