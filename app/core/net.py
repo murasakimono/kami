@@ -82,9 +82,9 @@ _WIN_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
 
 def safe_upload_name(name: object, default: str = "snap.bin") -> str:
     """O1b S2: telefondan gelen dosya adi -> yalniz harf/rakam/._- (Turkce harfler dahil), Windows ayrilmis adlari yok, en cok 80 karakter."""
-    import os
+    import posixpath   # os.path Windows'ta "a:" onekini surucu sayar; iki platformda ayni sonuc icin
     import re
-    base = os.path.basename(str(name or "").replace("\\", "/")).strip(" .")
+    base = posixpath.basename(str(name or "").replace("\\", "/")).strip(" .")
     base = re.sub(r"[^\w.\-]+", "_", base, flags=re.UNICODE)[:80].strip("._") or default
     if base.split(".")[0].lower() in _WIN_RESERVED:
         base = "_" + base
