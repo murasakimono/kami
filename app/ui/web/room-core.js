@@ -75,10 +75,14 @@
     hasTurn() { return this.ice.some((s) => [].concat(s.urls || s.url || []).some((u) => /^turns?:/i.test(u))); }
     // O1: ICE yeniden baslatmadan once TURN kimligini tazele (uzun oturumda kimlik suresi dolmus olabilir)
     async _restartIce(P) {
-      if (Date.now() - this.iceAt > 3600_000) await this.fetchIce();
-      try { P.pc.setConfiguration({ ...P.pc.getConfiguration(), iceServers: this.ice }); } catch { /* eski tarayici */ }
-      P.pc.restartIce?.();
+      const age = Date.now() - this.iceAt;
+      if (age > 3600_000 || (!this.hasTurn() && age > 30_000)) await this.fetchIce();
+      if (P.pc.signalingState === "closed") return;
+      try { P.pc.setConfiguration({ ...P.pc.getConfiguration(), iceServers: this.ice, iceTransportPolicy: this._policy() }); } catch { /* eski tarayici */ }
+      try { P.pc.restartIce?.(); } catch { /* kapanmis baglanti */ }
     }
+    // O1b O4: yalniz-role secildiyse TURN yokken bile "all"a dusme (IP sizar); baglanti kurulamazsa arayuz uyarir
+    _policy() { return this.relayOnly ? "relay" : "all"; }
     async join() {
       await this.fetchIce();
       this.alive = true;
@@ -107,7 +111,16 @@
       while (this.alive) {
         try {
           const q = `poll?id=${this.id}&cid=${encodeURIComponent(this.cid)}&name=${encodeURIComponent(this.name)}&kind=${this.kind}&n=${this.n}&rv=${this.rv}&a=${this.sack}&ps=${encodeURIComponent(this.ps || "")}`;
-          const r = await (await fetch(this.url(q), { cache: "no-store", credentials: "same-origin", headers: this._headers() })).json();
+          const res = await fetch(this.url(q), { cache: "no-store", credentials: "same-origin", headers: this._headers() });
+          let r = {};
+          try { r = await res.json(); } catch { /* json degil (ara katman hata sayfasi) */ }
+          if (!res.ok || r.ok === false || !Array.isArray(r.roster)) {
+            const err = r.error || (r.offline ? "offline" : "http" + res.status);
+            // O1b K1: kalici hatalar (sifre degisti, anahtar gecersiz) -> dongu durur; dolu oda -> yavas tekrar
+            if (err === "password" || err === "peer_key") { this.alive = false; clearInterval(this._beat); this.on.error?.(err); return; }
+            if (err === "full") { this.on.error?.("full"); await new Promise((ok) => setTimeout(ok, 10000)); continue; }
+            throw new Error(err);
+          }
           fails = 0;
           if (r.ps) this.ps = r.ps;   // v2.5.3: sunucunun bu kimlige verdigi anahtar
           if (r.rv !== this.rv) { this.rv = r.rv; this.roster = r.roster; this._sync(); this.on.roster?.(r.roster, r.host); }
@@ -133,7 +146,8 @@
       if (this.peers.size !== before) for (const P of this.peers.values()) this._applyQ(P);   // kisi sayisi degisti: kaliteyi yeniden ayarla
     }
     _peer(id) {
-      const pc = new RTCPeerConnection({ iceServers: this.ice, bundlePolicy: "max-bundle", iceTransportPolicy: this.relayOnly && this.hasTurn() ? "relay" : "all" });
+      const pc = new RTCPeerConnection({ iceServers: this.ice, bundlePolicy: "max-bundle", iceTransportPolicy: this._policy() });
+      if (this.relayOnly && !this.hasTurn()) this.on.error?.("relay_noturn");
       const P = { pc, polite: this.id > id, making: false, ignore: false, meta: {}, q: "src", senders: new Map() };
       this.peers.set(id, P);
       // dogrudan veri kanali (sunucusuz): cizim, dosya. Iki taraf da ayni id ile acar, muzakere yarisi olmaz.
@@ -176,8 +190,8 @@
         this.on.peerstate?.(id, pc.connectionState);
         const st = pc.connectionState;
         clearTimeout(P.heal);
-        if (st === "failed") { this._restartIce(P); P.heal = setTimeout(() => this._reset(id, true), 9000); }
-        else if (st === "disconnected") P.heal = setTimeout(() => { if (pc.connectionState === "disconnected") this._restartIce(P); }, 4000);
+        if (st === "failed") { this._restartIce(P).catch(() => {}); P.heal = setTimeout(() => this._reset(id, true), 9000); }
+        else if (st === "disconnected") P.heal = setTimeout(() => { if (pc.connectionState === "disconnected") this._restartIce(P).catch(() => {}); }, 4000);
       };
       for (const [sid, L] of this.local) this._addTo(P, sid, L);
       return P;
@@ -254,6 +268,8 @@
       }
     }
     replaceTrack(sid, oldT, newT) {   // video ogesinin kaynagi degisince (Player'da ileri sarma) izi yenile
+      const L = this.local.get(sid);   // O1b O6: sonradan gelenler yeni izi alsin
+      if (L && oldT !== newT) { try { if (oldT) L.stream.removeTrack(oldT); if (newT) L.stream.addTrack(newT); } catch { /* akis kapali */ } }
       for (const P of this.peers.values()) {
         const snd = P.senders.get(oldT);
         if (snd) { snd.replaceTrack(newT); P.senders.delete(oldT); P.senders.set(newT, snd); this._applyQ(P); }

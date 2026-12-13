@@ -5,6 +5,7 @@
 // O1 (istege bagli): gizliler CF_TURN_KEY_ID + CF_TURN_API_TOKEN verilirse, Kami'nin TURN kimligi alinamadiginda
 // ya da ev sahibine ulasilamadiginda /<oda>/ice yaniti Worker'da uretilir (yalniz Kami'nin bildirdigi oda icin).
 
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[c]);   // O1b U1
 const OFFLINE = (host) => `<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#07060B"><meta name="apple-mobile-web-app-capable" content="yes">
@@ -16,7 +17,7 @@ const OFFLINE = (host) => `<!DOCTYPE html><html lang="tr"><head><meta charset="u
 @keyframes s{to{transform:rotate(360deg)}} p{color:#8E86A3;line-height:1.6;max-width:340px;margin:8px auto}
 i{display:inline-block;width:8px;height:8px;border-radius:50%;background:#F5B94A;margin-right:8px;animation:p 1.4s infinite}@keyframes p{50%{opacity:.3}}</style></head>
 <body><div class="b"><div><div class="r"><b>KAMI</b></div><h2 style="margin:0;font-size:20px">Oda şu an kapalı</h2>
-<p>${host || "Ev sahibi"} şu an Kami'de değil. Kami açıldığında bu sayfa kendiliğinden odaya bağlanır.</p>
+<p>${esc(host) || "Ev sahibi"} şu an Kami'de değil. Kami açıldığında bu sayfa kendiliğinden odaya bağlanır.</p>
 <p style="font-size:13px"><i></i>bekleniyor…</p></div></div>
 <script>setInterval(()=>fetch(location.href,{cache:"no-store"}).then(r=>{if(r.status!==503)location.reload()}).catch(()=>{}),8000)</script></body></html>`;
 
@@ -100,7 +101,11 @@ async function handle(req, env) {
     MEM.target = b.target || ""; MEM.at = Date.now();
     await cachePut("target", MEM.target);
     if (b.host) { MEM.host = String(b.host).slice(0, 40); MEM.hostAt = Date.now(); await cachePut("host", MEM.host); }
-    if (b.room && /^[A-Za-z0-9_-]{6,40}$/.test(b.room)) { MEM.room = b.room; await cachePut("room", b.room); try { await env.ROOM.put("room", b.room); } catch { /* yok */ } }
+    // O1b O1: oda kapaninca (target "") ya da sifreli odada (Kami room'u bos yollar) Worker TURN yedegi verilmez
+    if ("room" in b || !b.target) {
+      const rid = b.target && /^[A-Za-z0-9_-]{6,40}$/.test(b.room || "") ? b.room : "-";
+      MEM.room = rid; await cachePut("room", rid); try { await env.ROOM.put("room", rid); } catch { /* yok */ }
+    }
     try {
       await env.ROOM.put("target", b.target || "");
       if (b.host) await env.ROOM.put("host", String(b.host).slice(0, 40));

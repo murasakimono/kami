@@ -27,6 +27,7 @@ from typing import Any, Callable
 
 from app import paths
 
+from app.core.net import safe_upload_name
 from app.core.procjob import attach
 
 log = logging.getLogger("kami")
@@ -72,8 +73,9 @@ class Room:
         return hmac.compare_digest(str(ps or "").encode(), key.encode()), key
 
     def peer_ok(self, pid: str, ps: str) -> bool:
+        # O1b O2: yoklamayla kabul edilmemis (anahtar almamis) kimlik POST atamaz -> 6 kisi siniri atlatilamaz
         key = self.peer_keys.get(pid)
-        return key is None or hmac.compare_digest(str(ps or "").encode(), key.encode())
+        return key is not None and hmac.compare_digest(str(ps or "").encode(), key.encode())
 
     def say(self, who: str, text: str, kind: str = "chat", reply: int = 0) -> None:
         who_c = re.sub(r"\s+", " ", str(who or "")).strip()[:40]
@@ -163,13 +165,16 @@ class Room:
     def _persist(self) -> None:
         if not self.history_path:
             return
-        try:
+        # O1b U9: ayni anda iki mesaj ayni .tmp'ye yazip birbirini ezmesin; olay listesi kilit altinda kopyalanir
+        with self.cv:
             keep = [e for e in self.events if e.get("kind") == "chat"][-200:]
-            tmp = self.history_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"id": self.id, "events": keep}, ensure_ascii=False), "utf-8")
-            tmp.replace(self.history_path)
-        except OSError:
-            pass
+        with _PERSIST_LOCK:
+            try:
+                tmp = self.history_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps({"id": self.id, "events": keep}, ensure_ascii=False), "utf-8")
+                tmp.replace(self.history_path)
+            except OSError as exc:
+                log.debug("Oda gecmisi yazilamadi: %s", exc)
 
     def restore(self) -> None:
         if not self.history_path or not self.history_path.is_file():
@@ -390,6 +395,17 @@ SIG_MAX_BYTES = 64_000  # O0: tek sinyal mesaji ust siniri (SDP ~10 KB, toplu IC
 SIG_QUEUE = 200         # O0: kisi basina bekleyen sinyal (eskiden 400 x 200 KB)
 
 
+_PERSIST_LOCK = threading.Lock()
+
+
+def _phone_key(ph, given: str, ip: str) -> int:
+    """O1b K2: telefon anahtari ortak kapisi (kilit + hatali deneme sayimi). Eski arayuzlu nesnelerde duz karsilastirma."""
+    if hasattr(ph, "check_key"):
+        return ph.check_key(given, ip)
+    exp = ph.key()
+    return 0 if exp and hmac.compare_digest(str(given or "").encode(), exp.encode()) else 401
+
+
 def pid_ok(pid: str) -> bool:
     return bool(_PID_RE.fullmatch(pid or ""))
 
@@ -410,7 +426,8 @@ class RoomServer:
         self.tunnel_error = ""
         self.lock = threading.Lock()
         self.turn_key: Callable[[], tuple[str, str]] = lambda: ("", "")
-        self._ice: tuple[float, list] = (0.0, [])
+        self._ice: tuple[float, float, list] = (0.0, 0.0, [])   # (uretim, sonraki deneme, sunucular)
+        self._ice_lock = threading.Lock()
         self.stable: Callable[[], tuple[str, str]] = lambda: ("", "")   # (workers.dev adresi, gizli anahtar)
         self.on_join: Callable[[str], None] | None = None
         self.key_hash: Callable[[], str] = lambda: ""   # oda sifresi: scrypt$/sha256; bos = sifresiz
@@ -499,12 +516,14 @@ class RoomServer:
     def port(self) -> int:
         return self.httpd.server_address[1] if self.httpd else 0
 
-    def origin_ok(self, origin: str) -> bool:
+    def origin_ok(self, origin: str, remote: bool = False) -> bool:
         """O0: CORS yalniz Kami Player (file:// 'null'), localhost, KENDI sabit Worker adresi ve AKTIF tunel adresi.
         (Eskiden her *.workers.dev / *.trycloudflare.com kokenine aciktik.)"""
         if not origin:
             return False
-        if origin == "null" or re.fullmatch(r"https?://(?:127\.0\.0\.1|localhost)(?::\d+)?", origin, re.I):
+        if origin == "null":   # O1b O9: 'null' (file:// Kami Player) yalniz yerel istekte; internetten gelen null koken reddedilir
+            return not remote
+        if re.fullmatch(r"https?://(?:127\.0\.0\.1|localhost)(?::\d+)?", origin, re.I):
             return True
         mine = {self.public.rstrip("/").lower()} if self.public else set()
         try:
@@ -540,38 +559,41 @@ class RoomServer:
 
     # ---- ICE: STUN + Cloudflare TURN (kisa omurlu kimlik, 12 sa onbellek)
     def ice(self) -> list[dict[str, Any]]:
+        """O1b O3: kimligin uretim zamani (created) ile bir sonraki deneme zamani (retry) ayri tutulur.
+        Basarisiz tazelemede eldeki kimlik yalniz gercekten 23 sa'ten yeniyse verilir; bos/yalniz STUN sonucu kisa sure onbellekte kalir."""
         kid, tok = self.turn_key()
         if not kid or not tok:
             return STUN
-        t, cached = self._ice
-        if cached and time.time() - t < 12 * 3600:
-            return cached
-        try:
-            req = urllib.request.Request(f"https://rtc.live.cloudflare.com/v1/turn/keys/{kid}/credentials/generate-ice-servers",
-                                         data=json.dumps({"ttl": 86400}).encode(), method="POST",
-                                         headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json",
-                                                  "User-Agent": "Kami/1.6 (+github.com/murasakimono/kami)"})
-            with urllib.request.urlopen(req, timeout=10) as r:
-                servers = json.loads(r.read()).get("iceServers") or []
-            out = []
-            for s in servers if isinstance(servers, list) else [servers]:
-                raw = s.get("urls")
-                urls = [u for u in (raw if isinstance(raw, list) else [raw]) if u and ":53?" not in u and not u.endswith(":53")]
-                if urls:
-                    out.append({**s, "urls": urls})
-            self._ice = (time.time(), out or STUN)
-            return self._ice[1]
-        except Exception as exc:
-            log.warning("TURN kimligi alinamadi: %s", exc)
-            # O1: kimlik 24 sa gecerli; tazeleme basarisizsa eldeki (23 sa'ten yeni) kimlik kullanilmaya devam eder,
-            # 2 dk sonra yeniden denenir (eskiden sessizce yalniz STUN'a dusuluyordu -> ayni evdekiler baglanamiyordu)
-            if cached and time.time() - t < 23 * 3600:
-                self._ice = (time.time() - 12 * 3600 + 120, cached)
-                return cached
-            return STUN
+        with self._ice_lock:   # ayni anda giren katilimcilar paralel API cagrisi yapmasin
+            now = time.time()
+            created, retry, cached = self._ice
+            if cached and now < retry:
+                return cached if now - created < 23 * 3600 else STUN
+            try:
+                req = urllib.request.Request(f"https://rtc.live.cloudflare.com/v1/turn/keys/{kid}/credentials/generate-ice-servers",
+                                             data=json.dumps({"ttl": 86400}).encode(), method="POST",
+                                             headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json",
+                                                      "User-Agent": "Kami/1.6 (+github.com/murasakimono/kami)"})
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    servers = json.loads(r.read()).get("iceServers") or []
+                out = []
+                for s in servers if isinstance(servers, list) else [servers]:
+                    raw = s.get("urls")
+                    urls = [u for u in (raw if isinstance(raw, list) else [raw]) if u and ":53?" not in u and not u.endswith(":53")]
+                    if urls:
+                        out.append({**s, "urls": urls})
+                if any("turn" in str(x.get("urls")) for x in out):
+                    self._ice = (now, now + 12 * 3600, out)
+                    return out
+                self._ice = (created, now + 120, cached)   # TURN donmedi: 2 dk sonra tekrar
+            except Exception as exc:
+                log.warning("TURN kimligi alinamadi: %s", exc)
+                self._ice = (created, now + 120, cached)
+            # tazeleme basarisiz: eldeki kimlik hala gecerliyse onu ver (24 sa omurlu), degilse yalniz STUN
+            return cached if cached and now - created < 23 * 3600 else STUN
 
     def test_turn(self) -> dict[str, Any]:
-        self._ice = (0.0, [])
+        self._ice = (0.0, 0.0, [])
         s = self.ice()
         return {"ok": any("turn:" in json.dumps(x) for x in s), "servers": len(s)}
 
@@ -586,7 +608,7 @@ class RoomServer:
             try:
                 req = urllib.request.Request(base.rstrip("/") + "/_kami/set", method="POST",
                                              data=json.dumps({"target": target, "host": self.room.host_name if self.room else "",
-                                                              "room": self.room.id if self.room else ""}).encode(),
+                                                              "room": self.room.id if self.room and not self.locked() else ""}).encode(),   # O1b O1
                                              headers={"Content-Type": "application/json", "x-kami-key": key, "User-Agent": "Kami"})
                 with urllib.request.urlopen(req, timeout=10):
                     pass
@@ -694,7 +716,7 @@ def _handler(srv: RoomServer):
         def end_headers(self):   # Yalnizca guvenli kokenlere (Kami Player file:// 'null', localhost, Worker/CF tunel) izin ver
             hdrs = getattr(self, "headers", None)
             origin = (hdrs.get("Origin") or "").strip() if hdrs is not None else ""
-            if origin and srv.origin_ok(origin):
+            if origin and srv.origin_ok(origin, self._via_https()):
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
                 self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Kami-Key")
@@ -817,6 +839,9 @@ def _handler(srv: RoomServer):
                     if kind == "stream" and not hmac.compare_digest((self.headers.get("X-Kami-Key") or "").encode(), srv.host_token.encode()):
                         kind = "user"   # O0: "yayin" kimligi (sistem satiri olmadan sessiz katilim) yalniz ev sahibinin Kami'sine
                     if not r.touch(pid, (q.get("name") or ["Misafir"])[0], kind, cid):
+                        with r.cv:   # O1b K1: odaya alinmayan kimligin anahtari tutulmaz -> yer acilinca ayni sekme girebilir
+                            if pid not in r.peers:
+                                r.peer_keys.pop(pid, None)
                         return self._json({"ok": False, "error": "full", "max": MAX_USERS}, 429)
                     try:
                         ack = int((q.get("a") or ["-1"])[0])
@@ -844,14 +869,13 @@ def _handler(srv: RoomServer):
                         return self._json({"ok": False, "error": "phone_off"}, 503)
                     ptok = self._cookie("kami_portal")
                     sess_ok = bool(ptok and hasattr(ph, "session_ok") and ph.session_ok(ptok))
-                    if not sess_ok:
-                        exp = ph.key()
-                        got = str(self.headers.get("X-Kami-Key") or "")
-                        if not exp or not hmac.compare_digest(got.encode(), exp.encode()):
-                            return self._json({"ok": False, "error": "key"}, 401)
+                    if not sess_ok:   # O1b K2: tunelde de ortak kilit
+                        v_ = _phone_key(ph, str(self.headers.get("X-Kami-Key") or ""), self._ip())
+                        if v_:
+                            return self._json({"ok": False, "error": "locked" if v_ == 429 else "key"}, v_)
                     eh = None
                     if not sess_ok and hasattr(ph, "issue_session"):
-                        eh = {"Set-Cookie": f"kami_portal={ph.issue_session()}; Path=/; HttpOnly; SameSite=Lax"}
+                        eh = {"Set-Cookie": f"kami_portal={ph.issue_session()}; Path=/; HttpOnly; SameSite=Lax" + ("; Secure" if self._via_https() else "")}
                     self._json(ph.portal_data(), extra_headers=eh)
                 elif rest == ["portal", "file"]:
                     ph = getattr(srv, "phone_srv", None)
@@ -860,10 +884,9 @@ def _handler(srv: RoomServer):
                     ptok = self._cookie("kami_portal")
                     sess_ok = bool(ptok and hasattr(ph, "session_ok") and ph.session_ok(ptok))
                     if not sess_ok:
-                        exp = ph.key()
-                        got = str(self.headers.get("X-Kami-Key") or "")
-                        if not exp or not hmac.compare_digest(got.encode(), exp.encode()):
-                            return self._err(401)
+                        v_ = _phone_key(ph, str(self.headers.get("X-Kami-Key") or ""), self._ip())
+                        if v_:
+                            return self._err(v_)
                     fpath = ph.resolve_portal_file(str((q.get("p") or [""])[0]))
                     if not fpath or not os.path.isfile(fpath):
                         return self._err(404)
@@ -946,12 +969,11 @@ def _handler(srv: RoomServer):
                 raw = self.rfile.read(n).decode("utf-8", "replace") if n else ""
                 given = str(self.headers.get("X-Kami-Key") or "")
                 if rest == ["send"]:
-                    code, obj = ph.handle_send(raw, self.headers.get("Content-Type") or "", given, "tunnel")
+                    code, obj = ph.handle_send(raw, self.headers.get("Content-Type") or "", given, self._ip())
                     return self._json(obj, code)
-                import hmac
-                expected = ph.key()
-                if not expected or not hmac.compare_digest(given.encode(), expected.encode()):
-                    return self._json({"ok": False, "error": "key"}, 401)
+                v_ = _phone_key(ph, given, self._ip())
+                if v_:
+                    return self._json({"ok": False, "error": "locked" if v_ == 429 else "key"}, v_)
                 if not ph.on_deck:
                     return self._json({"ok": False, "error": "deck_off"}, 503)
                 try:
@@ -984,11 +1006,9 @@ def _handler(srv: RoomServer):
                     return self._json({"ok": False, "error": "phone_off"}, 503)
                 if not ph._rate_ok():
                     return self._json({"ok": False, "error": "rate"}, 429)
-                import hmac
-                given = str(self.headers.get("X-Kami-Key") or "")
-                expected = ph.key()
-                if not expected or not hmac.compare_digest(given.encode(), expected.encode()):
-                    return self._json({"ok": False, "error": "key"}, 401)
+                v_ = _phone_key(ph, str(self.headers.get("X-Kami-Key") or ""), self._ip())
+                if v_:
+                    return self._json({"ok": False, "error": "locked" if v_ == 429 else "key"}, v_)
                 n = _clen(self.headers)
                 max_lim = 32 * 1024 * 1024 if k == "upload" else 200000
                 if n <= 0 or n > max_lim:
@@ -1000,7 +1020,7 @@ def _handler(srv: RoomServer):
                         ok = ph.control(int(b.get("id", 0)), str(b.get("action", "")))
                         return self._json({"ok": bool(ok)})
                     import base64
-                    fname = f"{int(time.time())}_{os.path.basename(str(b.get('name') or 'snap.bin'))}"
+                    fname = f"{int(time.time())}_{safe_upload_name(b.get('name'))}"   # O1b S2
                     data_b64 = str(b.get("data") or "")
                     if "," in data_b64[:80]:
                         data_b64 = data_b64.split(",", 1)[1]

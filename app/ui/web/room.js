@@ -70,7 +70,12 @@ async function join() {
   }
   S.core = new KamiRoom({ base: BASE, name, key: S.key, kind: "user", quality: PREF.q || "auto", micHiFi: !!PREF.micHi, relayOnly: !!PREF.relayOnly, on: {
     roster: onRoster, events: onEvents, track: onTrack, trackgone: onTrackGone, peergone: onPeerGone,
-    peerstate: () => netDot(), msg: onAppMsg, bin: onBin, error: () => toast("Bağlantı koptu, yeniden deneniyor…"),
+    peerstate: () => netDot(), msg: onAppMsg, bin: onBin, error: (e) => toast(({
+      password: "Oda şifresi değişti. Sayfayı yenileyip yeni şifreyle gir.",
+      peer_key: "Oturum geçersiz oldu. Sayfayı yenile.",
+      full: "Oda dolu (en çok 6 kişi). Yer açılınca otomatik girersin.",
+      relay_noturn: "Yalnız röle açık ama aktarma sunucusu alınamadı: bağlantı kurulamayabilir.",
+    })[e] || "Bağlantı koptu, yeniden deneniyor…"),
   } });
   if (S.mic) S.micSid = S.core.addLocal("mic", new MediaStream([S.mic]));
   await S.core.join();
@@ -369,13 +374,13 @@ function addTile(pid, stream, kind, mine) {
     if (T.q !== "auto") S.core.requestQuality(T.q, pid);
     const savedSv = PREF.streamVol?.[who];
     if (typeof savedSv === "number") {
-      v.volume = Math.max(0, Math.min(1, savedSv));
+      v.volume = Math.max(0, Math.min(1, savedSv)); v.dataset.uv = String(v.volume);
       T.userMuted = savedSv === 0;
       v.muted = S.deaf || T.userMuted || outMuted();
     }
     el.querySelector(".vol").oninput = (e) => {
       const sv = +e.target.value;
-      v.volume = sv; T.userMuted = sv === 0; v.muted = S.deaf || T.userMuted || outMuted();
+      v.volume = sv; v.dataset.uv = String(sv); T.userMuted = sv === 0; v.muted = S.deaf || T.userMuted || outMuted();
       (PREF.streamVol ||= {})[who] = sv; save();
     };
   }
@@ -492,9 +497,10 @@ function onRoster(list) {
       const r = el.querySelector("input");
       if (r) {
         r.value = PREF.vol?.[p.name] ?? 1;
-        r.oninput = () => setPersonVol(p, +r.value);
+        const cur = () => (S.core?.roster || []).find((x) => x.id === p.id) || p;   // O1b U4: ad degisince eski ad kullanilmasin
+        r.oninput = () => setPersonVol(cur(), +r.value);
         // O0: yayin/ekran paylasimi acikken cipler kuculuyor ve kaydirici gizleniyordu -> cipe tiklayinca ses paneli
-        el.addEventListener("click", (ev) => { if ($("stage").classList.contains("hasvid")) { ev.stopPropagation(); volPop(el, p); } });
+        el.addEventListener("click", (ev) => { if ($("stage").classList.contains("hasvid")) { ev.stopPropagation(); volPop(el, cur()); } });
       }
     }
     el.querySelector(".tk-face").textContent = (p.name || "?").trim().charAt(0).toUpperCase();
@@ -562,7 +568,8 @@ function applyVoiceDuck(speaking) {
   const target = want ? 0.38 : 1.0;
   document.querySelectorAll(".vt video").forEach((v) => {
     try {
-      if (!v.muted && v.readyState > 0) v.volume = target;
+      const base = v.dataset.uv != null ? +v.dataset.uv : 1;   // O1b U5: kullanicinin kistigi ses ezilmesin
+      if (!v.muted && v.readyState > 0) v.volume = Math.max(0, Math.min(1, base * target));
     } catch {}
   });
   try {
@@ -645,7 +652,16 @@ function netReport() {
 async function runNetTest(box) {
   box.hidden = false; box.innerHTML = `<p>Test ediliyor… (10-20 sn)</p>`;
   let ice = S.core?.ice?.length ? S.core.ice : [];
-  if (!ice.length) { try { ice = (await (await fetch(BASE + "ice", { cache: "no-store", credentials: "same-origin" })).json()).iceServers || []; } catch { ice = []; } }
+  let locked = false;
+  if (!ice.length) {
+    try {
+      const k = S.key || (await roomKey().catch(() => ""));   // O1b O7: ev sahibi sifresiz odasina anahtarla erisir
+      const res = await fetch(BASE + "ice", { cache: "no-store", credentials: "same-origin", headers: k ? { "X-Kami-Key": k } : {} });
+      locked = res.status === 401;
+      ice = locked ? [] : (await res.json()).iceServers || [];
+    } catch { ice = []; }
+  }
+  if (locked) { box.innerHTML = `<p>Oda şifreli: TURN testi için önce şifreyle odaya gir, sonra üstteki bağlantı göstergesinden testi çalıştır.</p>`; return; }
   const r = await KamiRoom.netTest(ice);
   S.lastNetTest = r;
   const ok = (b) => (b ? `<b class="ok">✓</b>` : `<b class="bad">✕</b>`);
@@ -1233,7 +1249,7 @@ async function sbLoad() {
   if (Array.isArray(SB.list) && SB.list.length) return SB.list;
   if (!S.core) return null;
   try {
-    const res = await fetch(S.core.url("sb"), { cache: "no-store" });
+    const res = await fetch(S.core.url("sb"), { cache: "no-store", credentials: "same-origin", headers: S.core._headers() });
     if (!res.ok) return null;
     const sounds = (await res.json()).sounds || [];
     if (sounds.length) SB.list = sounds;
@@ -1245,7 +1261,7 @@ async function sbLoad() {
 async function sbBuffer(id) {
   if (SB.buf.has(id)) return SB.buf.get(id);
   if (!S.core || !S.ctx) return null;
-  const p = fetch(S.core.url("sb/" + encodeURIComponent(id))).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(r.status)))
+  const p = fetch(S.core.url("sb/" + encodeURIComponent(id)), { credentials: "same-origin", headers: S.core._headers() }).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(r.status)))
     .then((ab) => S.ctx.decodeAudioData(ab)).catch(() => { SB.buf.delete(id); return null; });
   SB.buf.set(id, p);
   return p;
@@ -1253,7 +1269,10 @@ async function sbBuffer(id) {
 async function sbPlay(id) {
   if (S.deaf || !S.core) return;
   if (!S.ctx) {
-    try { const a = new Audio(S.core.url("sb/" + encodeURIComponent(id))); a.volume = PREF.sbVol ?? 0.6; a.play().catch(() => {}); } catch { /* yok */ }
+    fetch(S.core.url("sb/" + encodeURIComponent(id)), { credentials: "same-origin", headers: S.core._headers() })
+      .then((r) => (r.ok ? r.blob() : Promise.reject(r.status)))
+      .then((b) => { const a = new Audio(URL.createObjectURL(b)); a.volume = PREF.sbVol ?? 0.6; a.onended = () => URL.revokeObjectURL(a.src); return a.play(); })
+      .catch(() => {});
     return;
   }
   try { await S.ctx.resume(); } catch { /* yok */ }
@@ -1526,7 +1545,9 @@ function spShowBar(title, artist, isLead, extra = {}) {
     bar.style.cssText = "display:flex;align-items:center;gap:14px;padding:12px 16px;background:linear-gradient(135deg,rgba(22,16,36,.96),rgba(13,10,20,.96));border:1px solid rgba(46,230,166,.42);border-radius:14px;margin:10px 14px 0;font-size:13px;color:#EDE9F6;box-shadow:0 10px 30px rgba(0,0,0,.45)";
     $("stage")?.prepend(bar);
   }
-  const cov = extra.cover ? `<img src="${esc(extra.cover)}" alt="" style="width:54px;height:54px;border-radius:10px;object-fit:cover;flex:none;border:1px solid rgba(255,255,255,.12)">` : `<div style="width:54px;height:54px;border-radius:10px;background:#1E1530;display:grid;place-items:center;flex:none;color:#2EE6A6;font-size:20px">♪</div>`;
+  // O1b O9: uzaktan gelen kapak adresi yalniz Spotify gorsel sunucusundan (aksi halde IP sizar / yerel istek tetiklenir)
+  const coverOk = typeof extra.cover === "string" && /^https:\/\/(?:i|mosaic|image-cdn-[a-z0-9-]+)\.(?:scdn\.co|spotifycdn\.com)\//i.test(extra.cover);
+  const cov = coverOk ? `<img src="${esc(extra.cover)}" alt="" style="width:54px;height:54px;border-radius:10px;object-fit:cover;flex:none;border:1px solid rgba(255,255,255,.12)">` : `<div style="width:54px;height:54px;border-radius:10px;background:#1E1530;display:grid;place-items:center;flex:none;color:#2EE6A6;font-size:20px">♪</div>`;
   const dur = extra.duration_ms || 0, pos = extra.progress_ms || 0;
   const pct = dur > 0 ? Math.min(100, Math.round((pos / dur) * 100)) : 0;
   const playing = extra.playing !== false;
@@ -1621,7 +1642,7 @@ async function spIn(from, m) {
 // ---------- Dalga 2: Ortak Medya Sirasi & Sahne Emoji Tepkileri ----------
 let RM_QUEUE = [];
 function rmRoomUrl(ep) {
-  return (typeof BASE !== "undefined" ? BASE : ".") + "/" + ep;
+  return (typeof BASE !== "undefined" ? BASE : "./").replace(/\/+$/, "") + "/" + ep;   // O1b O5: BASE zaten / ile bitiyor -> // 404
 }
 async function rmPostRoom(ep, body) {
   if (!S.core) return null;

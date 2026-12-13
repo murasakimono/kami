@@ -222,12 +222,12 @@ def test_o1_ice_keeps_last_good_turn_on_failure(monkeypatch):
     srv = room.RoomServer()
     srv.turn_key = lambda: ("kid", "tok")
     good = [{"urls": ["turn:turn.cloudflare.com:3478?transport=udp"], "username": "u", "credential": "c"}]
-    srv._ice = (_t.time() - 13 * 3600, good)                     # 12 sa'ten eski -> tazeleme denenecek
+    srv._ice = (_t.time() - 13 * 3600, 0.0, good)                # deneme zamani gecti -> tazeleme denenecek
     def boom(*a, **k):
         raise OSError("ag yok")
     monkeypatch.setattr(room.urllib.request, "urlopen", boom)
     assert srv.ice() == good                                     # eskiden STUN'a dusuyordu
-    srv._ice = (_t.time() - 24 * 3600, good)                     # 23 sa'ten eski kimlik artik verilmez
+    srv._ice = (_t.time() - 24 * 3600, 0.0, good)                # 23 sa'ten eski kimlik artik verilmez
     assert srv.ice() == room.STUN
 
 
@@ -253,7 +253,7 @@ def test_o1_client_diag_nettest_relay_present():
     html = (WEB / "room.html").read_text(encoding="utf-8")
     assert "KamiRoom.prototype.diag" in core and "KamiRoom.netTest" in core and "KamiRoom.grade" in core
     assert "selectedCandidatePairId" in core and "concealedSamples" in core
-    assert 'iceTransportPolicy: this.relayOnly' in core and "_restartIce(P)" in core and "setConfiguration" in core
+    assert 'iceTransportPolicy: this._policy()' in core and 'this.relayOnly ? "relay"' in core and "_restartIce(P)" in core and "setConfiguration" in core
     assert "function netPop" in js and "function runNetTest" in js and "relayOnly: !!PREF.relayOnly" in js
     assert 'id="jnTest"' in html and 'id="sRelay"' in html and '<button type="button" class="rm-net" id="rmNet"' in html
 

@@ -2653,6 +2653,8 @@ class Api(StudioMixin, EnhanceMixin):
             return {"ok": False, "error": "short"}
         self._manager.settings.set("room_password_hash", room.hash_pw(pw) if pw else "")
         room.SERVER.clear_sessions()   # O0: eski sifreyle acilmis 7 gunluk oturumlar da duser
+        if room.SERVER.public:   # O1b O1: kilit durumu Worker'a hemen bildirilsin (sifreli odada TURN yedegi kapanir)
+            threading.Thread(target=room.SERVER._publish, args=(room.SERVER.public,), daemon=True).start()
         return {"ok": True, "locked": bool(pw)}
 
     def room_key(self) -> str:
@@ -4345,6 +4347,16 @@ class Api(StudioMixin, EnhanceMixin):
         ok = [x for x in (self._manager.settings.get("deck_danger_ok") or []) if isinstance(x, str)]
         if h in ok:
             return None
+        # O1b S1: ayni anda tek onay penceresi (HTTP is parcaciklarindan ust uste pencere acilmasin, ayar yazimi kaybolmasin)
+        lock = self.__dict__.setdefault("_deck_gate_lock", threading.Lock())
+        if not lock.acquire(blocking=False):
+            return {"ok": False, "error": "PC'de bekleyen bir onay var, önce onu yanıtla"}
+        try:
+            return self._deck_danger_ask(action, arg, h)
+        finally:
+            lock.release()
+
+    def _deck_danger_ask(self, action: str, arg: str, h: str) -> dict[str, Any] | None:
         what = {"sys:open": "şunu açmak", "sys:hotkey": "şu kısayola basmak", "sys:text": "şu metni yazmak"}[action]
         win = self._window
         allowed = False
@@ -4356,7 +4368,9 @@ class Api(StudioMixin, EnhanceMixin):
             log.exception("Deck onay penceresi")
         if not allowed:
             return {"ok": False, "error": "PC'de onay gerekli (Kami penceresinde izin ver)"}
-        self._manager.settings.set("deck_danger_ok", (ok + [h])[-200:])
+        ok = [x for x in (self._manager.settings.get("deck_danger_ok") or []) if isinstance(x, str)]   # guncel liste
+        if h not in ok:
+            self._manager.settings.set("deck_danger_ok", (ok + [h])[-200:])
         return None
 
     def deck_bus_poll(self, target: str) -> list:

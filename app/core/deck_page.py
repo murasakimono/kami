@@ -95,7 +95,7 @@ async function fire(b,el){navigator.vibrate?.(15);
 function pick(i){const prof=D.profiles[P],cur=i>=0?prof.buttons[i]:null,groups={};D.catalog.forEach(c=>(groups[c.group]=groups[c.group]||[]).push(c));
  let h='';for(const[g,list]of Object.entries(groups)){h+=`<h3>${g}</h3><div class="cat">`+list.map(c=>`<button type="button" class="key" data-a="${c.id}"><i>${c.icon}</i><span>${c.label}</span></button>`).join('')+'</div>'}
  $('sheetIn').innerHTML=(cur?`<div class="row"><input id="eL" placeholder="${L('Etiket','Label')}" value="${Q(cur.label)}"><input id="eI" placeholder="${L('Simge','Icon')}" style="max-width:74px" value="${Q(cur.icon)}"></div>
-  <div class="row"><input id="eA" placeholder="${catOf(cur.a).arg||L('argüman yok','no arg')}" value="${Q(cur.arg)}"><input id="eC" type="color" value="${cur.color||'#171222'}" style="max-width:60px"><button id="eS">${L('Kaydet','Save')}</button></div>
+  <div class="row"><input id="eA" placeholder="${catOf(cur.a).arg||L('argüman yok','no arg')}" value="${Q(cur.arg)}"><input id="eC" type="color" value="${Q(cur.color||'#171222')}" style="max-width:60px"><button id="eS">${L('Kaydet','Save')}</button></div>
   <div class="row"><button id="eL1">◀ ${L('Sola','Left')}</button><button id="eR1">${L('Sağa','Right')} ▶</button></div>`:'')+h;
  $('sheet').classList.add('on');
  if(cur)$('eS').onclick=()=>{cur.label=$('eL').value;cur.icon=$('eI').value;cur.arg=$('eA').value;cur.color=$('eC').value==='#171222'?'':$('eC').value;save();close();render()};

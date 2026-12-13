@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from app.core.manager import CaptureRejected, DownloadManager, PageLinkRejected
+from app.core.net import content_length
 from app.core.models import DownloadRequest
 
 log = logging.getLogger(__name__)
@@ -430,8 +431,8 @@ def _make_handler(server: BridgeServer):
             self._dispatch({})
 
         def do_POST(self):
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY:
+            length = content_length(self.headers)
+            if length < 0 or length > MAX_BODY:
                 self._reply(413, {"ok": False, "error": "too_large"})
                 return
             raw = self.rfile.read(length) if length else b"{}"

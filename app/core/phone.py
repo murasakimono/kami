@@ -28,6 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 from urllib.parse import parse_qs
 
+from app.core.net import content_length, safe_upload_name
+
 log = logging.getLogger(__name__)
 
 MAX_BODY = 64 * 1024
@@ -223,6 +225,17 @@ class PhoneServer:
             self._bad_keys = d
         log.warning("Telefon: hatali anahtar ip=%s", ip)
 
+    def check_key(self, given: str, ip: str) -> int:
+        """O1b K2: X-Kami-Key isteyen TUM uclar (LAN + tunel) icin ortak kapi. 0 = gecerli, 401 = hatali, 429 = kilitli.
+        Hatali deneme sayilir; 10 hatadan sonra o adres 5 dk kilitlenir (eskiden yalniz LAN /deck ve /dl'de vardi)."""
+        if self.key_locked(ip):
+            return 429
+        exp = self.key()
+        if exp and hmac.compare_digest(str(given or "").encode(), exp.encode()):
+            return 0
+        self.key_failed(ip)
+        return 401
+
     def _rate_ok(self) -> bool:
         now = time.monotonic()
         with self._lock:
@@ -247,8 +260,10 @@ class PhoneServer:
             body = {"text": raw}   # Kestirme "Dosya"/duz metin olarak da gonderebilir
         desc = describe(body, ctype, len(raw))
         given = header_key or (str(body.get("key") or "") if isinstance(body, dict) else "")
-        expected = self.key()
-        if not expected or not hmac.compare_digest(given.encode(), expected.encode()):
+        verdict = self.check_key(given, client)
+        if verdict == 429:
+            return 429, {"ok": False, "error": "locked", "message": "✕ Çok fazla hatalı deneme, 5 dk bekle."}
+        if verdict:
             log.warning("Telefon /send REDDEDILDI (anahtar hatali/eksik) ip=%s %s", client, desc)
             self.last = {"t": time.time(), "ok": False, "error": "key", "ip": client}
             return 401, {"ok": False, "error": "key",
@@ -334,9 +349,7 @@ class PhoneServer:
                 tok = self._portal_cookie()
                 if tok and outer.session_ok(tok):
                     return True
-                exp = outer.key()
-                got = str(self.headers.get("X-Kami-Key") or "")
-                return bool(exp) and hmac.compare_digest(got.encode(), exp.encode())
+                return outer.check_key(str(self.headers.get("X-Kami-Key") or ""), self.client_address[0]) == 0
 
             def _html(self, html: str) -> None:
                 data = html.encode()
@@ -449,10 +462,9 @@ class PhoneServer:
                         return self._send(429, {"ok": False, "error": "locked", "message": "✕ Çok fazla hatalı deneme, 5 dk bekle."})
                     if not outer.deck_rate_ok(client):
                         return self._send(429, {"ok": False, "error": "rate", "message": "✕ Çok sık istek, biraz bekle."})
-                    if not self._key_ok():
-                        outer.key_failed(client)
+                    if not self._key_ok():   # hatali deneme check_key icinde sayilir
                         return self._send(401, {"ok": False, "error": "key"})
-                    n = int(self.headers.get("Content-Length") or 0)
+                    n = content_length(self.headers)
                     if n < 0 or n > MAX_BODY:
                         return self._send(413, {"ok": False, "error": "size"})
                     try:
@@ -469,7 +481,7 @@ class PhoneServer:
                     return self._send(404, {"ok": False, "message": "✕ Böyle bir adres yok."})
                 if not outer._rate_ok():
                     return self._send(429, {"ok": False, "error": "rate", "message": "✕ Çok sık istek, biraz bekle."})
-                n = int(self.headers.get("Content-Length") or 0)
+                n = content_length(self.headers)
                 max_lim = 32 * 1024 * 1024 if path == "/upload" else MAX_BODY
                 if n <= 0 or n > max_lim:
                     log.warning("Telefon %s: gecersiz govde boyutu %s ip=%s", path, n, client)
@@ -483,7 +495,7 @@ class PhoneServer:
                     raw_bytes = self.rfile.read(n)
                     try:
                         b = json.loads(raw_bytes.decode("utf-8", "replace"))
-                        fname = f"{int(time.time())}_{os.path.basename(str(b.get('name') or 'snap.bin'))}"
+                        fname = f"{int(time.time())}_{safe_upload_name(b.get('name'))}"   # O1b S2
                         data_b64 = str(b.get("data") or "")
                         if "," in data_b64[:80]:
                             data_b64 = data_b64.split(",", 1)[1]

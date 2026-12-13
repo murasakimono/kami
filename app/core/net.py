@@ -65,3 +65,27 @@ class ExclusiveHTTPServer:
                     self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
                 super().server_bind()
         return _S(addr, handler)
+
+
+def content_length(headers) -> int:
+    """O1b U3: Content-Length guvenli okuma. Sayi degilse ya da negatifse -1 (cagiran reddeder);
+    eskiden ValueError isleyiciyi dusuruyor, -1 ise read(-1) ile baglanti EOF'a kadar asili kaliyordu."""
+    try:
+        n = int(str(headers.get("Content-Length") or "0").strip())
+    except (TypeError, ValueError):
+        return -1
+    return n if n >= 0 else -1
+
+
+_WIN_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+
+
+def safe_upload_name(name: object, default: str = "snap.bin") -> str:
+    """O1b S2: telefondan gelen dosya adi -> yalniz harf/rakam/._- (Turkce harfler dahil), Windows ayrilmis adlari yok, en cok 80 karakter."""
+    import os
+    import re
+    base = os.path.basename(str(name or "").replace("\\", "/")).strip(" .")
+    base = re.sub(r"[^\w.\-]+", "_", base, flags=re.UNICODE)[:80].strip("._") or default
+    if base.split(".")[0].lower() in _WIN_RESERVED:
+        base = "_" + base
+    return base
