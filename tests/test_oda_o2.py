@@ -256,7 +256,7 @@ globalThis.fetch = async (u, init = {{}}) => {{
 await import({json.dumps(core)});
 const c = new window.KamiRoom({{ base: "http://x/roomabc123/", id: "kisiaaaa", name: "T" }});
 c.alive = true; c._loop();
-await new Promise((ok) => setTimeout(ok, 50));
+for (let i = 0; i < 200 && !(sockets[0] && sockets[0].sent.length); i++) await new Promise((ok) => setTimeout(ok, 25));   // yavas makinede de
 const ws = sockets[0];
 const auth = JSON.parse(ws.sent[0]);
 ws.onmessage({{ data: JSON.stringify({{ t: "here", ids: ["kisiaaaa", "kisibbbb"] }}) }});
