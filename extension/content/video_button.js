@@ -47,6 +47,8 @@
         .menu button:first-child { background: #241A36; }
         .menu small { color: #9A91AB; font-weight: 500; }
         .menu [data-mode="choose"] { margin-top: 4px; border-top: 1px solid #2B2238; border-radius: 0 0 8px 8px; color: #C4B5FD; }
+        .menu [data-mode="diva-live"] { margin-top: 4px; border-top: 1px solid #2B2238; color: #F0ABFC; }
+        .menu [data-mode="diva-dl"] { color: #E9D5FF; }
       </style>
       <div class="wrap">
         <button class="main" part="main" aria-haspopup="menu">
@@ -58,6 +60,8 @@
           <button role="menuitem" data-mode="mp4">MP4<small></small></button>
           <button role="menuitem" data-mode="mp3">MP3<small></small></button>
           <button role="menuitem" data-mode="choose"></button>
+          <button role="menuitem" data-mode="diva-live">Diva TV'de Aç<small>anında</small></button>
+          <button role="menuitem" data-mode="diva-dl">Diva TV · İndir<small>PC'ye</small></button>
         </div>
       </div>`;
     btn = root.querySelector(".main");
@@ -168,8 +172,10 @@
     btn.classList.add(ok ? "ok" : "err");
     const label = root.querySelector(".label");
     const old = label.textContent;
-    label.textContent = ok ? (mode === "choose" ? t("btn_opened", "Kami'de açıldı") : t("btn_added", "Kuyruğa eklendi"))
-                           : (res && res.ok ? t("btn_rejected", "İndirilemedi") : t("btn_offline", "Kami kapalı"));
+    const isDiva = mode === "diva-live" || mode === "diva-dl";
+    label.textContent = ok
+      ? (mode === "diva-live" ? "Diva TV'ye fırlatıldı" : mode === "diva-dl" ? "PC'ye indiriliyor" : mode === "choose" ? t("btn_opened", "Kami'de açıldı") : t("btn_added", "Kuyruğa eklendi"))
+      : (isDiva ? "Diva köprüsü kapalı" : (res && res.ok ? t("btn_rejected", "İndirilemedi") : t("btn_offline", "Kami kapalı")));
     setTimeout(() => {
       btn.classList.remove("ok", "err");
       label.textContent = old;

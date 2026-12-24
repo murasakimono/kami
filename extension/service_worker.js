@@ -370,6 +370,19 @@ async function sendMedia({ url, pageUrl = "", mode = "choose", title = "" }) {
   return native({ type: "media", url, page_url: pageUrl, mode, title, headers });
 }
 
+async function sendDivaCast({ url, referer, title, mode }) {
+  try {
+    const r = await fetch("http://127.0.0.1:7004/cast", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, referer: referer || "", title: title || "", mode: mode || "live" }),
+    });
+    return { ok: r.ok };
+  } catch (_) {
+    return { ok: false };
+  }
+}
+
 async function onVideoButton(msg, sender) {
   const pageUrl = msg.pageUrl || (sender.tab && sender.tab.url) || "";
   const tabTitle = (sender.tab && sender.tab.title) || msg.title || "";
@@ -381,7 +394,17 @@ async function onVideoButton(msg, sender) {
     url = src; title = tabTitle;                      // dogrudan dosya (generic)
   } else if (!KNOWN_SITE.test(host) && sender.tab) {
     const streams = (await getTabMedia(sender.tab.id)).filter((m) => m.kind === "hls" || m.kind === "dash");
-    if (streams.length) { url = streams[0].url; title = tabTitle; }   // en son yakalanan akis
+    if (streams.length) {
+      const pick = streams.find((m) => /master/i.test(m.url)) || streams[0];
+      url = pick.url;
+      title = tabTitle;
+    }
+  }
+  if (msg.mode === "diva-live" || msg.mode === "diva-dl") {
+    const castMode = msg.mode === "diva-dl" ? "download" : "live";
+    const r = await sendDivaCast({ url, referer: pageUrl, title: title || tabTitle, mode: castMode });
+    if (r.ok) flashBadge("TV", "#E879F9");
+    return { ok: r.ok, accepted: r.ok };
   }
   const res = await sendMedia({ url, pageUrl, mode: msg.mode, title });
   if (res.ok && res.accepted) flashBadge("✓", "#7C4DFF");
