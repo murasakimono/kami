@@ -132,6 +132,33 @@ async function showMedia(online) {
       });
       acts.appendChild(b);
     }
+    for (const [castMode, label, title] of [
+      ["live", "Diva", "Diva TV'de anında aç (birlikte izle)"],
+      ["download", "Diva⬇", "PC'ye indirip Diva TV'de takılmadan aç"],
+    ]) {
+      const b = document.createElement("button");
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        try {
+          const r = await fetch("http://127.0.0.1:7004/cast", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              url: m.url,
+              referer: m.pageUrl || tab.url || "",
+              title: tab.title || nameOf(m.url),
+              mode: castMode,
+            }),
+          });
+          b.textContent = r.ok ? "✓" : "✕";
+        } catch (_) {
+          b.textContent = "✕";
+        }
+      });
+      acts.appendChild(b);
+    }
     li.append(nm, acts, kd);
     ul.appendChild(li);
   }
